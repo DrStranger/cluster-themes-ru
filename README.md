@@ -1,3 +1,19 @@
+# Cluster Themes RU
+
+Fork of [bimmer-lab/apps](https://github.com/bimmer-lab/apps) (MIT) for the MGU Store, Cluster Themes only:
+
+- **Track** has compact tyre boxes and a NOW PLAYING panel (title, artist, progress) under them;
+- song titles keep Russian, Ukrainian and Belarusian letters (`shared/hud.js` `mediaText`, fonts `ru_title` / `ru_artist`
+  baked from Roboto Condensed, SIL OFL 1.1, `tools/bake_fonts.py`);
+- defaults: Track, km/h, °C, bar, 24-hour clock, holiday lights off.
+
+Add `DrStranger/cluster-themes-ru` as a source in the Store (channel: branch). It installs as **Cluster Themes RU**;
+remove bimmer-lab's Cluster Themes first, both use the id `cluster_themes`.
+
+The original README follows.
+
+---
+
 <h1 align="center">bimmer-lab apps</h1>
 
 <p align="center">Apps for BMW iDrive 7 head units (MGU), installed through the community MGU Store.</p>

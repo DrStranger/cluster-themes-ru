@@ -1,8 +1,9 @@
 {
   "id": "cluster_themes",
-  "title": "Cluster Themes",
+  "title": "Cluster Themes RU",
   "description": "Redraws the instrument cluster: GT3 race dash, M-style, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno (BMW-coloured readout tiles) or Ribbon (with holiday editions), with shift lights, boost, temps, tyres, a G-meter and a 0-60 timer",
-  "version": "0.19.11",
+  "version": "0.19.12",
+  "requires": { "cluster-render": "0.8.2" },
   "vendor": "custom",
   "loggingId": "OAC1",
   "autostart": true,
@@ -116,7 +117,7 @@
       "key": "hudLayout",
       "label": "Theme (when not by drive mode)",
       "type": "choice",
-      "default": "gt3",
+      "default": "track",
       "options": [
         [
           "off",
@@ -258,7 +259,7 @@
       "key": "inSport",
       "label": "In Sport",
       "type": "choice",
-      "default": "gt3",
+      "default": "track",
       "options": [
         [
           "off",
@@ -540,7 +541,7 @@
       "key": "units",
       "label": "Units",
       "type": "choice",
-      "default": "us",
+      "default": "metric",
       "options": [
         [
           "us",
@@ -616,7 +617,7 @@
       "key": "clock",
       "label": "Clock",
       "type": "choice",
-      "default": "12h",
+      "default": "24h",
       "options": [
         [
           "12h",
@@ -934,7 +935,7 @@
       "key": "holiday",
       "label": "Holiday editions",
       "type": "choice",
-      "default": "auto",
+      "default": "off",
       "options": [
         [
           "auto",

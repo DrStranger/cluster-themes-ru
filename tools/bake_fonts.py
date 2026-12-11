@@ -27,6 +27,8 @@ APPS = os.path.join(HERE, '..', 'apps')
 UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 DIGITS = '0123456789'
 LOWER = 'abcdefghijklmnopqrstuvwxyz'
+PRINTABLE = ''.join(chr(i) for i in range(32, 127))
+CYRILLIC = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюяІіЇїЄєҐґЎў'
 # HUD Widgets, fitted to the part of the 800x480 HUD the driver can see (485x278 from the Nov 5 2026 grid
 # photo; 560x280 since Nov 9, the sizes stayed): hero 140 -> 96, big 42 -> 34, mid 30 -> 24; label and small stay, BMW's own "mph" is that size.
 HUD_FONTS = [
@@ -107,6 +109,10 @@ CLUSTER_FONTS = [
     ('b_unit', 'Outfit[wght].ttf', 26, UPPER + LOWER + '/', 0, 'Medium'),
     ('b_gear', 'Outfit[wght].ttf', 32, DIGITS + 'PRNDSM-', 0, 'SemiBold'),
     ('b_scale', 'Outfit[wght].ttf', 20, DIGITS, 0, 'Medium'),
+    # Now playing with Cyrillic (own Track, layouts/make_track.py): Barlow has no Cyrillic, so the whole music block
+    # is Roboto Condensed (SIL OFL), printable ASCII + Russian/Ukrainian/Belarusian letters (hud.js mediaText keeps them)
+    ('ru_title', 'RobotoCondensed[wght].ttf', 38, PRINTABLE + CYRILLIC, 0, 'SemiBold'),
+    ('ru_artist', 'RobotoCondensed[wght].ttf', 26, PRINTABLE + CYRILLIC, 0, 'Medium'),
 ]
 FONTS = {'idrive_hud_widgets': HUD_FONTS, 'cluster_themes': CLUSTER_FONTS}
 PAD = 2

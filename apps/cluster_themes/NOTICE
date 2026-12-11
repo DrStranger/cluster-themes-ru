@@ -34,6 +34,10 @@ Besides its own code, the app ships with:
 4c. The Outfit typeface (hud.pack, fonts/b_*): pre-rendered glyphs of Outfit, Copyright 2021 The Outfit Project Authors
    (https://github.com/Outfitio/Outfit-Fonts), under the SIL Open Font License 1.1 (the same licence text as below).
 
+4d. The Roboto Condensed typeface (hud.pack, fonts/ru_*): pre-rendered glyphs of Roboto Condensed (Latin and
+   Cyrillic, for song titles), Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic),
+   under the SIL Open Font License 1.1 (the same licence text as below).
+
 5. The pixel-diff text update in hud.js (changes(): only the rectangle that changed goes up the link) is
    adapted from PenguinDukeYDAuto/idrive7-EVAHUD (shared/eva_canvas.js): MIT, Copyright (c) 2026 DukeAPenguin.
    https://github.com/PenguinDukeYDAuto/idrive7-EVAHUD

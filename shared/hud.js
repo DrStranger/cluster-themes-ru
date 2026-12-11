@@ -349,12 +349,18 @@ const MVIEW_SPEED = { us: 200, metric: 330 };
 const VDASH_RPM = 8000;            // the Vector theme's rev counter: 0..8
 const MEDIA_IF = 'de.bmw.infotainment.hmi.hmimediastate.HmiMediaState';   // the head unit's now playing (front)
 const MEDIA_TYPES = { 1: 'ARTIST', 2: 'ALBUM', 3: 'TITLE' };
-/** A song's text for the baked fonts: accents dropped, curly quotes and dashes made plain, the rest left out. */
+/** A song's text for the baked fonts: accents dropped from Latin letters, curly quotes and dashes made plain, Russian,
+ *  Ukrainian and Belarusian letters kept (the ru_title / ru_artist fonts have them; tools/bake_fonts.py CYRILLIC), the
+ *  rest left out. Accents come off non-Cyrillic runs only: NFD would also split \u0439, \u0451, \u0457, \u045e into a letter and a mark. */
+const MEDIA_CYR = '\u0410-\u044f\u0401\u0451\u0406\u0456\u0407\u0457\u0404\u0454\u0490\u0491\u040e\u045e';
+const MEDIA_KEEP = new RegExp('[^\\x20-\\x7e' + MEDIA_CYR + ']', 'g');
+const MEDIA_LATIN_RUN = new RegExp('[^' + MEDIA_CYR + ']+', 'g');
 function mediaText(v) {
     let t = String(v === undefined || v === null ? '' : v);
-    try { t = t.normalize('NFD'); } catch (e) { /* no ICU: keep it */ }
-    return t.replace(/[\u0300-\u036f]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"')
-        .replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/[^\x20-\x7e]/g, '').replace(/\s+/g, ' ').trim();
+    try { t = t.normalize('NFC'); } catch (e) { /* no ICU: keep it */ }
+    t = t.replace(MEDIA_LATIN_RUN, (s) => { try { return s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { return s; } });
+    return t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d\u00ab\u00bb]/g, '"')
+        .replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(MEDIA_KEEP, '').replace(/\s+/g, ' ').trim();
 }
 /** Seconds as m:ss. */
 function clockOf(sec) { const t = Math.max(0, Math.floor(sec)); return Math.floor(t / 60) + ':' + ('0' + (t % 60)).slice(-2); }   // its speed scale: 0..200 mph by 20, 0..330 km/h by 30 (linear)
@@ -1733,7 +1739,7 @@ class HudApp {
             if (name === 'torquePct') return Math.max(0, d.torque) / (e.torqueNm || 500) * 100;
             return isNum(d.rpm) ? Math.max(0, d.torque) * d.rpm / 9549 / (e.powerKw || 285) * 100 : null;
         }
-        if (name === 'mediaPct') { const e = this._mediaElapsed(); return e === null ? null : e / this.media.total * 100; }   // the song's progress
+        if (name === 'mediaPct') { const e = this._mediaElapsed(); return e === null || !this._mediaOn() ? null : e / this.media.total * 100; }   // the song's progress; none while no title shows
         if (name.indexOf('setupLevel:') === 0) { const s = this._setup(); return s ? SETUP_LEVEL[s[name.slice(11)]] || 0 : 0; }
         const d = this.car.data();
         return Object.prototype.hasOwnProperty.call(d, name) ? d[name] : null;
