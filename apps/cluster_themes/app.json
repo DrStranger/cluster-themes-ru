@@ -2,8 +2,10 @@
   "id": "cluster_themes",
   "title": "Cluster Themes RU",
   "description": "Redraws the instrument cluster: GT3 race dash, M-style, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno (BMW-coloured readout tiles) or Ribbon (with holiday editions), with shift lights, boost, temps, tyres, a G-meter and a 0-60 timer",
-  "version": "0.19.12",
-  "requires": { "cluster-render": "0.8.2" },
+  "version": "0.19.13",
+  "requires": {
+    "cluster-render": "0.8.2"
+  },
   "vendor": "custom",
   "loggingId": "OAC1",
   "autostart": true,
@@ -183,7 +185,8 @@
           "mapcal",
           "Map calibration"
         ]
-      ]
+      ],
+      "reset": 1
     },
     {
       "key": "byMode",
@@ -195,7 +198,7 @@
       "key": "inComfort",
       "label": "In Comfort",
       "type": "choice",
-      "default": "off",
+      "default": "track",
       "options": [
         [
           "off",
@@ -253,7 +256,8 @@
           "ribbon",
           "Ribbon"
         ]
-      ]
+      ],
+      "reset": 1
     },
     {
       "key": "inSport",
@@ -317,13 +321,14 @@
           "ribbon",
           "Ribbon"
         ]
-      ]
+      ],
+      "reset": 1
     },
     {
       "key": "inEco",
       "label": "In Eco Pro",
       "type": "choice",
-      "default": "off",
+      "default": "track",
       "options": [
         [
           "off",
@@ -381,7 +386,8 @@
           "ribbon",
           "Ribbon"
         ]
-      ]
+      ],
+      "reset": 1
     },
     {
       "key": "inHybrid",
@@ -551,7 +557,8 @@
           "metric",
           "km/h, °C, bar"
         ]
-      ]
+      ],
+      "reset": 1
     },
     {
       "key": "tempUnits",
@@ -627,13 +634,14 @@
           "24h",
           "24-hour"
         ]
-      ]
+      ],
+      "reset": 1
     },
     {
       "key": "timeZone",
       "label": "Time zone (clock)",
       "type": "number",
-      "default": -9999,
+      "default": 10014,
       "steps": [
         -9999,
         10001,
@@ -648,6 +656,17 @@
         10011,
         10012,
         10013,
+        10014,
+        10015,
+        10016,
+        10017,
+        10018,
+        10019,
+        10020,
+        10021,
+        10022,
+        10023,
+        10024,
         -720,
         -690,
         -660,
@@ -716,6 +735,17 @@
         "10011": "UK, Ireland, Portugal",
         "10012": "Central Europe",
         "10013": "Eastern Europe",
+        "10014": "Moscow (UTC+3)",
+        "10015": "Kaliningrad (UTC+2)",
+        "10016": "Samara (UTC+4)",
+        "10017": "Yekaterinburg (UTC+5)",
+        "10018": "Omsk (UTC+6)",
+        "10019": "Novosibirsk, Krasnoyarsk (UTC+7)",
+        "10020": "Irkutsk (UTC+8)",
+        "10021": "Yakutsk (UTC+9)",
+        "10022": "Vladivostok (UTC+10)",
+        "10023": "Magadan, Sakhalin (UTC+11)",
+        "10024": "Kamchatka (UTC+12)",
         "-720": "UTC-12",
         "-690": "UTC-11:30",
         "-660": "UTC-11",
@@ -769,7 +799,8 @@
         "780": "UTC+13",
         "810": "UTC+13:30",
         "840": "UTC+14"
-      }
+      },
+      "reset": 1
     },
     {
       "key": "tankLitres",
@@ -917,7 +948,8 @@
       "key": "smartTemps",
       "label": "Show temperatures only when they matter",
       "type": "bool",
-      "default": false
+      "default": true,
+      "reset": 1
     },
     {
       "key": "showBoost",
@@ -961,7 +993,8 @@
           "july4",
           "Fourth of July"
         ]
-      ]
+      ],
+      "reset": 1
     },
     {
       "key": "warnOil",
@@ -1349,7 +1382,7 @@
       "key": "demo",
       "label": "Demo data",
       "type": "choice",
-      "default": "auto",
+      "default": "off",
       "options": [
         [
           "auto",
@@ -1363,7 +1396,8 @@
           "off",
           "Off"
         ]
-      ]
+      ],
+      "reset": 1
     }
   ],
   "config": {

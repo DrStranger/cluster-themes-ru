@@ -2,10 +2,16 @@
 
 Fork of [bimmer-lab/apps](https://github.com/bimmer-lab/apps) (MIT) for the MGU Store, Cluster Themes only:
 
-- **Track** has compact tyre boxes and a NOW PLAYING panel (title, artist, progress) under them;
+- **Track** ("Daily+"): the speed big in the middle, the gear as a capsule (D4 / S3, blue with a
+  "COLD · LIMIT" note while the cold-engine guard holds the shift point down), shift lights, a shift bar whose
+  red zone starts at the live shift point, zone bars under oil / coolant / boost / fuel, compact tyre boxes,
+  a NOW PLAYING panel (title, artist, progress) or THIS TRIP (km, time, average) when nothing plays, and the
+  Maps on cluster map in the middle ("Show Waze map inside the theme"; the speed moves next to the gear);
+  amber only on the speed and the music, grey headers elsewhere; at night headers and bars dim too;
 - song titles keep Russian, Ukrainian and Belarusian letters (`shared/hud.js` `mediaText`, fonts `ru_title` / `ru_artist`
   baked from Roboto Condensed, SIL OFL 1.1, `tools/bake_fonts.py`);
-- defaults: Track, km/h, °C, bar, 24-hour clock, holiday lights off.
+- defaults: Track in every drive mode, km/h, °C, bar, 24-hour clock, Moscow time (Russian time zones added),
+  temperatures coloured by band (cold blue, hot red), demo data off (never a made-up speed), holiday lights off.
 
 Add `DrStranger/cluster-themes-ru` as a source in the Store (channel: branch). It installs as **Cluster Themes RU**;
 remove bimmer-lab's Cluster Themes first, both use the id `cluster_themes`.

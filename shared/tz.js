@@ -23,6 +23,18 @@ const ZONES = {
     10011: ['UK, Ireland, Portugal', 0, 'eu', [52, -4]],
     10012: ['Central Europe', 60, 'eu', [48, 10]],
     10013: ['Eastern Europe', 120, 'eu', [46, 25]],
+    // Russia: fixed offsets all year (no daylight saving since 2014)
+    10014: ['Moscow (UTC+3)', 180, null, [56, 38]],
+    10015: ['Kaliningrad (UTC+2)', 120, null, [54.7, 21]],
+    10016: ['Samara (UTC+4)', 240, null, [53, 50]],
+    10017: ['Yekaterinburg (UTC+5)', 300, null, [57, 61]],
+    10018: ['Omsk (UTC+6)', 360, null, [55, 73]],
+    10019: ['Novosibirsk, Krasnoyarsk (UTC+7)', 420, null, [55, 88]],
+    10020: ['Irkutsk (UTC+8)', 480, null, [53, 105]],
+    10021: ['Yakutsk (UTC+9)', 540, null, [62, 130]],
+    10022: ['Vladivostok (UTC+10)', 600, null, [45, 133]],
+    10023: ['Magadan, Sakhalin (UTC+11)', 660, null, [55, 148]],
+    10024: ['Kamchatka (UTC+12)', 720, null, [55, 159]],
 };
 // no zone set ("Not set"): the middle of the contiguous US, where most of the apps' users are
 const FALLBACK = { lat: 39.8, lon: -98.6 };

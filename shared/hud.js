@@ -360,7 +360,7 @@ function mediaText(v) {
     try { t = t.normalize('NFC'); } catch (e) { /* no ICU: keep it */ }
     t = t.replace(MEDIA_LATIN_RUN, (s) => { try { return s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { return s; } });
     return t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d\u00ab\u00bb]/g, '"')
-        .replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(MEDIA_KEEP, '').replace(/\s+/g, ' ').trim();
+        .replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/\s+/g, ' ').replace(MEDIA_KEEP, '').replace(/\s+/g, ' ').trim();
 }
 /** Seconds as m:ss. */
 function clockOf(sec) { const t = Math.max(0, Math.floor(sec)); return Math.floor(t / 60) + ':' + ('0' + (t % 60)).slice(-2); }   // its speed scale: 0..200 mph by 20, 0..330 km/h by 30 (linear)
@@ -1818,6 +1818,8 @@ class HudApp {
             case 'u:distLc': return us ? 'mi' : 'km';
             case 'u:dist': return us ? 'MI' : 'KM';
             case 'avgSpeed': { const v = this._avgSpeed(); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
+            case 'tripKm': { const v = us ? this.tripKm * 0.621371 : this.tripKm; return v < 100 ? v.toFixed(1) : String(Math.round(v)); }   // this drive
+            case 'tripTime': { const m = Math.floor(this.tripMs / 60000); return Math.floor(m / 60) + ':' + pad2(m % 60); }   // h:mm moving
             case 'range': { const v = this._raw('range'); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
             case 'ambient': {
                 const v = this._raw('ambient');
@@ -2810,6 +2812,14 @@ class HudApp {
             x.c.uniform(x.ref, 'u_value', [q]);
             x.c.uniform(x.ref, 'u_flash', [this.flash ? 1 : 0]);
         } else if (w.type === 'shiftbar' || w.type === 'revarc') {
+            // the red zone starts at the live shift point: lower while the cold guard holds it down, else redline - 500
+            const red = this.setting('redline'), max = this._barMax();
+            const hi = Math.min(red - 500, this.score.shiftPoint(this.car.data().oil).rpm);
+            if (force || x.hiAt !== hi) {
+                x.hiAt = hi;
+                x.c.uniform(x.ref, 'u_highAt', [hi / max]);
+                if (w.type === 'shiftbar' && this.theme.bar.midAt === 'shift') x.c.uniform(x.ref, 'u_midAt', [(hi - 1000) / max]);
+            }
             const rpm = this._raw('rpm');
             const segs = w.segments || (w.type === 'revarc' ? 30 : 40);
             const v = isNum(rpm) ? Math.min(1, Math.max(0, rpm / this._barMax())) : 0;
@@ -3085,14 +3095,21 @@ class HudApp {
     }
 }
 
-/** A theme with its whites and greys (any colour with little tint) at k brightness; colours keep theirs. */
+/** A theme with its whites and greys (any colour with little tint) at k brightness, and its header colours and the
+ *  bar's low and mid zones with them (an amber header or a green bar at full brightness glares at night); the bar's
+ *  red zone and every other colour keep theirs, so warnings stay bright. */
+const DIM_ALWAYS = { head: true, accent: true };
 function dimTheme(theme, k) {
+    const dim = (c) => [Math.round(c[0] * k), Math.round(c[1] * k), Math.round(c[2] * k)].concat(c.length > 3 ? [c[3]] : []);
     const out = {};
     Object.keys(theme).forEach((key) => {
         const c = theme[key];
-        const grey = Array.isArray(c) && c.length >= 3 && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 40;
-        out[key] = grey ? [Math.round(c[0] * k), Math.round(c[1] * k), Math.round(c[2] * k)].concat(c.length > 3 ? [c[3]] : []) : c;
+        const rgb = Array.isArray(c) && c.length >= 3;
+        const grey = rgb && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 40;
+        out[key] = rgb && (grey || DIM_ALWAYS[key]) ? dim(c) : c;
     });
+    const b = theme.bar;
+    if (b && typeof b === 'object' && Array.isArray(b.low) && Array.isArray(b.mid)) out.bar = Object.assign({}, b, { low: dim(b.low), mid: dim(b.mid) });
     out.name = theme.name;
     return out;
 }
