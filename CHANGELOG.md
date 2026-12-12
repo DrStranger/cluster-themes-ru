@@ -2,6 +2,10 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 13 2026
+
+- **HUD Widgets RU 0.16.0** (this fork): bimmer-lab's HUD Widgets as our own app, id `hud_widgets_ru` (folder apps/hud_widgets_ru; installs beside bimmer-lab's HUD Widgets: remove that one first, two HUD apps would draw over each other). Defaults for Russia: one layout in every drive mode (bimmer-lab's gave Sport and Eco Pro to BMW's own HUD, which made a chosen layout seem not to work), km/h and °C, 24-hour clock, Moscow time with the Russian time zones, temperatures coloured by band, no holiday or demo; requires cluster-render 0.8.2. It shares the theme's engine, so it has its fixes (invalid speed "--", night-time rebuilds wait for a stop, one cluster-render app name, lighter tick). Log tag OAHR. Not yet tested on a car.
+
 ## Dec 12 2026
 
 - **Cluster Themes RU 0.23.0 and the CarPlay mirror probe 0.1.0** (this fork): the first step to a CarPlay map mirror in the theme's map window (the centre screen's Google Maps / Waze / Yandex view copied as it is; the phone's own cluster map from Maps on cluster under it whenever the centre screen shows something else). A new optional Store tool, "CarPlay mirror probe" (`tools/carplay-mirror`, id cluster-themes-ru-mirror, root, starts after the next head unit restart), checks on the car what the mirror needs: BMW's centre-screen grabber (a JPEG, a raw frame, does it scale; on the Map tab's Run test a 60 s and a 30 s raw stream: frames per second, CPU, temperature) and CarPlay's screen state over SOME/IP (PROJECTED / NATIVE, route guidance). It mirrors nothing yet. The theme's Map tab shows its results for a photo. Not yet tested on a car.

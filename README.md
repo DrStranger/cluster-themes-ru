@@ -19,6 +19,9 @@ app can draw on the cluster: remove bimmer-lab's Cluster Themes (if you keep it,
 don't open it: once opened it draws until the car switches off), and remove a Cluster Themes RU 0.19.x (it used the id `cluster_themes`, or `cluster_themes2` beside the original). Settings start
 from the defaults above.
 
+HUD Widgets is ours too: **HUD Widgets RU** (`apps/hud_widgets_ru`, id `hud_widgets_ru`, beside bimmer-lab's HUD Widgets:
+remove that one), with one layout in every drive mode, km/h, °C, 24-hour clock and Moscow time by default.
+
 `tools/carplay-mirror` is an optional root helper for the coming CarPlay map mirror (probe build: it checks the
 centre-screen grabber and CarPlay's screen state and shows the results on the theme's Map tab; it mirrors nothing yet).
 
@@ -45,9 +48,9 @@ Redraws the whole instrument cluster in a theme of your choice: a GT3 race dash,
 
 ## HUD Widgets
 
-<img src="apps/idrive_hud_widgets/icon.png" width="72" align="left" alt="HUD Widgets icon">
+<img src="apps/hud_widgets_ru/icon.png" width="72" align="left" alt="HUD Widgets icon">
 
-Puts your own readouts on the windshield HUD: gear, shift lights, boost, oil, coolant and intake temperatures, a G-meter and trip figures. Ten layouts, in Classic, M and Night colours (Cruise and Retro bring their own). [Read more](apps/idrive_hud_widgets/README.md)
+Puts your own readouts on the windshield HUD: gear, shift lights, boost, oil, coolant and intake temperatures, a G-meter and trip figures. Ten layouts, in Classic, M and Night colours (Cruise and Retro bring their own). [Read more](apps/hud_widgets_ru/README.md)
 
 <p align="center"><img src="docs/images/hud-redline.gif" width="600" alt="Redline layout on the HUD"></p>
 

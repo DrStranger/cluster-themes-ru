@@ -229,11 +229,11 @@ if (require.main === module) {
                     else compiled[w.type] = b;
                 }
                 const b = compiled[w.type], broken = b && !b.ok;
-                const r = layer(src, w.w, w.h, app === 'idrive_hud_widgets' ? 'hud' : 'panel');
-                (used[w.type] = used[w.type] || new Set()).add(app === 'idrive_hud_widgets' ? 'hud' : 'cluster');
+                const r = layer(src, w.w, w.h, app === 'hud_widgets_ru' ? 'hud' : 'panel');
+                (used[w.type] = used[w.type] || new Set()).add(app === 'hud_widgets_ru' ? 'hud' : 'cluster');
                 if (broken || r.level === 'crash') worst = 'crash';
                 if (r.level === 'ok' && !broken && !process.argv.includes('--all')) return;
-                console.log((broken || r.level === 'crash' ? 'X ' : r.level === 'warn' ? '! ' : '  ') + (app.replace('idrive_hud_widgets', 'hud').replace('cluster_themes_ru', 'cluster') + '/' + f.replace('.json', '') + ' ' + w.id + ' (' + w.type + ' ' + w.w + 'x' + w.h + ')').padEnd(44) + r.text + (broken ? ', does not compile' : ''));
+                console.log((broken || r.level === 'crash' ? 'X ' : r.level === 'warn' ? '! ' : '  ') + (app.replace('hud_widgets_ru', 'hud').replace('cluster_themes_ru', 'cluster') + '/' + f.replace('.json', '') + ' ' + w.id + ' (' + w.type + ' ' + w.w + 'x' + w.h + ')').padEnd(44) + r.text + (broken ? ', does not compile' : ''));
                 if (broken) console.log(b.errors.replace(/^/gm, '      '));
             });
         });

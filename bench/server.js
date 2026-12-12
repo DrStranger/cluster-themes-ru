@@ -4,7 +4,7 @@
  *
  *   node bench/server.js [app_id]   then open http://localhost:8078
  *
- * app_id: idrive_hud_widgets (the default, the 800x480 HUD) or cluster_themes_ru (the 1920x720 cluster).
+ * app_id: hud_widgets_ru (the default, the 800x480 HUD) or cluster_themes_ru (the 1920x720 cluster).
  * The page draws the target the app's app.json config.target names.
  * The service's limits are modelled: 8 layers per connection (BENCH_LAYER_CAP=8; off by default), 32 across every
  * connection and 16 MiB of pixel memory with each image counted twice (both always on; see bench/README.md).
@@ -63,7 +63,7 @@ const TOTAL_ASSETS = 32, ASSETS_PER_CLIENT = 16;   // CompositorLimits assets / 
 const mib = (b) => (b / 1048576).toFixed(1) + ' MiB';
 const SOCK = path.join(os.tmpdir(), 'hud-bench-' + process.pid + '.sock');
 const ROOT = path.join(__dirname, '..');
-const APP_ID = process.argv[2] || process.env.BENCH_APP || 'idrive_hud_widgets';
+const APP_ID = process.argv[2] || process.env.BENCH_APP || 'hud_widgets_ru';
 const APP_DIR = path.join(ROOT, 'apps', APP_ID);
 if (!fs.existsSync(path.join(APP_DIR, 'app.json'))) { console.error('no app ' + APP_ID + ' under apps/'); process.exit(2); }
 const DATA_DIR = path.join(__dirname, '.data', APP_ID);   // the app's data/ on the bench (settings.json, layouts/)

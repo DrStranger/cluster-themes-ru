@@ -1,10 +1,13 @@
 {
-  "id": "idrive_hud_widgets",
-  "title": "HUD Widgets",
+  "id": "hud_widgets_ru",
+  "title": "HUD Widgets RU",
   "description": "Gear, shift lights, boost, oil, coolant and intake temperatures, a G-meter, trip figures and the song playing on the windshield HUD, in Classic, M or Night themes",
-  "version": "0.15.10",
+  "version": "0.16.0",
+  "requires": {
+    "cluster-render": "0.8.2"
+  },
   "vendor": "custom",
-  "loggingId": "OAH1",
+  "loggingId": "OAHR",
   "autostart": true,
   "iconGlyph": "HUD",
   "shared": [
@@ -36,7 +39,8 @@
     "shift_cue.js",
     "smart_temps.js",
     "hud_holiday.js",
-    "garland.js", "bmw_alerts.js"
+    "garland.js",
+    "bmw_alerts.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -123,7 +127,7 @@
     {
       "name": "MAIN",
       "kind": "canvas",
-      "title": "HUD Widgets",
+      "title": "HUD Widgets RU",
       "buttons": [
         [
           "BTN_SETTINGS",
@@ -205,7 +209,7 @@
       "key": "byMode",
       "label": "Change with SPORT / COMFORT / ECO PRO",
       "type": "bool",
-      "default": true
+      "default": false
     },
     {
       "key": "inComfort",
@@ -542,7 +546,7 @@
       "key": "units",
       "label": "Units",
       "type": "choice",
-      "default": "us",
+      "default": "metric",
       "options": [
         [
           "us",
@@ -558,7 +562,7 @@
       "key": "clock",
       "label": "Clock",
       "type": "choice",
-      "default": "12h",
+      "default": "24h",
       "options": [
         [
           "12h",
@@ -574,7 +578,7 @@
       "key": "timeZone",
       "label": "Time zone (clock)",
       "type": "number",
-      "default": -9999,
+      "default": 10014,
       "steps": [
         -9999,
         10001,
@@ -589,6 +593,17 @@
         10011,
         10012,
         10013,
+        10014,
+        10015,
+        10016,
+        10017,
+        10018,
+        10019,
+        10020,
+        10021,
+        10022,
+        10023,
+        10024,
         -720,
         -690,
         -660,
@@ -657,6 +672,17 @@
         "10011": "UK, Ireland, Portugal",
         "10012": "Central Europe",
         "10013": "Eastern Europe",
+        "10014": "Moscow (UTC+3)",
+        "10015": "Kaliningrad (UTC+2)",
+        "10016": "Samara (UTC+4)",
+        "10017": "Yekaterinburg (UTC+5)",
+        "10018": "Omsk (UTC+6)",
+        "10019": "Novosibirsk, Krasnoyarsk (UTC+7)",
+        "10020": "Irkutsk (UTC+8)",
+        "10021": "Yakutsk (UTC+9)",
+        "10022": "Vladivostok (UTC+10)",
+        "10023": "Magadan, Sakhalin (UTC+11)",
+        "10024": "Kamchatka (UTC+12)",
         "-720": "UTC-12",
         "-690": "UTC-11:30",
         "-660": "UTC-11",
@@ -858,7 +884,7 @@
       "key": "smartTemps",
       "label": "Show temperatures only when they matter",
       "type": "bool",
-      "default": false
+      "default": true
     },
     {
       "key": "showClock",
@@ -888,7 +914,7 @@
       "key": "holiday",
       "label": "Holiday editions",
       "type": "choice",
-      "default": "auto",
+      "default": "off",
       "options": [
         [
           "auto",
@@ -1062,7 +1088,7 @@
       "key": "demo",
       "label": "Demo data",
       "type": "choice",
-      "default": "auto",
+      "default": "off",
       "options": [
         [
           "auto",
