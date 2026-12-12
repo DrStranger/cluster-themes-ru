@@ -13,8 +13,11 @@ Fork of [bimmer-lab/apps](https://github.com/bimmer-lab/apps) (MIT) for the MGU 
 - defaults: Track in every drive mode, km/h, °C, bar, 24-hour clock, Moscow time (Russian time zones added),
   temperatures coloured by band (cold blue, hot red), demo data off (never a made-up speed), holiday lights off.
 
-Add `DrStranger/cluster-themes-ru` as a source in the Store (channel: branch). It installs as **Cluster Themes RU**;
-remove bimmer-lab's Cluster Themes first, both use the id `cluster_themes`.
+Add `DrStranger/cluster-themes-ru` as a source in the Store (channel: branch). It installs as **Cluster Themes RU**
+with an id of its own, `cluster_themes_ru`, so the Store puts it beside bimmer-lab's Cluster Themes. Only one theme
+app can draw on the cluster: remove bimmer-lab's Cluster Themes (if you keep it, turn off its "Start with the car" and
+don't open it: once opened it draws until the car switches off), and remove a Cluster Themes RU 0.19.x (it used the id `cluster_themes`, or `cluster_themes2` beside the original). Settings start
+from the defaults above.
 
 The original README follows.
 
@@ -28,9 +31,9 @@ The original README follows.
 
 ## Cluster Themes
 
-<img src="apps/cluster_themes/icon.png" width="72" align="left" alt="Cluster Themes icon">
+<img src="apps/cluster_themes_ru/icon.png" width="72" align="left" alt="Cluster Themes icon">
 
-Redraws the whole instrument cluster in a theme of your choice: a GT3 race dash, an M-style cluster, an M view like the newer M cars, Vector with a music panel, a Sport view, Minimal, Track, Drag with a 0 to 60 timer, Rally with a G-meter, Retro 80s, Cruise, Dyno, a tile dash in BMW M colours, or Ribbon, with holiday editions. Pick the theme on the center screen, or let it follow the SPORT / COMFORT / ECO PRO buttons. [Read more](apps/cluster_themes/README.md)
+Redraws the whole instrument cluster in a theme of your choice: a GT3 race dash, an M-style cluster, an M view like the newer M cars, Vector with a music panel, a Sport view, Minimal, Track, Drag with a 0 to 60 timer, Rally with a G-meter, Retro 80s, Cruise, Dyno, a tile dash in BMW M colours, or Ribbon, with holiday editions. Pick the theme on the center screen, or let it follow the SPORT / COMFORT / ECO PRO buttons. [Read more](apps/cluster_themes_ru/README.md)
 
 <p align="center"><img src="docs/images/cluster-gt3-shift.png" width="900" alt="GT3 theme at the shift point"></p>
 <p align="center"><img src="docs/images/cluster-m.png" width="900" alt="M theme"></p>

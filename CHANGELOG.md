@@ -2,6 +2,10 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 12 2026
+
+- **Cluster Themes RU 0.20.0** (this fork): its own app id, `cluster_themes_ru` (was `cluster_themes`, the same as bimmer-lab's Cluster Themes), so the Store lists it as an app of its own instead of blocking it or installing it as `cluster_themes2`. Remove an installed Cluster Themes RU 0.19.x and bimmer-lab's Cluster Themes: two theme apps draw over each other on the cluster (with its "Start with the car" off, bimmer-lab's still draws once it is opened). Settings start from the defaults. The log tag is `OACR`. Not yet tested on a car.
+
 ## Nov 28 2026
 
 - **Cluster Themes 0.19.11, HUD Widgets 0.15.10:** a **Power** setting in Cluster Themes (issue #37): hp or kW, whatever the speed unit. It starts on Match speed (hp with mph, kW with km/h), so nothing changes until you pick one. The Map tab and the README now use the new name of robertnisipeanu's app, Maps on cluster (it was Waze on Cluster). Not yet tested on a car.

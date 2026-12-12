@@ -114,7 +114,7 @@ CLUSTER_FONTS = [
     ('ru_title', 'RobotoCondensed[wght].ttf', 38, PRINTABLE + CYRILLIC, 0, 'SemiBold'),
     ('ru_artist', 'RobotoCondensed[wght].ttf', 26, PRINTABLE + CYRILLIC, 0, 'Medium'),
 ]
-FONTS = {'idrive_hud_widgets': HUD_FONTS, 'cluster_themes': CLUSTER_FONTS}
+FONTS = {'idrive_hud_widgets': HUD_FONTS, 'cluster_themes_ru': CLUSTER_FONTS}
 PAD = 2
 ATLAS_W = 1024
 
