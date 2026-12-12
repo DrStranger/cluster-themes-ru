@@ -4,6 +4,16 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 12 2026
 
+- **Cluster Themes RU 0.21.0** (this fork), faster and steadier on the road:
+  - A speed, rpm, oil or coolant reading the car marks as invalid shows "--" instead of the last number (Track covers BMW's own speedometer). Once a minute, when there is something to say, the log notes invalid markers and the longest gap between speed samples while moving.
+  - A theme change by the clock (sunset, sunrise, auto theme, holiday) waits for the next stop while driving: a rebuild takes every layer down, and the speed would leave the cluster for a second or two.
+  - All four connections to cluster-render say the app's id, so its loss guard treats the theme as one app: suspected, quarantined and let back in as a whole, never one piece gone and the rest showing frozen readings. A quarantine shows on the status line.
+  - At night Track's box frames and the warming-up oil yellow dim too (they stayed full bright).
+  - The settings page on the center screen draws 10 times a second as asked, not about 60 (on the GPU renderer); a press still draws at once.
+  - Track packs into 22 layers instead of 23 and 7.4 MiB of pixel memory instead of 9.0; a rebuild sends 0.8 MB less.
+  - Unchanged texts are looked at every 100 ms instead of every 50 ms tick, settings are looked up through a map: the cluster's tick costs about 20-30% less on the bench.
+  - The Store downloads only what the build reads (`shared` in mgu-repo.json): about 2.6 MB instead of the whole repository, and a change only to docs or tools is no update.
+  Not yet tested on a car.
 - **Cluster Themes RU 0.20.0** (this fork): its own app id, `cluster_themes_ru` (was `cluster_themes`, the same as bimmer-lab's Cluster Themes), so the Store lists it as an app of its own instead of blocking it or installing it as `cluster_themes2`. Remove an installed Cluster Themes RU 0.19.x and bimmer-lab's Cluster Themes: two theme apps draw over each other on the cluster (with its "Start with the car" off, bimmer-lab's still draws once it is opened). Settings start from the defaults. The log tag is `OACR`. Not yet tested on a car.
 
 ## Nov 28 2026

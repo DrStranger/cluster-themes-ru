@@ -497,7 +497,7 @@ class Page {
         label(cv, CX, y, 'Shift lights');
         y += 14;
         const testing = this.hud.shiftTesting && this.hud.shiftTesting();
-        const d = this.hud.car && this.hud.car.data(), moving = d && !d.demo && d.speed > 3;
+        const moving = !!(this.hud._moving && this.hud._moving());
         this.rowBox(cv, CX, y, w, 'Test the shift lights', 56);
         const bt = testing ? 'Running' : moving ? 'Stop the car first' : 'Run test', bw = cv.textWidth(bt, 16, { font: 'bold', literal: true }) + 40;
         cv.roundRect(CX + w - bw - 14, y + 10, bw, 36, 18, testing || moving ? '#ffffff12' : C.blue);

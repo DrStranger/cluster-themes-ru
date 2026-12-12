@@ -239,6 +239,7 @@ class ClusterRender extends EventEmitter {
             const wasReady = this.ready;
             this.sock = null;
             this.ready = false;
+            this.quarantined = false;   /* Cluster Themes RU change: a quarantine is the closed connection's */
             this.connected = false;
             this.pendingFrames.clear();
             this._releaseFpsCap();
@@ -364,6 +365,11 @@ class ClusterRender extends EventEmitter {
             this.emit('hosting', ev.target, ev);   /* this app's host from layers: ev.state live or waiting, ev.reason */
         } else if (ev.ev === 'host') {
             this.emit('host', ev.target, ev);   /* ev.into empty: not hosted any more */
+        } else if (ev.ev === 'quarantine') {
+            /* Cluster Themes RU change: the loss guard holds this app back until the next ignition, nothing more is
+             * answered on this connection (the reason, or true; cleared when the connection closes) */
+            this.quarantined = ev.reason || true;
+            this.emit('quarantine', ev.reason);
         }
     }
 

@@ -268,8 +268,9 @@ class DemoShow {
 
     /** The car's own speed (never demo data), km/h, or null. */
     realSpeed() { const v = this.real.live && this.real.live.speed; return isNum(v) ? v : null; }
-    /** Standing still by the car's own speed (no speed at all counts as standing). */
-    standing() { const v = this.realSpeed(); return v === null || v < START_KMH; }
+    /** Standing still by the car's own speed (no speed at all counts as standing; one marked invalid right after
+     *  driving does not: car.js moving()). */
+    standing() { return !this.real.moving(START_KMH); }
     playing() { return this.on; }
     /** ms left, or 0 */
     left() { return this.on ? Math.max(0, SHOW_MS - (Date.now() - this.t0)) : 0; }
@@ -308,8 +309,7 @@ class DemoShow {
     _tick() {
         const now = Date.now(), ms = now - this.t0;
         // the real car moving ends it at once (it would hide the car's own speed and gear)
-        const v = this.realSpeed();
-        if (v !== null && v > STOP_KMH) return this.stop('the car moved');
+        if (this.real.moving(STOP_KMH)) return this.stop('the car moved');
         if (ms >= SHOW_MS) return this.stop('the end');
         const want = this.modes.length > 1 && ms >= SWITCH_MS ? this.modes[1] : this.modes[0] || null;
         if (want !== this.modeAt) { this.modeAt = want; this.log.info('demo show: drive mode ' + want); this.hooks.drive(want, false); }

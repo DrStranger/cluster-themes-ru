@@ -8,6 +8,7 @@
     "build": {
       "python": "kit/tools/build.py",
       "args": ["{id}"],
+      "shared": ["shared", "kit/runtime", "kit/platform", "kit/tools"],
       "sdk": "oap-sdk",
       "output": "dist/{id}@{version}.tgz"
     }

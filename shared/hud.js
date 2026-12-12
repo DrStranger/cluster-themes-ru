@@ -309,6 +309,7 @@ const PIXEL_BYTES = 16 * 1024 * 1024;   // cluster-render's pixel memory for eve
 const SHEET_AREA_FRAC = 4;       // the first sheet size limit: 1/4 of the target area (see the header)
 const TICK_MS = 50;              // 20 Hz: shift bar and gauges
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
+const TEXT_CHECK_MS = 100;       // an unchanged text is resolved again this often, not on every 50 ms tick
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
 // a plug-in hybrid's eDrive mode (issue #31; the idea from FDX100's KurdBimmer Themes): its own theme when the driver
@@ -860,14 +861,16 @@ class HudApp {
     }
 
     /**
-     * Connection i to cluster-render, made on first use: 0 is the app's own (named after the app); a widget's
-     * "conn" asks for 1..3, named <app id>_2 .. _4, each with its own 8 layers. Layers made before a connection
-     * is up are replayed by the client when it connects.
+     * Connection i to cluster-render, made on first use: 0 is the app's own; a widget's "conn" asks for 1..3, each
+     * with its own 8 layers. Every connection says the app's id in its hello: cluster-render's loss guard knows apps
+     * by that name, so the theme is one app to it, suspected, closed, quarantined and let back in as a whole (never
+     * one piece gone and the others left showing frozen readings). Layers made before a connection is up are
+     * replayed by the client when it connects.
      */
     _clientAt(i) {
         while (this.clients.length <= i) {
             const ci = this.clients.length;
-            const c = new ClusterRender(ci ? this.ctx.spec.id + '_' + (ci + 1) : this.ctx.spec.id, this.socketPath);
+            const c = new ClusterRender(this.ctx.spec.id, this.socketPath);
             this.clients.push(c);
             this._wireClientEvents(c, ci);
             if (this.started) { this.log.info('connection ' + (ci + 1) + ' to cluster-render'); c.connect(); }
@@ -881,6 +884,12 @@ class HudApp {
             this.log.info('cluster-render ready' + tag + ' (backend=' + c.backend + (c.hostLayers ? ', hosts from layers' : '') + ')');
             if (ci === 0 && this.waze && this.target === 'panel') this.waze.hosting(c.hostLayers === true);
             if (ci === 0) this._rebuild(); else this._status();
+        });
+        // cluster-render's loss guard holds the app back (the cluster went down right after its layers): nothing of
+        // it is drawn until the next ignition, and BMW's own cluster shows
+        c.on('quarantine', (reason) => {
+            this.log.warn('cluster-render quarantined the app until the next ignition' + tag + (reason ? ': ' + reason : ''));
+            this._status();
         });
         c.on('disconnected', () => {
             this.log.warn('cluster-render disconnected' + tag + ', client will retry');
@@ -950,21 +959,21 @@ class HudApp {
     /**
      * cluster-render's status lists every layer of every client with its state. After a reconnect it may show our layers
      * without a per-layer event for each (car log Nov 14 2026: "still stalled after 5 s" 3 s after the status had them all
-     * shown): when the status shows as many of a connection's layers as we made, none of them is stalled any more.
+     * shown): when the status shows as many of our layers as we made (all connections say the app's id, so they are
+     * counted together), none of them is stalled any more.
      */
     _stallsFromStatus(text) {
         const lines = String(text).split('\n');
-        this.clients.forEach((c, ci) => {
-            const re = new RegExp('^layer \\d+ \\w+ of ' + c.app.replace(/[^\w-]/g, '') + ' on ' + this.target + ',.*: shown$');
-            const shown = lines.filter((l) => re.test(l.trim())).length;
-            const mine = this._layerRefs().filter((r) => r.ci === ci).length;
-            if (!mine || shown < mine) return;
-            this.layerStates.forEach((st, key) => {
-                if (key.indexOf(ci + ':') !== 0 || st.state !== 'stalled') return;
-                clearTimeout(this.stallTimers.get(key)); this.stallTimers.delete(key);
-                if (st.long) this.log.info('layer ' + key.slice(key.indexOf(':') + 1) + (ci ? ' [connection ' + (ci + 1) + ']' : '') + ' shown (cluster-render status)');
-                this.layerStates.set(key, { state: 'shown', reason: null, since: Date.now(), long: false });
-            });
+        const re = new RegExp('^layer \\d+ \\w+ of ' + String(this.ctx.spec.id).replace(/[^\w-]/g, '') + ' on ' + this.target + ',.*: shown$');
+        const shown = lines.filter((l) => re.test(l.trim())).length;
+        const mine = this._layerRefs().length;
+        if (!mine || shown < mine) return;
+        this.layerStates.forEach((st, key) => {
+            if (st.state !== 'stalled') return;
+            const ci = +key.slice(0, key.indexOf(':'));
+            clearTimeout(this.stallTimers.get(key)); this.stallTimers.delete(key);
+            if (st.long) this.log.info('layer ' + key.slice(key.indexOf(':') + 1) + (ci ? ' [connection ' + (ci + 1) + ']' : '') + ' shown (cluster-render status)');
+            this.layerStates.set(key, { state: 'shown', reason: null, since: Date.now(), long: false });
         });
     }
 
@@ -976,7 +985,12 @@ class HudApp {
         // Auto theme: check for sunrise / sunset once a minute; the status line too
         this.themeTimer = setInterval(() => this._guard('theme check', () => {
             if (this._themeName() !== this.themeName || this._nightDim() !== this.nightOn || this._hudHoliday() !== (this.hudHoliday || null) ||
-                this._holidayNow() !== (this.holidayAt || null)) this._rebuild();
+                this._holidayNow() !== (this.holidayAt || null)) {
+                // a change by the clock (sunset, sunrise, auto theme, holiday) waits for the next stop while driving: a
+                // rebuild takes every layer down, and the speed would leave the cluster for a second or two
+                if (this._moving()) { if (!this.rebuildAtStop) this.log.info('theme change waits for a stop'); this.rebuildAtStop = true; }
+                else this._rebuild();
+            }
             this._status();
             if (this.client.ready) this.client.status();      // the scene ids (scenesApart) can change: guard, update
         }), 60000);
@@ -1321,6 +1335,8 @@ class HudApp {
     }
 
     statusText() {
+        const q = this.client.quarantined;
+        if (!this.client.ready && q) return this.label + ' off until the next ignition: cluster-render holds it back' + (typeof q === 'string' ? ' (' + q + ')' : '') + "; BMW's own cluster shows";
         if (!this.client.ready) {
             let there = false;
             try { there = fs.existsSync(this.socketPath); } catch (e) { /* treat as missing */ }
@@ -1461,8 +1477,7 @@ class HudApp {
     /** Start the shift-light test: the rpm the lights, bars and readouts see climbs to the shift point and holds there
      *  (about 4 s). Only while the car stands (or on demo data). Returns false when it can't run now. */
     testShift() {
-        const d = this.car.data(), sp = d.speed;
-        if (isNum(sp) && sp > 3 && !d.demo) return false;
+        if (this._moving()) return false;
         this.testAt = Date.now();
         this.log.info('shift-light test');
         return true;
@@ -1960,6 +1975,7 @@ class HudApp {
     _rebuildInner() {
         if (!this.client.ready) return; // the 'ready' handler calls us again
         if (this._vehKeep()) return;
+        this.rebuildAtStop = false;
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
         this.placed = [];
         this.widgets.clear();
@@ -2640,6 +2656,7 @@ class HudApp {
         // the 0-60 timer only on the car's own data (the demo drive would set a best time)
         if (!this.car.data().demo) this.runs.update(this.car.data().speed, now, this.setting('units') === 'us' ? 'us' : 'metric');
         this._trip(now);
+        if (this.rebuildAtStop && !this._moving()) { this.rebuildAtStop = false; this._rebuild(); return; }
         this._gTick(now);
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
@@ -2650,7 +2667,15 @@ class HudApp {
         this.flash = flashing ? Math.floor(now / 62.5) % 2 === 0 : false;
         // the count-in's latched flash: the shift bars and arcs flash with it at 5 Hz (shift_cue.js)
         if (!flashing && this._countIn() && this.cue.now.shift) this.flash = this.cue.blink(now);
-        this.widgets.forEach((x) => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
+        // one closure per tick, not a closure and a label string per widget (20 Hz): the label only when one throws
+        this.widgets.forEach((x) => { try { this._update(x, now, false); } catch (e) { this.log.error('hud widget ' + x.w.id + ': ' + (e && e.stack || e)); } });
+    }
+
+    /** The car's own data says it is moving (3 km/h or more; a speed marked invalid right after driving still counts,
+     *  car.js moving()); the demo drive never counts. */
+    _moving() {
+        const d = this.car.data();
+        return !d.demo && this.car.moving(3);
     }
 
     /** This drive's distance and moving time (the car's own data only; standing still doesn't count). */
@@ -2691,6 +2716,16 @@ class HudApp {
         else if (w.type === 'garland') this._garlandTick(x, now);
         else if (w.type === 'text') {
             if (!force && now - x.lastPaint < (w.rate || TEXT_MS)) return;
+            // resolving a text's tokens costs (settings, units, the car's data): an unchanged one is looked at again
+            // every TEXT_CHECK_MS; a text coloured by the shift point, a mark or a grade on every tick, and one that
+            // can flash a warning at each flash phase too
+            if (x.instant === undefined) {
+                x.instant = !!(w.hotWhen || w.coldWhen || w.near || w.colorBy);
+                x.warnish = /\{\{(oil|coolant|boost|slot:)/.test(String(w.text || ''));
+            }
+            const phase = Math.floor(now / WARN_FLASH_MS);
+            if (!force && !x.instant && now < (x.nextCheck || 0) && !(x.warnish && phase !== x.phase)) return;
+            x.nextCheck = now + TEXT_CHECK_MS; x.phase = phase;
             let s = (w.navHide && this.navShown) || smartTemps.hidden(this, w) || !this._shownNow(w) ? '' : this._resolve(w.text);   // nav turn showing / "showWhen"
             let role = w.color || 'fg';
             if (w.colorBy === 'verdict' && this.score.last) role = VERDICT[this.score.last.verdict] || role;
@@ -3096,9 +3131,11 @@ class HudApp {
 }
 
 /** A theme with its whites and greys (any colour with little tint) at k brightness, and its header colours and the
- *  bar's low and mid zones with them (an amber header or a green bar at full brightness glares at night); the bar's
+ *  bar's low and mid zones with them (an amber header or a green bar at full brightness glares at night); a theme's
+ *  warm (smart temps' warming-up yellow) goes down less, WARM_DIM at most (at 0.6 the yellow turns olive); the bar's
  *  red zone and every other colour keep theirs, so warnings stay bright. */
 const DIM_ALWAYS = { head: true, accent: true };
+const WARM_DIM = 0.75;
 function dimTheme(theme, k) {
     const dim = (c) => [Math.round(c[0] * k), Math.round(c[1] * k), Math.round(c[2] * k)].concat(c.length > 3 ? [c[3]] : []);
     const out = {};
@@ -3108,6 +3145,7 @@ function dimTheme(theme, k) {
         const grey = rgb && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 40;
         out[key] = rgb && (grey || DIM_ALWAYS[key]) ? dim(c) : c;
     });
+    if (Array.isArray(theme.warm)) { const kw = Math.max(k, WARM_DIM); out.warm = theme.warm.map((v, i) => (i < 3 ? Math.round(v * kw) : v)); }
     const b = theme.bar;
     if (b && typeof b === 'object' && Array.isArray(b.low) && Array.isArray(b.mid)) out.bar = Object.assign({}, b, { low: dim(b.low), mid: dim(b.mid) });
     out.name = theme.name;

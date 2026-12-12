@@ -84,6 +84,9 @@ process.on('exit', (code) => fileLog(code ? 'FATAL' : 'INFO', 'exit code ' + cod
 class Settings {
     constructor(schema) {
         this.schema = schema || [];
+        // item(key) is asked many times a second (every text's tokens): a lookup, not a search (the schema never changes)
+        this.byKey = new Map();
+        for (const s of this.schema) if (!this.byKey.has(s.key)) this.byKey.set(s.key, s);
         this.file = path.join(DATA_DIR, 'settings.json');
         this.values = {};
         this.listeners = [];
@@ -115,7 +118,7 @@ class Settings {
         this.listeners.forEach((fn) => { try { fn(key, value); } catch (e) { log.error(e); } });
     }
     onChange(fn) { this.listeners.push(fn); }
-    item(key) { return this.schema.find((s) => s.key === key); }
+    item(key) { return this.byKey.get(key); }
     /** Human text for the current value of a setting. */
     display(key) {
         const s = this.item(key), v = this.values[key];
@@ -575,17 +578,22 @@ async function runInner(impl) {
         /** The surface to draw one frame on (record.js Recorder, reused): pass it to ui.image. */
         canvas(w, h) { return display.canvas(w, h); },
         /**
-         * Run fn while screen `stateName` is visible: once per screen refresh (up to 60 fps)
-         * when the GPU renderer shows it, else about `fps` times a second.
+         * Run fn while screen `stateName` is visible, about `fps` times a second: on the GPU renderer's tick
+         * (it says when it can take the next frame) once 1000/fps ms have gone since the last frame began, else
+         * on a timer. kick() draws at once, whatever the rate (input stays immediate).
          */
         loop(stateName, fps, fn) {
-            let timer = null, on = false, running = false, frames = 0, spent = 0;
+            let timer = null, on = false, running = false, frames = 0, spent = 0, lastStart = 0;
+            // pacing on a clock GPS time fixes never move (a step back would hold the page for that long)
+            const mono = () => { const t = process.hrtime(); return t[0] * 1000 + t[1] / 1e6; };
+            const due = () => 1000 / fps - (mono() - lastStart);
             const gpuOn = () => display.active(stateName);
             const tick = async () => {
                 timer = null;
                 if (!on || running) return;
                 running = true;
                 const t0 = Date.now();
+                lastStart = mono();
                 try { await fn(); } catch (e) { log.error('loop ' + stateName, e); }
                 running = false;
                 const dt = Date.now() - t0;
@@ -604,16 +612,16 @@ async function runInner(impl) {
                 if (!on || timer !== null || running) return;
                 if (gpuOn()) {
                     // the renderer sends a tick when it can take the next frame; if this frame was
-                    // not sent (unchanged), look again shortly
+                    // not sent (unchanged), look again when the next one is due
                     // (a tick normally follows a sent frame; 250 ms is the safety net if none comes)
-                    timer = setTimeout(tick, display.gpu.waiting ? 250 : 16);
+                    timer = setTimeout(tick, display.gpu.waiting ? 250 : Math.max(16, due()));
                 } else timer = setTimeout(tick, Math.max(15, 1000 / fps - (dt || 0)));
             };
             display.onTick(() => {
                 // a tick from the renderer, or the renderer went away (then back to the timer)
                 if (!on || running) return;
                 if (timer !== null) { clearTimeout(timer); timer = null; }
-                if (gpuOn()) tick(); else schedule(0);
+                if (gpuOn()) { const wait = due(); if (wait > 1) timer = setTimeout(tick, wait); else tick(); } else schedule(0);
             });
             const set = (v) => {
                 on = v;
@@ -624,7 +632,7 @@ async function runInner(impl) {
             if (ui.isVisible(stateName)) set(true);
             return {
                 stop: () => set(false),
-                kick: () => { if (on && !running) { if (timer !== null) clearTimeout(timer); timer = setTimeout(tick, 0); } },
+                kick: () => { if (on && !running) { lastStart = 0; if (timer !== null) clearTimeout(timer); timer = setTimeout(tick, 0); } },   // due now: a renderer tick first draws it too
             };
         },
     };

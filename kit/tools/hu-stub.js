@@ -195,18 +195,22 @@ function liveUi(hu, displayOf, softImage) {
     return ui;
 }
 
-/** mgu.js ctx.loop: once per renderer tick while the GPU renderer shows the screen, else about fps a second. */
+/** mgu.js ctx.loop: about fps a second, on the renderer's tick while the GPU renderer shows the screen, else on a timer. */
 // (a copy: must match ctx.loop in kit/runtime/mgu.js runInner, minus its gc and timing details)
 function liveLoop(hu) {
     return (stateName, fps, fn) => {
         const { ui, display, log } = hu;
-        let timer = null, on = false, running = false, frames = 0, spent = 0;
+        let timer = null, on = false, running = false, frames = 0, spent = 0, lastStart = 0;
+        // pacing on a clock GPS time fixes never move (a step back would hold the page for that long)
+        const mono = () => { const t = process.hrtime(); return t[0] * 1000 + t[1] / 1e6; };
+        const due = () => 1000 / fps - (mono() - lastStart);
         const gpuOn = () => display.active(stateName);
         const tick = async () => {
             timer = null;
             if (!on || running) return;
             running = true;
             const t0 = Date.now();
+            lastStart = mono();
             try { await fn(); } catch (e) { log.error('loop ' + stateName, e); }
             running = false;
             const dt = Date.now() - t0;
@@ -220,13 +224,13 @@ function liveLoop(hu) {
         const schedule = (dt) => {
             if (!on || timer !== null || running) return;
             // the renderer ticks when it can take the next frame; 250 ms is the safety net if none comes
-            if (gpuOn()) timer = setTimeout(tick, display.gpu.waiting ? 250 : 16);
+            if (gpuOn()) timer = setTimeout(tick, display.gpu.waiting ? 250 : Math.max(16, due()));
             else timer = setTimeout(tick, Math.max(15, 1000 / fps - (dt || 0)));
         };
         display.onTick(() => {
             if (!on || running) return;
             if (timer !== null) { clearTimeout(timer); timer = null; }
-            if (gpuOn()) tick(); else schedule(0);
+            if (gpuOn()) { const wait = due(); if (wait > 1) timer = setTimeout(tick, wait); else tick(); } else schedule(0);
         });
         const set = (v) => {
             on = v;
@@ -237,7 +241,7 @@ function liveLoop(hu) {
         if (ui.isVisible(stateName)) set(true);
         return {
             stop: () => set(false),
-            kick: () => { if (on && !running) { if (timer !== null) clearTimeout(timer); timer = setTimeout(tick, 0); } },
+            kick: () => { if (on && !running) { lastStart = 0; if (timer !== null) clearTimeout(timer); timer = setTimeout(tick, 0); } },   // due now: a renderer tick first draws it too
         };
     };
 }

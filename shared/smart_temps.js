@@ -79,6 +79,7 @@ function role(hud, w, r) {
     if (!b || !on(hud)) return r;
     // hot: steady red only when no warning limit is set; over a set limit the usual flash (hud.js) shows it
     if (b === 'hot') return hud._warning(w) && w.warnFlash !== false ? r : 'hot';
+    if (b === 'warm' && hud.theme && hud.theme.warm) return 'warm';    // the theme's own (dimmed at night)
     return BAND_COLOR[b];
 }
 

@@ -103,8 +103,10 @@ const THEMES = {
         glow: 0, stripe: false,
         bar: { low: [57, 222, 72], mid: [255, 196, 0], high: [255, 42, 42], midAt: 'shift' },
         rev: { from: [57, 222, 72], to: [57, 222, 72] },
-        bg: [0, 0, 0, 255], panel: [0, 0, 0, 255], line: [205, 208, 214, 255], head: [255, 176, 0, 255],
+        bg: [0, 0, 0, 255], panel: [0, 0, 0, 255], line: [96, 100, 108, 255], head: [255, 176, 0, 255],
         ink: [12, 12, 14, 255], accent: [226, 228, 232, 255], well: [0, 0, 0, 255],
+        // smart temps' warming-up yellow (smart_temps.js), a role here so it dims at night (dimTheme)
+        warm: [255, 194, 26, 255],
     },
     // Drag (layout drag.json): a full-width shift bar, the 0-60 timer, green for go.
     drag: {

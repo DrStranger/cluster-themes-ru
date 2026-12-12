@@ -17,6 +17,10 @@
  * data().condition = BMW's vehicle state number ('condition' group; 10 = drive-ready), else undefined.
  */
 const Sim = require('./sim');
+// a clock the head unit's GPS time fixes never move (Date.now() jumps both ways when the time is set)
+const mono = () => { const t = process.hrtime(); return t[0] * 1000 + t[1] / 1e6; };
+// a speed the car marks invalid right after a moving sample still counts as moving this long (an unknown speed is no stop)
+const UNKNOWN_MOVING_MS = 10000;
 
 const SCALE = {
     rpm: { factor: 0.25, offset: 0, invalid: 65535 },
@@ -117,16 +121,49 @@ class Car {
         const put = (k, v, tick) => {
             if (v === null || v === undefined || (typeof v === 'number' && !isFinite(v))) return;
             this.live[k] = v; this.lastCar = Date.now();
+            if (k === 'speed') { this.lastSpeed = v; this.lastSpeedAt = mono(); }
             // learned gear while driving; nothing at a standstill - the guess can't tell P, N or D
             // there, and "N" shown in park or in D was wrong
             if (k === 'rpm' || k === 'speed') { const g = this.guess.feed(this.live.rpm, this.live.speed); if (g !== null || this.live.speed < 3) this.guessed = this.live.speed < 3 ? undefined : g; }
             if (tick && !this.demoActive) this._emit(this.live, this.lastCar);
         };
+        // The car's own "no valid value" marker (raw === invalid, or past invalidFrom) is not a missing field: the
+        // reading it replaces is stale, so the value goes to null ("--" on the cluster) instead of keeping the last
+        // number. A field the notification leaves out changes nothing.
+        const invalid = {};
+        const isInvalid = (k, raw) => {
+            const c = this.S[k];
+            return !!c && raw !== undefined && raw !== null && (raw === c.invalid || (c.invalidFrom !== undefined && raw >= c.invalidFrom));
+        };
+        const putRaw = (k, scale, raw, tick) => {
+            if (!isInvalid(scale, raw)) return put(k, sc(scale, raw), tick);
+            invalid[k] = (invalid[k] || 0) + 1;
+            this.live[k] = null; this.lastCar = Date.now();
+            if (k === 'speed') this.guessed = undefined;
+            if (tick && !this.demoActive) this._emit(this.live, this.lastCar);
+        };
+        // once a minute, only when there is something to say: invalid markers per field and the longest gap between
+        // two speed samples while moving (how often the car really sends statusCarSpeed2)
+        let speedAt = 0, speedGap = 0;
+        const speedSample = (v) => {
+            const now = mono();
+            if (speedAt && this.live.speed > 3) speedGap = Math.max(speedGap, now - speedAt);
+            speedAt = now;
+            putRaw('speed', 'speed', v.speedVehicleCentreOfGravity, true);
+        };
+        setInterval(() => {
+            const keys = Object.keys(invalid);
+            if (!keys.length && !speedGap) return;
+            this.log.info('signals, last minute:' + (speedGap ? ' longest speed gap while moving ' + Math.round(speedGap) + ' ms' : '') +
+                (keys.length ? ' invalid ' + keys.map((k) => k + ' x' + invalid[k]).join(', ') : ''));
+            keys.forEach((k) => { delete invalid[k]; });
+            speedGap = 0;
+        }, 60000);
         const watches = {};
         const add = (iface, field, fn) => { (watches[iface] = watches[iface] || {})[field] = fn; };
-        if (groups.includes('rpm')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineSpeed2', (v) => put('rpm', sc('rpm', v.actualValueRPMEngineCrankshaft), true));
-        if (groups.includes('temps')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineTemperature', (v) => { put('coolant', sc('temp', v.temperatureEngineDrive)); put('oil', sc('temp', v.temperatureEngineOilDrive)); });
-        if (groups.includes('speed')) add('de.bmw.infotainment.vehicle.Vehicle2', 'statusCarSpeed2', (v) => put('speed', sc('speed', v.speedVehicleCentreOfGravity), true));
+        if (groups.includes('rpm')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineSpeed2', (v) => putRaw('rpm', 'rpm', v.actualValueRPMEngineCrankshaft, true));
+        if (groups.includes('temps')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineTemperature', (v) => { putRaw('coolant', 'temp', v.temperatureEngineDrive); putRaw('oil', 'temp', v.temperatureEngineOilDrive); });
+        if (groups.includes('speed')) add('de.bmw.infotainment.vehicle.Vehicle2', 'statusCarSpeed2', speedSample);
         if (groups.includes('accel')) {
             add('de.bmw.infotainment.vehicle.CDS2', 'statusLongitudinalAccelerationMassCenter', (v) => { const a = sc('accel', v.longitudinalAccelerationCentreOfGravity); put('gLong', a === null ? null : a / 9.80665, true); });
             add('de.bmw.infotainment.vehicle.CDS2', 'statusLateralAccelerationMassCenter', (v) => { const a = sc('accel', v.lateralAccelerationCentreOfGravity); put('gLat', a === null ? null : a / 9.80665); });
@@ -180,6 +217,16 @@ class Car {
                 if (d) this._emit(this.simData, simT);
             }
         }, 50);
+    }
+
+    /**
+     * The car's own speed says it moves at kmh or more. A speed marked invalid (null) answers by the last valid one
+     * for UNKNOWN_MOVING_MS: an unknown speed right after driving is not a stop. No speed at all: not moving.
+     */
+    moving(kmh) {
+        const v = this.live.speed;
+        if (typeof v === 'number') return v >= kmh;
+        return v === null && this.lastSpeed >= kmh && mono() - this.lastSpeedAt < UNKNOWN_MOVING_MS;
     }
 
     /** Has the car answered: a value arrived, or a signal's provider is available. */
