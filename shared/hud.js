@@ -350,6 +350,8 @@ const MVIEW_SPEED = { us: 200, metric: 330 };
 const VDASH_RPM = 8000;            // the Vector theme's rev counter: 0..8
 const MEDIA_IF = 'de.bmw.infotainment.hmi.hmimediastate.HmiMediaState';   // the head unit's now playing (front)
 const MEDIA_TYPES = { 1: 'ARTIST', 2: 'ALBUM', 3: 'TITLE' };
+// what the head unit says when nothing plays (English and Russian menus): no track
+const MEDIA_NONE = /^(no (active )?entertainment source|no media( playing| source)?|no source|no device connected|нет (активного |доступного )?(источника|устройства)( развлечений)?|источник не (выбран|подключ[её]н))$/i;
 /** A song's text for the baked fonts: accents dropped from Latin letters, curly quotes and dashes made plain, Russian,
  *  Ukrainian and Belarusian letters kept (the ru_title / ru_artist fonts have them; tools/bake_fonts.py CYRILLIC), the
  *  rest left out. Accents come off non-Cyrillic runs only: NFD would also split \u0439, \u0451, \u0457, \u045e into a letter and a mark. */
@@ -1414,6 +1416,9 @@ class HudApp {
      * The drive mode check's lines for the Settings tab (one per signal), [] while byMode is off. names: the
      * candidates the app listens to (its app.json; main.js gives them to the page), so none shows "--" for ever.
      */
+    /** What the car sends as now playing (line types, rows) and where the title came from, for a photo of the page. */
+    mediaDiagLine() { return this.mediaShape ? 'Now playing check: ' + this.mediaShape : ''; }
+
     modeDiagLines(names) {
         if (this.setting('byMode') !== true) return [];
         return (names || ['HMI', 'MDrive', 'Engine', 'Sport2']).map((n, i) => (i ? '' : 'Drive mode check: ') + n + '  ' + (this.modeDiag[n] || '--'));
@@ -2584,9 +2589,10 @@ class HudApp {
     _holeRadius(w) { return isNum(w.holeRadius) ? w.holeRadius : 28; }
 
     /**
-     * Now playing from HmiMediaState: playerMetadata (two lines, each tagged TITLE / ARTIST / ALBUM, or three rows)
-     * and trackProgress (elapsed, total). Only the front screen's (sink FRONT). The first few values are logged, so a
-     * car's log shows what it really sends (the time unit, which source fills it).
+     * Now playing from HmiMediaState: playerMetadata (two lines, each tagged TITLE / ARTIST / ALBUM, and the three-row
+     * layout's text; which one holds the track depends on the source) and trackProgress (elapsed, total). Only the front
+     * screen's (sink FRONT). The first few values and each new shape are logged, and the settings page shows the last
+     * shape (mediaDiagLine), so a photo of the page says what a car really sends.
      */
     _mediaFeed(kind, v) {
         if (!v || typeof v !== 'object') return;
@@ -2595,15 +2601,40 @@ class HudApp {
         this.mediaLogged = (this.mediaLogged || 0) + 1;
         if (this.mediaLogged <= 6) this.log.info('media ' + kind + ': ' + JSON.stringify(v).slice(0, 300));
         if (kind === 'meta') {
-            const type = (t) => MEDIA_TYPES[t] || String(t || '').toUpperCase();
-            const lines = [[mediaText(v.firstLineText), type(v.firstLineType)], [mediaText(v.secondLineText), type(v.secondLineType)]];
-            let title = '', artist = '';
-            lines.forEach(([t, k]) => { if (!t) return; if (k === 'TITLE' && !title) title = t; else if (k === 'ARTIST' && !artist) artist = t; });
-            if (!title) title = (lines.find(([t, k]) => t && k !== 'ARTIST' && t !== artist) || [''])[0];
-            if (!artist) artist = (lines.find(([t]) => t && t !== title) || [''])[0];
-            if (!title && v.threeRowText) {
-                const rows = String(v.threeRowText).split(/[\r\n]+/).map(mediaText).filter(Boolean);
-                title = rows[0] || ''; artist = rows[1] || '';
+            const type = (t) => { const k = MEDIA_TYPES[t] || String(t || '').toUpperCase(); return k === 'TRACK' || k === 'SONG' ? 'TITLE' : k; };
+            const text = (x) => { const t = mediaText(x); return MEDIA_NONE.test(t) ? '' : t; };   // a "no source" text is no track
+            const one = { text: text(v.firstLineText), type: type(v.firstLineType) };
+            const two = { text: text(v.secondLineText), type: type(v.secondLineType) };
+            const lines = [one, two].filter((l) => l.text);
+            // the three-row layout's text, the rows the two lines don't already have: some sources (CarPlay, podcasts)
+            // send the artist and the album (or a show and a date) in the two lines and the track only here. Each line
+            // takes away one row of its text, not every row like it: a single is often named like its album
+            // ("Song / Band / Song" leaves "Song")
+            const rows = String(v.threeRowText || '').split(/[\r\n]+/).map(text).filter(Boolean);
+            const left = rows.slice();
+            [one.text, two.text].forEach((t) => { const i = t ? left.indexOf(t) : -1; if (i >= 0) left.splice(i, 1); });
+            const fresh = left.filter((r, i) => left.indexOf(r) === i);
+            const tagged = (k) => (lines.find((l) => l.type === k) || {}).text || '';
+            const plain = (l) => l.text && l.type !== 'ARTIST' && l.type !== 'ALBUM';   // a line not tagged artist or album
+            // the track: a line tagged TITLE; else an untagged first line; else an untagged second line that the three-row
+            // text repeats (it is part of the track's own rows); else a row of its own; else an untagged second line
+            const two3 = plain(two) && rows.indexOf(two.text) >= 0;
+            let title = tagged('TITLE') || (plain(one) ? one.text : '') || (two3 ? two.text : '') || fresh[0] || (plain(two) ? two.text : '');
+            let from = tagged('TITLE') ? 'tagged' : plain(one) ? 'line 1' : two3 ? 'line 2' : fresh[0] ? 'row' : plain(two) ? 'line 2' : '';
+            const artist0 = tagged('ARTIST');
+            let artist = artist0 && artist0 !== title ? artist0 : ((lines.find((l) => l.text !== title && l.type !== 'ALBUM') || {}).text || '');
+            // an artist and an album, and one row that is the album's name: a single named like its album, the row is the track
+            if (!title && tagged('ARTIST') && tagged('ALBUM') && rows.length === 1 && rows[0] === tagged('ALBUM')) { title = rows[0]; from = 'row'; }
+            // nothing but an artist and an album: the artist on the big line, the album under it (never the album alone)
+            if (!title && artist) { title = artist; artist = tagged('ALBUM'); from = 'artist'; }
+            if (!lines.length && !artist) artist = fresh[1] || '';       // rows only: the track, then the artist
+            const typeOf = (l, raw) => (l.text ? l.type || String(raw) : '-');
+            this.mediaShape = typeOf(one, v.firstLineType) + '/' + typeOf(two, v.secondLineType) +
+                (rows.length ? ' + ' + rows.length + ' rows (' + fresh.length + ' new)' : '') + ', title from ' + (from || 'nothing');
+            const seen = this.mediaShapesSeen || (this.mediaShapesSeen = {});   // each shape once, 12 at most
+            if (!seen[this.mediaShape] && Object.keys(seen).length < 12) {
+                seen[this.mediaShape] = true;
+                this.log.info('media shape ' + this.mediaShape + ': ' + JSON.stringify(v).slice(0, 400));
             }
             if (title !== m.title || artist !== m.artist) { m.elapsed = 0; m.total = 0; m.moved = 0; }
             m.title = title; m.artist = artist;

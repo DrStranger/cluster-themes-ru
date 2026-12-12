@@ -4,6 +4,7 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 12 2026
 
+- **Cluster Themes RU 0.21.1** (this fork): now playing shows the track, not the album. Some sources (CarPlay among them) send the artist and the album in the two lines and the track only in the three-row text, and the album was taken for the title. The track now comes from a line tagged TITLE, else an untagged first line, else a row of the three-row text the two lines don't have (each line takes away one row like it, so a single named like its album still shows the track); with only an artist and an album, the artist goes on the big line and the album under it. "No active entertainment source" and the like (English and Russian) count as nothing playing, so the trip block shows. The Settings tab shows what the car sends ("Now playing check": line types, rows, where the title came from), for a photo; each new shape is logged. Not yet tested on a car.
 - **Cluster Themes RU 0.21.0** (this fork), faster and steadier on the road:
   - A speed, rpm, oil or coolant reading the car marks as invalid shows "--" instead of the last number (Track covers BMW's own speedometer). Once a minute, when there is something to say, the log notes invalid markers and the longest gap between speed samples while moving.
   - A theme change by the clock (sunset, sunrise, auto theme, holiday) waits for the next stop while driving: a rebuild takes every layer down, and the speed would leave the cluster for a second or two.
