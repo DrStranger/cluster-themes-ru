@@ -284,6 +284,7 @@ const smartTemps = require('./smart_temps');        // "showWhen": "abnormal", t
 const hudHoliday = require('./hud_holiday');
 const DemoShow = require('./demo_script');
 const Garland = require('./garland');               // the holiday light string (widget type "garland")
+const BmwAlerts = require('./bmw_alerts');          // BMW's Check Control messages and collision warnings as the theme's notifications
 const DEMO_AMBER = [255, 176, 40];      // the DEMO tag's colour
 const CAL_LAYOUTS = { grid: true, wincal: true, mapcal: true };
 // sharing the HUD with other kit apps (Redline, issue #4): kit/runtime/hud_claim.js, from cauliflowermossgrape's kit
@@ -534,6 +535,17 @@ class HudApp {
         this.label = this.config.statusName || 'HUD';
         this.layoutTheme = null;         // the active layout's own theme, if it has one
         this.layouts = new Layouts(ctx.dataDir, this.log, this.size);
+        // BMW's own warnings as the theme's notifications (cluster only, bmw_alerts.js): the cluster's names for its
+        // Check Control messages are read for a few seconds when a number is new, and kept in the data folder
+        const ccNames = path.join(ctx.dataDir || '.', 'cc_names.json');
+        this.alerts = this.target === 'panel' ? new BmwAlerts({ log: this.log, clean: mediaText,
+            enabled: () => !this.ctx.settings.item('bmwAlerts') || this.setting('bmwAlerts') !== false,
+            readNames: (onName) => {
+                const sub = this.ctx.signals.watch('de.bmw.infotainment.KombiInterface_2', '1', { ccList: onName, newCCMessage: onName }, this.log);
+                return () => { Promise.resolve(sub).then((x) => x && x.shutdown && x.shutdown()).catch(() => {}); };
+            },
+            store: { load: () => JSON.parse(fs.readFileSync(ccNames, 'utf8')), save: (o) => fs.writeFileSync(ccNames, JSON.stringify(o)) },
+        }) : null;
         this.widgets = new Map();        // widget.id -> { w, ref, sheet | null, last, lastPaint }
         this.sheets = [];                // the packed image layers: { ref, klass, z, x, y, w, h, members, buf }
         this.boostFes = null; this.boostFesAt = 0;    // bar, from the sport display signal
@@ -738,6 +750,11 @@ class HudApp {
     setting(key) {
         // "mapUp": not saved, the Waze map is showing inside the theme now (the setting on, waze.js says so)
         if (key === 'mapUp') return !!(this.waze && this.waze.up && this.ctx.settings.get('mapInTheme') === true);
+        // "alertUp" / "alertRed" / "alertAmber": not saved, a BMW warning shows as the theme's notification now (bmw_alerts.js)
+        if (key === 'alertUp' || key === 'alertRed' || key === 'alertAmber') {
+            const n = this.alerts && this.alerts.now();
+            return !!n && (key === 'alertUp' || (key === 'alertRed') === n.red);
+        }
         // "ribScale": not saved, the Ribbon's scale numbers to show: thousands on the bar, "c" while the camera dip is on
         if (key === 'ribScale') return String(this._barMax() / 1000) + (this._cameraOn() ? 'c' : '');
         const s = this.ctx.settings.item(key);
@@ -839,6 +856,13 @@ class HudApp {
                 },
             },
         };
+        // BMW's warnings through the theme, the cluster app only (bmw_alerts.js; the HUD app's manifest lacks them):
+        // the Check Control message the cluster pops up for (listed while it pops up), and what BMW's HUD shows, for its
+        // collision and take-over warnings (optional in app.json)
+        if (this.alerts) {
+            extra['de.bmw.infotainment.KombiIF'].statusMenuCCMessage = (v) => this.alerts.cc(v);
+            extra['de.bmw.infotainment.displaydataserver.DisplayDataServer'] = { functionalLibraryData: (v) => this.alerts.assist(v) };
+        }
         // now playing (the Vector layouts' music panel): the head unit's own media state, front screen only. Optional
         // (app.json): not every unit may have it, and whether CarPlay fills it is not known yet. Added last, so the
         // one-at-a-time SOME/IP setup (signals.js) reaches every vehicle signal before it, whatever this one does
@@ -966,7 +990,7 @@ class HudApp {
      */
     _stallsFromStatus(text) {
         const lines = String(text).split('\n');
-        const re = new RegExp('^layer \\d+ \\w+ of ' + String(this.ctx.spec.id).replace(/[^\w-]/g, '') + ' on ' + this.target + ',.*: shown$');
+        const re = new RegExp('^layer \\d+ \\w+ of ' + String(this.ctx.spec.id).replace(/[^\w-]/g, '') + ' on ' + this.target + ',.*: (shown|hidden)$');   // hidden: a showWhen layer off on purpose
         const shown = lines.filter((l) => re.test(l.trim())).length;
         const mine = this._layerRefs().length;
         if (!mine || shown < mine) return;
@@ -1329,7 +1353,7 @@ class HudApp {
         let shown = 0, why = null, whyN = 0;
         refs.forEach((r) => {
             const st = this.layerStates.get(r.key);
-            if (st && st.state === 'shown') shown++;
+            if (st && (st.state === 'shown' || st.state === 'hidden')) shown++;     // hidden: a showWhen layer off on purpose
             else if (st) { whyN++; if (!why) why = st.state + (st.reason ? ': ' + st.reason : ''); }
         });
         if (shown === refs.length || (!why && !shown)) return refused;
@@ -1418,6 +1442,8 @@ class HudApp {
      */
     /** What the car sends as now playing (line types, rows) and where the title came from, for a photo of the page. */
     mediaDiagLine() { return this.mediaShape ? 'Now playing check: ' + this.mediaShape : ''; }
+    /** BMW's warnings as the theme's notifications: showing, Check Control numbers and names, the last warning (bmw_alerts.js). */
+    alertsDiagLine() { return this.alerts ? this.alerts.diag() : ''; }
 
     modeDiagLines(names) {
         if (this.setting('byMode') !== true) return [];
@@ -1829,6 +1855,11 @@ class HudApp {
             case 'u:boost': return usP ? 'PSI' : 'BAR';
             case 'u:boostLc': return usP ? 'psi' : 'bar';
             case 'holiday': return this.theme.greeting || '';
+            // the theme's notification for a BMW warning (bmw_alerts.js): its header, title and line under it
+            case 'alertHead': case 'alertTitle': case 'alertSub': {
+                const n = this.alerts && this.alerts.now();
+                return n ? n[tok === 'alertHead' ? 'head' : tok === 'alertTitle' ? 'title' : 'sub'] : '';
+            }
             case 'greeting': {                  // the HUD's holiday greeting (hud_holiday.js), only while the car stands
                 const sp = this.car.data().speed;
                 return this.theme.hudGreeting && isNum(sp) && sp < 3 ? this.theme.hudGreeting : '';
@@ -2223,6 +2254,7 @@ class HudApp {
         else {
             c = this._clientAt(this._connOf(w));
             const base = { target: this.target, klass: w.class || 'content', z: w.z || 0, x: w.x, y: w.y, w: w.w, h: w.h };
+            if (w.showWhen && w.type !== 'text') base.visible = this._shownNow(w);   // shown or hidden from the start
             if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h }, w.type === 'nav' ? this._navImage(w) : null, base));
             else ref = c.effect(Object.assign({ fs: w.type === 'swatch' ? calibration.SWATCH : shaders[w.type] }, base));
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
@@ -2662,6 +2694,9 @@ class HudApp {
     /** "showWhen": "media" / "!media" (the music panel or what shows instead), "mapUp" / "!mapUp": empty otherwise. */
     _shownNow(w) {
         const sw = w.showWhen;
+        if (Array.isArray(sw)) return sw.every((one) => this._shownNow({ showWhen: one }));   // every one holds
+        if (sw === 'alertUp' || sw === 'alertRed' || sw === 'alertAmber') return this.setting(sw) === true;
+        if (sw === '!alertUp') return this.setting('alertUp') !== true;
         if (sw === 'media') return this._mediaOn();
         if (sw === '!media') return !this._mediaOn();
         if (sw === 'mapUp') return this.setting('mapUp') === true;
@@ -2737,6 +2772,11 @@ class HudApp {
 
     _update(x, now, force) {
         const w = x.w;
+        // "showWhen" on a widget with a layer of its own (a box, a fill): the layer shown or hidden, without a rebuild
+        if (w.showWhen && !x.sheet && w.type !== 'text' && w.type !== 'atext') {
+            const on = this._shownNow(w);
+            if (on !== x.vis) { x.vis = on; x.c.set(x.ref, { visible: on }); }
+        }
         if (w.type === 'atext') {
             if (!force && now - x.lastPaint < (w.rate || TEXT_MS)) return;
             const s = this._resolve(w.text);
@@ -2751,7 +2791,7 @@ class HudApp {
             // every TEXT_CHECK_MS; a text coloured by the shift point, a mark or a grade on every tick, and one that
             // can flash a warning at each flash phase too
             if (x.instant === undefined) {
-                x.instant = !!(w.hotWhen || w.coldWhen || w.near || w.colorBy);
+                x.instant = !!(w.hotWhen || w.coldWhen || w.near || w.colorBy || /alert/.test(String(w.showWhen || '')));   // a BMW warning: at once
                 x.warnish = /\{\{(oil|coolant|boost|slot:)/.test(String(w.text || ''));
             }
             const phase = Math.floor(now / WARN_FLASH_MS);

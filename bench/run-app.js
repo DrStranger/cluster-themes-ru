@@ -118,6 +118,20 @@ setInterval(() => {
         hu.feed(MS, 'trackProgress', { sink: 'FRONT', menuEntry: 1, trackId: 7, elapsed: Math.round(num('mediaElapsed', 0) * 1000),
             total: Math.round(num('mediaTotal', 0) * 1000), hasProgress: true, isSeekable: true });
     }
+    // BMW's Check Control list (KombiIF statusMenuCCMessage), only when the POST carries `ccNumbers` ([40] while a pop-up
+    // shows, [] after), and the collision warning (functionalLibraryData), only with `wbk` (0 off, 1 pre-warning, 2 warning)
+    // the cluster's name for the first number (KombiInterface_2 ccList, as Fault Scanner reads it), with `ccName` (and `ccRed`)
+    if (Array.isArray(manual.ccNumbers) && manual.ccNumbers[0] && typeof manual.ccName === 'string') {
+        hu.feed('de.bmw.infotainment.KombiInterface_2', 'ccList', [{ cCIdentifer: manual.ccNumbers[0], cCShortName: manual.ccName, cCColor: manual.ccRed ? 'RED' : 'YELLOW' }]);
+    }
+    if (Array.isArray(manual.ccNumbers)) {
+        const n = manual.ccNumbers;
+        hu.feed('de.bmw.infotainment.KombiIF', 'statusMenuCCMessage', { numberCheckControlMessage1: n[0] || 0, numberCheckControlMessage2: n[1] || 0, numberCheckControlMessage3: n[2] || 0 });
+    }
+    if (manual.wbk !== undefined && manual.wbk !== null) {
+        hu.feed('de.bmw.infotainment.displaydataserver.DisplayDataServer', 'functionalLibraryData', { warnBrakeCoordinator: { modeWBK: manual.wbk,
+            symbolWBK: manual.wbk ? (manual.wbkSymbol || 'COLLISION_WARNING_VEHICLE') : 'LDM_WBK_OFF' } });
+    }
     // tyres (TPMS, the fields the car answers a read with): pressure in 0.1 bar, temperature raw - 40 C; the rear pair a notch higher
     const tp = Math.round(num('tyreP', 2.3) * 10), tt = Math.round(num('tyreT', 24) + 40);
     hu.feed('de.bmw.infotainment.vehicle.TPMS', 'statusTyrePressure', { actualValuePressureTyreFLH: tp, actualValuePressureTyreFRH: tp, actualValuePressureTyreRLH: tp + 2, actualValuePressureTyreRRH: tp + 2 });

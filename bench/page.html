@@ -299,6 +299,20 @@
     // the street, the drive mode, the gear letter, outside temperature. It sits UNDER our layers: a theme drawn over it hides it.
     ctx.fillStyle = 'rgba(235,238,242,.8)'; ctx.font = '30px sans-serif';
     [['138 mi', 180], ['4:24 pm', 355], ['Main St', 860], ['COMFORT', 1180], ['P', 1372], ['+54 \u00b0F', 1475]].forEach(([t, x]) => ctx.fillText(t, x, 700));
+    // BMW's own Check Control pop-up (where it sat on a G20: x 705..1228, y 601..720) and collision warning, from the
+    // manual signals (ccNumbers, wbk): under our layers, seen only through a cut-out, as on the car
+    if (bmw.popup && bmw.popup.length) {
+      ctx.fillStyle = '#2a2e35'; ctx.fillRect(705, 601, 523, 119);
+      ctx.strokeStyle = '#f2c94c'; ctx.lineWidth = 3; ctx.strokeRect(707, 603, 519, 115);
+      ctx.fillStyle = '#f2c94c'; ctx.beginPath(); ctx.arc(760, 660, 28, 0, 7); ctx.fill();
+      ctx.fillStyle = '#111'; ctx.font = 'bold 36px sans-serif'; ctx.fillText('!', 752, 673);
+      ctx.fillStyle = '#eef'; ctx.font = '28px sans-serif'; ctx.fillText('BMW Check Control ' + bmw.popup.join(', '), 805, 670);
+    }
+    if (bmw.warning) {
+      ctx.fillStyle = '#e8372c'; ctx.beginPath(); ctx.moveTo(960, 230); ctx.lineTo(1060, 420); ctx.lineTo(860, 420); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 90px sans-serif'; ctx.fillText('!', 940, 400);
+      ctx.fillStyle = '#e8372c'; ctx.font = 'bold 32px sans-serif'; ctx.fillText('BMW collision ' + bmw.warning, 820, 470);
+    }
   }
 
   // ?clean=1: no outlines, for screenshots
@@ -310,6 +324,7 @@
   if (/[?&]backdrop=1/.test(location.search)) document.getElementById('road').checked = true;
   if (/[?&]car=0/.test(location.search)) document.getElementById('carview').checked = false;
   let frames = 0, lastFpsT = performance.now();
+  let cuts = [], bmw = {};     // the scene's cut-outs, and what BMW itself shows under them (manual signals)
   function frame(t) {
     const animated = scene.some((l) => l.kind === 'effect' && l.time);
     if (dirty || animated) {
@@ -333,6 +348,13 @@
         else if (l.kind === 'effect') { const c = drawEffect(l, t); if (c) ctx.drawImage(c, l.x, l.y, l.w, l.h); }
         if (sx !== 1 || sy !== 1 || rot) ctx.restore();
         ctx.globalAlpha = 1;
+      });
+      // cut-outs: no layer draws inside them, BMW's own picture (the backdrop) shows there
+      cuts.filter((c) => c.target === view).forEach((c) => {
+        ctx.save(); ctx.beginPath(); ctx.rect(c.x, c.y, c.w, c.h); ctx.clip(); ctx.clearRect(c.x, c.y, c.w, c.h);
+        if (document.getElementById('road').checked) (view === 'panel' ? drawStockCluster : drawRoad)();
+        ctx.restore();
+        if (document.getElementById('outlines').checked) { ctx.setLineDash([8, 6]); ctx.strokeStyle = 'rgba(255,0,200,.8)'; ctx.lineWidth = 2; ctx.strokeRect(c.x + 1, c.y + 1, c.w - 2, c.h - 2); ctx.setLineDash([]); }
       });
       if (document.getElementById('outlines').checked) {
         ctx.font = '11px ui-monospace, Menlo, monospace';
@@ -416,6 +438,7 @@
     }
     else if (m.t === 'scene') {
       scene = m.layers;
+      cuts = m.cuts || []; bmw = m.bmw || {};
       if (m.pixels !== undefined) document.getElementById('pixels').textContent = 'pixels: ' + (m.pixels / 1048576).toFixed(1) + ' of ' + (pixelCap ? (pixelCap / 1048576).toFixed(0) + ' MiB' : 'unlimited');
       const keys = new Set(scene.map((l) => l.key));
       Array.from(images.keys()).forEach((k) => { if (!keys.has(k)) images.delete(k); });

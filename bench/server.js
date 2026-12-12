@@ -141,6 +141,17 @@ function layerWarnings(l) {
     return visible.check([{ id: '#' + l.ref, x: l.x, y: l.y, w: l.w, h: l.h }], l.target === 'panel' ? 'panel' : 'hud')
         .map((w) => w.replace(/^#\d+: /, ''));
 }
+// cut-outs (cluster-render 0.8.19+, PROTOCOL.md "Cut-outs"): a window through every layer on a target, where BMW's own
+// picture (the stock backdrop) shows. BENCH_CUTOUT=0: a service without them (its hello says nothing, the op is unknown)
+const CUTOUTS = process.env.BENCH_CUTOUT !== '0';
+const cuts = new Map();      // "<conn> <target> <id>" -> { conn, app, target, id, x, y, w, h }
+// what BMW itself shows under our layers on the bench, from the manual signals: a Check Control pop-up, a warning
+function bmwState() {
+    const v = (signals && signals.mode === 'manual' && signals.values) || {};
+    const cc = Array.isArray(v.ccNumbers) ? v.ccNumbers.filter((n) => n > 0 && n < 65534) : [];
+    const wbk = v.wbk === 1 || v.wbk === 2 ? (v.wbk === 2 ? 'warning' : 'pre-warning') : '';
+    return { popup: cc, warning: wbk };
+}
 function overCap() { return Array.from(layers.values()).filter((l) => l.state === 'waiting').length; }
 function sceneMeta() {
     return Array.from(layers.values()).map((l) => ({
@@ -159,7 +170,7 @@ let sceneTimer = null;
 function sceneChanged() {
     if (mapHost) setImmediate(hostEval);
     if (sceneTimer) return;
-    sceneTimer = setTimeout(() => { sceneTimer = null; send({ t: 'scene', layers: sceneMeta(), pixels: pixelBytes() }); }, 16);
+    sceneTimer = setTimeout(() => { sceneTimer = null; send({ t: 'scene', layers: sceneMeta(), pixels: pixelBytes(), cuts: Array.from(cuts.values()), bmw: bmwState() }); }, 16);
 }
 /* Pixels never travel on the event stream: a 'px' notice names a rect of an image layer and the page fetches its
  * bytes from GET /px (binary, the layer's current pixels). Base64 on the stream choked the page once the engine
@@ -229,6 +240,7 @@ const renderServer = net.createServer((sock) => {
         layers.forEach((l, k) => { if (l.conn === conn) { layers.delete(k); n++; } });
         log('info', 'renderer: ' + st.app + ' disconnected, dropped its ' + n + ' layer(s)');
         renderSocks.delete(conn);
+        cuts.forEach((c, k) => { if (c.conn === conn) cuts.delete(k); });   // a client's cut-outs go with its connection
         if (mapHost && mapHost.conn === conn) hostEnd('client gone');
         sceneChanged();
     });
@@ -249,7 +261,7 @@ const renderServer = net.createServer((sock) => {
             st.app = m.app || '?';
             if (m.proto !== 1) bad('hello proto ' + m.proto + ', service speaks 1');
             log('info', 'renderer: hello from ' + st.app + ' (proto ' + m.proto + ')');
-            writeEv(sock, Object.assign({ ev: 'hello', backend: 'bench', targets: Object.keys(TARGETS).join(',') }, HOST_LAYERS ? { host_layers: 1 } : {}));
+            writeEv(sock, Object.assign({ ev: 'hello', backend: 'bench', targets: Object.keys(TARGETS).join(',') }, HOST_LAYERS ? { host_layers: 1 } : {}, CUTOUTS ? { cutout: 1 } : {}));
             return;
         }
         if (!st.hello) return bad(m.op + ' before hello');
@@ -395,6 +407,19 @@ const renderServer = net.createServer((sock) => {
                 log('info', 'renderer: host from ' + st.app + ': map into ' + m.into + ' at ' + m.x + ',' + m.y + ' ' + m.w + 'x' + m.h);
                 hostEval();
                 if (prev && mapHost.state === 'live') hostBroadcast(m);   // moved: tell everyone the new rect
+                return;
+            }
+            case 'cutout': {
+                if (!CUTOUTS) return bad('unknown op cutout (BENCH_CUTOUT=0: a service older than 0.8.19)');
+                if (!TARGETS[m.target]) return bad('cutout on unknown target ' + m.target);
+                const id = m.id === undefined ? 0 : m.id;
+                if (!(Number.isInteger(id) && id >= 0 && id <= 255)) return bad('cutout id ' + m.id + ' not 0-255');
+                const key = conn + ' ' + m.target + ' ' + id;
+                if (m.w > 0 && m.h > 0) {
+                    cuts.set(key, { conn, app: st.app, target: m.target, id, x: m.x | 0, y: m.y | 0, w: m.w | 0, h: m.h | 0 });
+                    log('info', 'renderer: cut-out ' + id + ' from ' + st.app + ' on ' + m.target + ' at ' + m.x + ',' + m.y + ' ' + m.w + 'x' + m.h);
+                } else if (cuts.delete(key)) log('info', 'renderer: cut-out ' + id + ' from ' + st.app + ' on ' + m.target + ' closed');
+                sceneChanged();
                 return;
             }
             case 'unhost':
@@ -551,7 +576,7 @@ const web = http.createServer(async (req, res) => {
         req.on('close', () => clients.delete(res));
         send(helloMsg(), res);
         logLines.forEach((e) => send(e, res));
-        send({ t: 'scene', layers: sceneMeta(), pixels: pixelBytes() }, res);
+        send({ t: 'scene', layers: sceneMeta(), pixels: pixelBytes(), cuts: Array.from(cuts.values()), bmw: bmwState() }, res);
         layers.forEach((l) => sendPixels(l, res));
         if (lastSettings) send(lastSettings, res);
         if (lastStatus) send(lastStatus, res);
@@ -562,6 +587,7 @@ const web = http.createServer(async (req, res) => {
         const b = await body(req);
         signals = { t: 'signals', mode: b.mode === 'manual' ? 'manual' : 'demo', values: b.values || {} };
         if (child) child.send(signals);
+        sceneChanged();      // BMW's own pop-up or warning on the page's backdrop
         res.writeHead(204); return res.end();
     }
     if (req.method === 'POST' && url === '/drive') {
