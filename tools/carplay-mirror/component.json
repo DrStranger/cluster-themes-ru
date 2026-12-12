@@ -1,0 +1,31 @@
+{
+  "id": "cluster-themes-ru-mirror",
+  "kind": "tool",
+  "version": "0.1.0",
+  "license": "MIT",
+  "title": "CarPlay mirror probe (Cluster Themes RU)",
+  "description": "Root helper of Cluster Themes RU, probe build: checks the centre-screen grabber (frames, CPU, temperature) and CarPlay's screen state, for the coming CarPlay map mirror in the theme's map window. Results on the theme's Map tab. Mirrors nothing yet.",
+  "texts": {
+    "ru": {
+      "title": "Проба зеркала CarPlay (Cluster Themes RU)",
+      "description": "Root-помощник Cluster Themes RU, пробная версия: проверяет захват центрального экрана (кадры, процессор, температура) и состояние экрана CarPlay для будущего зеркала карты CarPlay в окне темы. Результаты на вкладке Map темы. Пока ничего не зеркалит."
+    }
+  },
+  "mguHmi": ["ID7"],
+  "requires": { "mgu-deploy": "0.7.11" },
+  "optional": true,
+  "uninstallable": true,
+  "files": [
+    { "path": "probe.js", "from": "probe.js", "mode": "0644" },
+    { "path": "grab.js", "from": "grab.js", "mode": "0644" },
+    { "path": "someip_child.js", "from": "someip_child.js", "mode": "0644" },
+    { "path": "someip_desc.js", "from": "someip_desc.js", "mode": "0644" },
+    { "path": "LICENSE", "from": "LICENSE", "mode": "0644" }
+  ],
+  "units": [
+    { "name": "cluster-themes-ru-mirror.service", "from": "systemd/cluster-themes-ru-mirror.service" }
+  ],
+  "enable": [ { "unit": "cluster-themes-ru-mirror.service", "target": "multi-user.target" } ],
+  "recmgr": ["cluster-themes-ru-mirror"],
+  "restart": ["cluster-themes-ru-mirror.service"]
+}

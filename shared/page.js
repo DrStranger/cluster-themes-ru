@@ -432,7 +432,7 @@ class Page {
     }
 
     /* ---------- Map (cluster) ---------- */
-    mapTab(cv) {
+    mapTab(cv, bottom) {
         label(cv, CX, 70, 'Navigation map on the cluster');
         let y = 84;
         const w = CW * 0.6;
@@ -446,12 +446,41 @@ class Page {
         cv.text(text, CX + 46, y + 30, 18, info.up ? C.live : C.text, { literal: true });
         y += 54;
         note(cv, CX, y + 26, [
-            'On: GT3, Sport, M, M view and Vector open a window in the middle and Waze\'s map shows in it,',
-            'above BMW\'s own map view, so nothing shows twice. When the map goes away the theme fills back in.',
-            'Needs robertnisipeanu\'s Maps on cluster (its waze-on-cluster part 0.14.5 or newer)',
-            'with cluster-render 0.8.2 or newer.',
-            'Turning this off gives Waze its usual place back.',
+            'On: the theme opens a window in the middle and the map of robertnisipeanu\'s Maps on cluster shows in it',
+            '(waze-on-cluster 0.14.5+, cluster-render 0.8.2+). Off gives the map its usual place back.',
         ]);
+        if (this.cfg.what === 'cluster') this.mirrorSection(cv, CX, y + 70, w, bottom || 512);
+    }
+
+    /** The CarPlay mirror helper (Store tool, root, probe build): its results for a photo, and a button to run its
+     *  stream test (mirror_probe.js). Only where the app ships mirror_probe.js (the cluster). */
+    mirrorSection(cv, x, y, w, bottom) {
+        let mp = null;
+        try { mp = require('./mirror_probe'); } catch (e) { return; }
+        label(cv, x, y, 'CarPlay map mirror (probe)');
+        y += 14;
+        const busy = mp.busy();
+        this.rowBox(cv, x, y, w, 'Test the centre-screen grabber (3 min)', 56);
+        const bt = busy ? 'Running' : 'Run test', bw = cv.textWidth(bt, 16, { font: 'bold', literal: true }) + 40;
+        cv.roundRect(x + w - bw - 14, y + 10, bw, 36, 18, busy ? '#ffffff12' : C.blue);
+        cv.text(bt, x + w - 14 - bw / 2, y + 34, 16, busy ? C.dim : '#ffffff', { align: 'center', font: 'bold', literal: true });
+        if (!busy) {
+            cv.target(x, y, w, 56, () => {
+                this.mirrorMsg = 'asking the helper...'; this.mirrorMsgAt = Date.now();
+                mp.request({ op: 'probe' }, (e) => { this.mirrorMsg = e ? 'helper: ' + e.message : 'test started: keep CarPlay\'s map on the centre screen'; this.mirrorMsgAt = Date.now(); this.kick(); });
+                this.kick();
+            }, 'test:mirror', 14);
+        }
+        y += 64;
+        // the button's answer for a minute, then the helper's own lines; as many as the page has room for
+        const msg = this.mirrorMsg && Date.now() - (this.mirrorMsgAt || 0) < 60000 ? [this.mirrorMsg] : [];
+        const lines = msg.concat(mp.lines());
+        lines.forEach((t, i) => {
+            if (y + 18 + 20 * i > bottom - 4) return;
+            while (t.length > 8 && cv.textWidth(t, 15, { literal: true }) > CW) t = t.slice(0, -1);
+            cv.text(t, x, y + 18 + 20 * i, 15, C.label, { literal: true });
+        });
+        if (busy && !this.mirrorTimer) this.mirrorTimer = setTimeout(() => { this.mirrorTimer = null; this.kick(); }, 1000);   // the page redraws while the test runs
     }
 
     /* ---------- Badge (cluster) ---------- */

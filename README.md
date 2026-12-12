@@ -19,6 +19,9 @@ app can draw on the cluster: remove bimmer-lab's Cluster Themes (if you keep it,
 don't open it: once opened it draws until the car switches off), and remove a Cluster Themes RU 0.19.x (it used the id `cluster_themes`, or `cluster_themes2` beside the original). Settings start
 from the defaults above.
 
+`tools/carplay-mirror` is an optional root helper for the coming CarPlay map mirror (probe build: it checks the
+centre-screen grabber and CarPlay's screen state and shows the results on the theme's Map tab; it mirrors nothing yet).
+
 The original README follows.
 
 ---

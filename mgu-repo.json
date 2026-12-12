@@ -12,5 +12,8 @@
       "sdk": "oap-sdk",
       "output": "dist/{id}@{version}.tgz"
     }
-  }
+  },
+  "tools": [
+    { "id": "cluster-themes-ru-mirror", "path": "tools/carplay-mirror" }
+  ]
 }
