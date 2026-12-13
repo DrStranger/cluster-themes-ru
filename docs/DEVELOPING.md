@@ -9,13 +9,16 @@ apps/<id>/        one folder per app: app.json, main.js (entry), NOTICE, README
 shared/           the cluster-render drawing engine (cat_clusters runs two of it, one per target); an app
                   lists the files it needs in app.json "shared" and the build copies them in
 kit/              cauliflowermossgrape's MGU App Kit (MIT, kit/LICENSE): runtime/ ships inside each app,
-                  tools/ builds it. One change from upstream: kit/tools/build.py copies the app.json
-                  "shared" files (marked "bimmer-lab addition")
+                  tools/ builds it. Changes from upstream: kit/tools/build.py copies the app.json "shared"
+                  files (marked "bimmer-lab addition"); the head unit's language (upstream d54fb2c, below);
+                  the page hooks hideButton('BTN_SETTINGS'), onBack, openSettings; Cyrillic in the label and
+                  bold atlases (kit/tools/add_glyphs.py); the ru catalog's lines for Cat Clusters
 bench/            Mac test bench (fake cluster-render + the kit's stub head unit), see bench/README.md
 tools/            bake_fonts.py re-bakes each target's fonts from tools/fonts-src (needs Pillow),
                   previews.py shoots the centre screen's layout pictures on the bench,
                   shader_budget.js checks every built-in layout's effect shaders,
-                  hud_fit_check.js checks the HUD layouts at 800x480 and 480x240 (docs/F_SERIES_HUD.md)
+                  hud_fit_check.js checks the HUD layouts at 800x480 and 480x240 (docs/F_SERIES_HUD.md),
+                  page_check.js checks the centre-screen page in English and Russian (below)
 scripts/          deploy.sh pushes layout files to the car over SSH
 docs/images/      the screenshots and GIFs in the READMEs, taken from the bench
 mgu-repo.json     tells the Store how to build the apps
@@ -32,6 +35,67 @@ node bench/server.js cat_clusters      # then open http://localhost:8078 (?view=
 ```
 
 Both engines run and draw at once: the cluster on target `panel`, the HUD on target `hud`. The header's view control (or `?view=`) picks which the stage shows. The page has buttons for the drive mode (COMFORT, SPORT, SPORT+, ECO PRO), fed in as the car's FES signal. It builds the app with the kit and runs the build in the kit's stub head unit on Node 8.16.2 (the car's version), against a fake cluster-render. The page shows the cluster, the HUD or both with the app's real pixels and shaders, the center-screen status and settings, and signal sliders. Details in `bench/README.md`.
+
+## The page (centre screen)
+
+Cat Clusters' page is the kit's canvas screen (`kit/runtime/display.js`), drawn by `shared/page.js`: a stack of views
+(main > gallery | More > sub-page > gallery | badge | calibration | details), a list (`drawPicker`) or a question
+(`drawConfirm`) over any of them. `shared/page_views.js` has More's sub-pages, `shared/page_checks.js` Checks (the
+CarPlay mirror test, the HUD slot probe panel over `shared/hud_probe.js`, calibration, developer details),
+`shared/page_status.js` the main screen's line and its tasks (and `data/panel/checks.json`), `shared/pick_sheet.js`
+the kit's scrolling list for long choices. Every place to press is a `cv.target` in drawing order, which is also the
+controller's order; the kit calls `ctx.onBack` when the controller is pushed left with nothing there (the page closes
+its top layer, or returns false on the main screen and the app closes).
+
+**Words:** the page draws every text `literal: true` through `shared/page_text.js` `L('English key', ...args)`: the key
+as it is in English, the `RU` value when `i18n.getLanguage()` is `ru` (the kit's `t()` would turn the theme "Redline"
+into a Russian word). New text: add the key to `RU` in the same commit; `node tools/page_check.js` fails on a key `RU`
+lacks, on any character the atlas of its font lacks, on Latin words outside the names in a Russian page, on Cyrillic in
+an English one, on text under 20 px (18 on the developer details), on anything cut to fit, on more than 30 places or
+one under 56 px (chips and Back 52), and on a view whose first place is not Back. Settings' labels and choices (BMW's
+list, the kit's All settings) go through the kit's catalog: `kit/runtime/locales/ru.tsv`, then
+`python3 kit/tools/sync_locales.py ru` writes ru.json.
+
+**Language:** the Store builds the English package (`args ["{id}"]`), which carries the catalogs of
+`kit/localization/hmi-locales/` (ru: `RUSSISCH` -> `ru`, `ru_RU` HMI bundles) and follows the head unit's display
+language (`kit/runtime/hmi-language.js`, SOME/IP `HMIContext`; the log says `HMI display language RUSSISCH -> ru`);
+the setting `uiLanguage` (As in iDrive / Русский / English) fixes one over it. A language change redraws the page
+(`ctx.onLayout`). The build checks that every catalog character is in the packaged atlases, and not as an empty box
+(`check_catalog_glyphs`). The Store downloads only the app's folder, `mgu-repo.json`'s `apps.build.shared` and the
+script, so `kit/localization` is in that list; an English build without `kit/localization/hmi-locales` stops (the Store
+then builds again from the whole repository) rather than make a package that stays English. A new folder the build
+reads goes in that list too; `node kit/tools/test_hmi_language.js --build` builds in a copy holding only those paths.
+
+**Letters:** the kit's `label` and `bold` atlases (`kit/runtime/fonts/`) have Cyrillic and the page's other characters
+(« » № − ›; the arrows ← ↑ → ↓ in them are empty boxes from the original bake: don't use them, draw shapes). After
+adding text with a new character to `shared/page_text.js` or the catalog, run
+
+```sh
+DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib uv run --no-project --with pillow python kit/tools/add_glyphs.py
+python3 kit/tools/add_glyphs.py --check        # what is missing, exit 1 if anything
+```
+
+It draws only the missing glyphs from `tools/fonts-src/UbuntuSans[wdth,wght].ttf` (Ubuntu Font Licence 1.0) at the
+atlases' own axes and packs them under each size; the existing glyphs stay byte for byte (it needs Pillow with raqm:
+`brew install fribidi`).
+
+**Checks and the emulator:**
+
+```sh
+node tools/page_check.js                       # every view, en and ru, 800x480 and 480x240 HUD, both drawing paths
+node tools/page_check.js --png /tmp/page       # and a picture of each
+node kit/tools/test_hmi_language.js --build   # built as the Store builds it (only mgu-repo.json's paths), then checked
+node kit/tools/test_kit_hooks.js
+EMU_HMI_LANGUAGE=RUSSISCH HUD_CLUSTER_SOCKET=<a fake cluster-render socket> node kit/tools/emu.js cat_clusters
+```
+
+`page_check.js` runs the real page and engines (not started) against a cluster-render stand-in and virtual clocks and
+writes nothing in the repo. In the emulator (http://localhost:8077: the mouse is touch, `[` `]` turn, Enter presses,
+the arrows push) the stub head unit answers `HMIContext` with `EMU_HMI_LANGUAGE`; the engines need a cluster-render
+at `HUD_CLUSTER_SOCKET` (the bench's, or a stand-in), else the page says cluster-render is missing. The bench takes the
+HUD slot probe with `BENCH_HUD_PROBE=1` (bench/README.md; gear 0 and speed 0 in its signals are P, standing), else
+«Проверки» says «Нужно обновить Cluster renderer». Note that
+`emu.js` and the bench both build into `dist/`: don't run them on the same checkout at once.
 
 ## Layouts
 

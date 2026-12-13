@@ -3,7 +3,7 @@
 Fork of [bimmer-lab/apps](https://github.com/bimmer-lab/apps) (MIT) for the MGU Store: one app, **Cat Clusters**
 (`apps/cat_clusters`, id `cat_clusters`), that draws a theme on the instrument cluster and a layout on the windshield
 HUD. It replaces our two apps Cluster Themes RU and HUD Widgets RU: the same engine runs once per display in one
-process, and one page on the center screen has a Cluster / HUD switch.
+process, and one simple page on the center screen shows both displays (in Russian on a Russian iDrive, since 0.26.0).
 
 - **Track** ("Daily+"): the speed big in the middle, the gear as a capsule (D4 / S3, blue with a
   "COLD · LIMIT" note while the cold-engine guard holds the shift point down), shift lights, a shift bar whose
@@ -22,7 +22,7 @@ Add `DrStranger/idrive7-apps` as a source in the Store (channel: branch), and `D
 releases) for cluster-render: our fork of robertnisipeanu/idrive-apps, the same ids. Cat Clusters installs as an app of its own, with **Cat Clusters CarPlay mirror** (`tools/carplay-mirror`,
 id `cat-clusters-mirror`), which it requires: the Store installs that first, from the same source. It is a root helper
 for the coming CarPlay map mirror (probe build: it checks the centre-screen grabber and CarPlay's screen state and shows
-the results on the cluster's Map tab; it mirrors nothing yet) and starts after the next head unit restart.
+the results on the page, «Ещё» › «Проверки»; it mirrors nothing yet) and starts after the next head unit restart.
 
 Before installing, remove in the Store: **Cluster Themes RU** (`cluster_themes_ru`), **HUD Widgets RU**
 (`hud_widgets_ru`), the old mirror probe `cluster-themes-ru-mirror`, and bimmer-lab's Cluster Themes and HUD Widgets
@@ -40,8 +40,8 @@ smaller picture and cut off; `docs/F_SERIES_HUD.md` is the technical side).
 
 - **What you see on an F40:** BMW keeps drawing its own items **over** ours on the left: the gear letter (D / M), the
   speed-limit sign with the bar under it, and the speed. Every layout keeps out of that column. BMW's own turn arrow
-  goes away while our HUD shows, so **keep Directions on** (the HUD's Alerts tab): our arrow is then the only one on
-  the glass. BMW's pop-ups (calls, lists) still push our HUD aside as before.
+  goes away while our HUD shows, so **keep the directions on** («Ещё» › «Вид HUD» › «Подсказки поворотов»): our
+  arrow is then the only one on the glass. BMW's pop-ups (calls, lists) still push our HUD aside as before.
 - **Directions on the small HUD:** Daily, Minimal, Cruise, Shift only and Boost keep a free corner for them and show
   the next turn for the whole route, as before. In Sport, Track, Redline, M view, Retro, Vector and Warm-up there is no
   free corner, so the directions take the right block (over the gauge or the readouts there) only **near a turn**:
@@ -59,13 +59,13 @@ smaller picture and cut off; `docs/F_SERIES_HUD.md` is the technical side).
   built-in one. An 800x480 `<name>.json` there is used only on an 800x480 HUD. The bench draws both sizes
   (`BENCH_HUD=480x240`, or the studio's «HUD: G-серия 800×480 | F40 480×240» switch) and its «Изменить» saves
   `my_<name>@480x240.json`.
-- **Position:** the HUD's Position tab shows the real 480x240 picture with BMW's items in grey. The x / y settings
+- **Position:** «Ещё» › «HUD: положение» shows the real 480x240 picture with BMW's items in grey. The x / y settings
   stay in 800x480 pixels and move the small picture by about half as much. The first time the app sees a 480x240 HUD
   it puts a moved or resized HUD back to the middle at 100 %, once (a place set to work round the old cut-off picture
   would now push the layout off the glass); `data/hud/hud_size.json` remembers that it did.
 - **The numbers are approximate** (about ±15 px): the visible part of the 480x240 picture (x 22..446, y 54..199), BMW's
   items and the smallest readable text (11 px digits) come from one owner's report and a photo, not from a measurement.
-  To measure your car, pick **Window calibration** on the HUD's Layouts tab (its 480x240 version): a 10 px grid with
+  To measure your car, pick **«Окно HUD»** (HUD window) in «Ещё» › «Проверки» › «Калибровка» (its 480x240 version): a 10 px grid with
   labels, a cyan frame where the layouts think the visible window is, amber frames where they think BMW's items are,
   and a ladder of text sizes. In P with the ignition on, Position at 0 / 0 / 100 %, HUD brightness up, against a plain
   background, take photos from the driver's eye height: one with iDrive's HUD height adjustment open (BMW's frame shows
@@ -114,17 +114,18 @@ Pick a theme and a layout on the center screen, or let each follow the SPORT / C
 
 ## Setting up
 
-The app has one page on the center screen, opened from the apps menu, with a **Cluster** and a **HUD** section (the tabs at the top, or the bar's Show HUD / Show cluster button). Pick a theme or layout there, give each drive mode its own, choose what every readout shows, and set your time zone and units once for both.
+The app has one page on the center screen, opened from the apps menu. Its main screen shows both displays: a card for the cluster and one for the HUD, each with its theme's picture, arrows that change the theme at once, the picture opening a gallery of all of them, and an On / Off switch; under them the Waze map in the theme, and **More** («Ещё») for everything else: themes per drive mode, what every readout shows, how the cluster and the HUD look, where the HUD sits, warnings and shift lights, the G-meter, the car and units (set once for both), the demo, one-off checks, and the whole settings list. A line at the top says how things are, and turns amber with a task while something waits for you. The page speaks Russian when iDrive does, English otherwise (More › Car and units › Page language fixes either). [The page in detail](apps/cat_clusters/README.md#the-page)
 
-<p align="center"><img src="docs/images/page-cluster-themes.png" width="900" alt="The Cluster section of the page"></p>
-<p align="center"><img src="docs/images/page-hud-layouts.png" width="900" alt="The HUD section of the page"></p>
+<p align="center"><img src="docs/images/page-main.png" width="900" alt="The page's main screen"></p>
+<p align="center"><img src="docs/images/page-main-ru.png" width="900" alt="The main screen on a Russian iDrive"></p>
+<p align="center"><img src="docs/images/page-more.png" width="900" alt="More: everything else, each setting once"></p>
 
 ## Install
 
 1. In the Store, add the `DrStranger/idrive7-cluster` source (channel: releases; our fork of `robertnisipeanu/idrive-apps`, same ids): the app draws through its **cluster-render** (0.8.2 or newer), and the Store installs it with the app if it is missing.
 2. In the Store, go to **Settings, Add source**, enter **`DrStranger/idrive7-apps`**, and install **Cat Clusters**. It brings its CarPlay mirror probe with it.
-3. Open the app from the apps menu on the center screen to pick a theme and a layout. After that, it starts with the car by itself; you only open it again to change something. To have it wait until you open it, turn off **Start with the car** on a Settings tab.
-4. The head unit's clock runs on UTC, so set **Settings, Time zone (clock)** to your zone once (for example US Eastern). Named zones change for daylight saving by themselves.
+3. Open the app from the apps menu on the center screen to pick a theme and a layout. After that, it starts with the car by itself; you only open it again to change something. To have it wait until you open it, turn off **Start with the car** in More › Car and units.
+4. The head unit's clock runs on UTC, so set **More › Car and units › Time zone** to your zone once (Moscow out of the box; for example US Eastern). Named zones change for daylight saving by themselves.
 
 The Store builds the app on the car from this repo. No BMW code is in it. The two apps it replaces were tested on a 2020 X3 M40i; [its page](apps/cat_clusters/README.md#on-the-car) says what has been checked on the car and what is still open. Version history is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -134,7 +135,7 @@ These are unofficial apps made by hobbyists. They are not made, approved or supp
 
 - Installing apps that don't come from BMW on your head unit is done at your own risk and may affect your warranty.
 - The apps only read data from the car. They never write to or change any control unit.
-- A cluster theme or HUD layout draws over BMW's own displays. Readouts are for information only: don't rely on them for safety, and always follow BMW's own warnings. If anything looks wrong, pick Off and BMW's display comes back.
+- A cluster theme or HUD layout draws over BMW's own displays. Readouts are for information only: don't rely on them for safety, and always follow BMW's own warnings. If anything looks wrong, turn that display's switch off on the main screen and BMW's display comes back.
 - Don't set up or change the apps while driving. Keep your eyes on the road.
 - The apps are provided as is, without any warranty, under the MIT licence. You use them entirely at your own risk.
 
@@ -142,7 +143,7 @@ These are unofficial apps made by hobbyists. They are not made, approved or supp
 
 - [cauliflowermossgrape/idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps): the MGU App Kit (MIT) these apps are built on, and the Redline app the shift scoring comes from (Redline's HUD by [@biscotit](https://github.com/biscotit)).
 - [robertnisipeanu/idrive-apps](https://github.com/robertnisipeanu/idrive-apps): cluster-render, which draws on the HUD and the cluster (we install it from our fork, [DrStranger/idrive7-cluster](https://github.com/DrStranger/idrive7-cluster)).
-- Barlow, Michroma, Orbitron, DSEG7, Outfit and Roboto Condensed typefaces (SIL Open Font License).
+- Barlow, Michroma, Orbitron, DSEG7, Outfit and Roboto Condensed typefaces (SIL Open Font License); the page's Russian letters from Ubuntu Sans (Ubuntu Font Licence 1.0, `tools/fonts-src/UFL-UbuntuSans.txt`).
 
 ## Licence
 

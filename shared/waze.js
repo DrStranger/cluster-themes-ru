@@ -115,32 +115,35 @@ class Waze {
         this._refresh();
     }
 
-    /** For the page: { text, up, ok } (ok: false when something is wrong). */
+    /**
+     * For the page: { text, up, ok, code } (ok: false when something is wrong; code: the state in one word, for the
+     * page's own words in its language, page_text.js; text stays English, for the developer details).
+     */
     info() {
         const s = this.st;
-        if (!s) return { text: 'Maps on cluster isn\'t running', up: false, ok: false };
-        if (s.state === 'unsupported') return { text: 'Maps on cluster: this car isn\'t supported', up: false, ok: false };
-        if (s.state === 'off') return { text: 'Waze map is turned off in the Waze app', up: false, ok: false };
-        if (!this.wanted) return { text: 'Off. Waze shows the map in BMW\'s own map view', up: false, ok: true };
+        if (!s) return { text: 'Maps on cluster isn\'t running', up: false, ok: false, code: 'notRunning' };
+        if (s.state === 'unsupported') return { text: 'Maps on cluster: this car isn\'t supported', up: false, ok: false, code: 'unsupported' };
+        if (s.state === 'off') return { text: 'Waze map is turned off in the Waze app', up: false, ok: false, code: 'wazeOff' };
+        if (!this.wanted) return { text: 'Off. Waze shows the map in BMW\'s own map view', up: false, ok: true, code: 'off' };
         if (this.hostMode) return this._hostInfo(s);
-        if (this.hostMode === null) return { text: 'Waiting for the cluster', up: false, ok: true };
+        if (this.hostMode === null) return { text: 'Waiting for the cluster', up: false, ok: true, code: 'waitCluster' };
         if (s.target !== 'panel') {
-            if (this.ignored >= IGNORED_SENDS) return { text: 'Update Maps on cluster and cluster-render to show the map in the theme', up: false, ok: false };
-            if (this.problem === 'busy') return { text: 'Waze app is open, retrying', up: false, ok: false };
-            if (this.problem) return { text: 'Can\'t reach Maps on cluster (' + this.problem + ')', up: false, ok: false };
-            return { text: 'Moving the map into the theme', up: false, ok: true };
+            if (this.ignored >= IGNORED_SENDS) return { text: 'Update Maps on cluster and cluster-render to show the map in the theme', up: false, ok: false, code: 'update' };
+            if (this.problem === 'busy') return { text: 'Waze app is open, retrying', up: false, ok: false, code: 'busy' };
+            if (this.problem) return { text: 'Can\'t reach Maps on cluster (' + this.problem + ')', up: false, ok: false, code: 'noLink' };
+            return { text: 'Moving the map into the theme', up: false, ok: true, code: 'moving' };
         }
         return this._stateInfo(s);
     }
 
     /** Hosting: what the page says while wanted. */
     _hostInfo(s) {
-        if (this.up) return { text: 'Map showing in the theme', up: true, ok: true };
+        if (this.up) return { text: 'Map showing in the theme', up: true, ok: true, code: 'showing' };
         if (s.state === 'showing' || s.state === 'starting') {
-            if (!this.host) return { text: 'Moving the map into the theme', up: false, ok: true };
+            if (!this.host) return { text: 'Moving the map into the theme', up: false, ok: true, code: 'moving' };
             if (this.host.state !== 'live') return Waze._waiting(this.host.reason);
-            if (this.unhostedSince && Date.now() - this.unhostedSince >= OLD_WAZE_MS) return { text: 'Update Maps on cluster to show its map in the theme', up: false, ok: false };
-            return { text: 'Moving the map into the theme', up: false, ok: true };
+            if (this.unhostedSince && Date.now() - this.unhostedSince >= OLD_WAZE_MS) return { text: 'Update Maps on cluster to show its map in the theme', up: false, ok: false, code: 'updateWaze' };
+            return { text: 'Moving the map into the theme', up: false, ok: true, code: 'moving' };
         }
         return this._stateInfo(s);
     }
@@ -148,18 +151,18 @@ class Waze {
     /** Our host not live: cluster-render's reason (PROTOCOL.md "hosting" event) said plainly; the log has it word for word. */
     static _waiting(reason) {
         const r = reason || '';
-        if (/is hosted by a scene|another client/.test(r)) return { text: 'Another app is showing the Waze map', up: false, ok: false };
-        if (/is not on screen|wait for a scene file/.test(r)) return { text: 'Waiting for the theme to show on the cluster', up: false, ok: true };
-        if (/no layer of the client is drawn/.test(r)) return { text: 'Waiting for the theme to draw', up: false, ok: true };
-        return { text: 'Waiting to show the map' + (r ? ' (' + r + ')' : ''), up: false, ok: true };
+        if (/is hosted by a scene|another client/.test(r)) return { text: 'Another app is showing the Waze map', up: false, ok: false, code: 'other' };
+        if (/is not on screen|wait for a scene file/.test(r)) return { text: 'Waiting for the theme to show on the cluster', up: false, ok: true, code: 'waitTheme' };
+        if (/no layer of the client is drawn/.test(r)) return { text: 'Waiting for the theme to draw', up: false, ok: true, code: 'waitDraw' };
+        return { text: 'Waiting to show the map' + (r ? ' (' + r + ')' : ''), up: false, ok: true, code: 'waiting' };
     }
 
     /** The map's own state, once it is where it should be. */
     _stateInfo(s) {
-        if (s.state === 'showing') return { text: 'Map showing in the theme', up: true, ok: true };
-        if (s.state === 'frozen') return { text: 'Map frozen, waiting for the phone', up: false, ok: false };
-        if (s.state === 'error') return { text: 'Maps on cluster reports an error', up: false, ok: false };
-        return { text: 'Waiting for the map', up: false, ok: true };
+        if (s.state === 'showing') return { text: 'Map showing in the theme', up: true, ok: true, code: 'showing' };
+        if (s.state === 'frozen') return { text: 'Map frozen, waiting for the phone', up: false, ok: false, code: 'frozen' };
+        if (s.state === 'error') return { text: 'Maps on cluster reports an error', up: false, ok: false, code: 'error' };
+        return { text: 'Waiting for the map', up: false, ok: true, code: 'waitMap' };
     }
 
     _poll() {

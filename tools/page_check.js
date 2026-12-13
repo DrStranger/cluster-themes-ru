@@ -1,0 +1,1882 @@
+'use strict';
+/**
+ * page_check.js - checks Cat Clusters' centre-screen page (shared/page.js and the views beside it) the way the car
+ * draws it, in English and in Russian:
+ *
+ *   node tools/page_check.js [--verbose] [--png DIR] [--keep] [--shared DIR]
+ *
+ * One line per check ("ok", "FAIL", "skip", "info"), exit 1 on any failure. --png DIR writes a picture of every view
+ * and state it drew (software playback of the page's recording); --keep leaves its temporary folder; --shared DIR checks
+ * another copy of shared/ (the app's data and the kit stay this repo's).
+ *
+ * What it drives: the real shared/page.js with the two real engines (shared/hud.js, one per display, as main.js makes
+ * them, never started: no socket, no timer of their own) on the real SettingsView, Recorder, gauges, fonts and atlases,
+ * previews and the kit's Russian catalog. cluster-render is a stand-in inside this process: every ClusterRender client
+ * (the engines', and any other the page opens) gets its hello from here and its messages are read here, so a test can
+ * say which HUD size the car has (G-series 800x480, F-series 480x240), whether this cluster-render takes HUD slot probes,
+ * and answer a probe step by step. The clock is virtual (setTimeout, setInterval, Date.now): a test moves it.
+ * The page's ctx is a stand-in for the kit's (kit/runtime/mgu.js): the GPU path (the kit runs the screen: header chrome,
+ * touch targets, 49 px more below the page, text at x1.165) or the software path (a picture for the HMI, no touch).
+ *
+ * The checks (the simple page's spec, section 5.3):
+ *   1. No text under 20 px (18 on "Developer details" and for the mirror helper's lines).
+ *   2. Every character of every text is in the atlas of its family and size (no "?").
+ *   3. Russian: no Latin words but the allowed names (themes, drive modes, HUD, BMW, CarPlay, units...), except on the
+ *      developer details.
+ *   4. Nothing cut: no text past the page's edges or wider than its button, no "…" cut.
+ *   5. Targets inside the view, at least 52 px high (56 but chips), at most 30 on a view, keys unique; the main screen
+ *      10 (11 with a task), "More" 12.
+ *   6. Every view but the main one has "‹ Back" as its first target, and onBack() returns to its parent; on the main
+ *      screen onBack() is false.
+ *   7. ‹ › write lookKey() and go round without off and the calibrations; the switches write c_on / h_on; a pick in the
+ *      gallery sets on.
+ *   8. English: no Cyrillic.
+ *   9. The software path: the main screen only, no arrows or switches, the "Change: ..." line.
+ *  10. where() translates every "where" of every layout; RU has every L() key of the sources.
+ *  11. The one-time "on" migration (byMode off and "off").
+ *   2 also finds atlas entries that are only an empty box (the original bake's ← ↑ → ↓ ✕ │ are), drawn or not: every
+ *   value of page_text RU and of the kit's ru.json is looked at in label and bold at each size; 4 also takes the page's
+ *   own count of texts it cut (page.js tx(): page.cuts / page.cutList) and numbers broken over two lines.
+ * And: the HUD slot probe panel works only in P and standing, "Stop" always works, and a refused / ended /
+ * display_gone sequence from cluster-render drives it (one question before the first probe, the test picture's layer,
+ * a refusal for now asked again, hud_probe_end on Stop, out of P and on leaving the view; "Повторить шаг" after a step
+ * that came to no answer, "Пропустить шаг", a scene in use, "К шагу N", all done only once every step has an answer;
+ * hud_probe 0 and a connection not up are not "update"); calibration gives the theme keys back (Remove, and leaving it
+ * with the arrows, the gallery, the switch); the mirror test runs again; "Не напоминать" takes T1 / T2
+ * away; the tasks T1-T4 open their views; the page language switches on the fly; looking through every view changes no
+ * setting and no readout cell; every text is drawn literal; no library call newer than Node 8 in the page's files; the
+ * kit's settings list (app.json labels and options) has Russian for everything; app.json has c_on, h_on, uiLanguage,
+ * only BTN_SETTINGS and lists the new files. Each view is drawn in its key states too (en and ru, GPU and software
+ * path, 800x480 and 480x240): on / off, by drive mode, an engine missing, cluster-render missing or connecting, the
+ * screen or the HUD taken, the car off, a fault, the demo, the tasks, every map code, the PHEV modes, every sensor
+ * group, Dyno's 13 cells, a moved HUD, the mirror helper's states, the probe panel's states.
+ *
+ * It loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel and shared/hud are
+ * apps/cat_clusters/panel and hud), like tools/hud_fit_check.js. Data goes to a temporary folder; nothing of the repo
+ * is written. Node 8 or later.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const vm = require('vm');
+const Module = require('module');
+
+const ROOT = path.resolve(__dirname, '..');
+const SHARED_ARG = process.argv.indexOf('--shared');
+// --shared DIR: check another copy of shared/ (a work in progress); the app's data and the kit stay the repo's
+const SHARED = SHARED_ARG >= 0 ? path.resolve(process.argv[SHARED_ARG + 1]) : path.join(ROOT, 'shared');
+const APP = path.join(ROOT, 'apps', 'cat_clusters');
+const KIT = path.join(ROOT, 'kit', 'runtime');
+const ARGS = process.argv.slice(2);
+const VERBOSE = ARGS.indexOf('--verbose') >= 0;
+const KEEP = ARGS.indexOf('--keep') >= 0;
+const PNG_DIR = ARGS.indexOf('--png') >= 0 ? path.resolve(ARGS[ARGS.indexOf('--png') + 1] || 'page_check_png') : null;
+
+const SCALE = 1.165;        // on the car's screen a page px is 1.165 screen px (display.js place.scale)
+const EXTRA = 49;           // the GPU path's room below the page (G.pageBottom 512 + 49)
+
+/* ---------------- a virtual clock (before anything else loads) ---------------- */
+
+const REAL = { setTimeout: global.setTimeout, clearTimeout: global.clearTimeout, setInterval: global.setInterval, clearInterval: global.clearInterval, now: Date.now };
+let CURRENT = null;          // the world being tested (its timers go with it)
+const clock = (() => {
+    let now = REAL.now(), seq = 0;
+    const q = new Map();
+    class Handle {
+        constructor(id) { this.id = id; }
+        ref() { return this; }
+        unref() { return this; }
+        hasRef() { return false; }
+        refresh() { const t = q.get(this.id); if (t) t.at = now + t.ms; return this; }
+        [Symbol.toPrimitive]() { return this.id; }
+    }
+    function add(fn, ms, args, every) {
+        if (typeof fn !== 'function') return new Handle(0);
+        const id = ++seq, d = Math.max(1, Number(ms) || 0);
+        q.set(id, { at: now + d, ms: d, fn, args, every, world: CURRENT });
+        return new Handle(id);
+    }
+    function clear(h) { if (h !== null && h !== undefined) q.delete(typeof h === 'object' ? h.id : Number(h)); }
+    global.setTimeout = (fn, ms, ...a) => add(fn, ms, a, false);
+    global.setInterval = (fn, ms, ...a) => add(fn, ms, a, true);
+    global.clearTimeout = clear;
+    global.clearInterval = clear;
+    Date.now = () => now;
+    return {
+        now: () => now,
+        /** Move the clock ms on, running what falls due in order (the promises they start settle in between). */
+        async tick(ms) {
+            const end = now + (ms || 0);
+            for (let guard = 0; guard < 100000; guard++) {
+                let best = null, bestId = 0;
+                q.forEach((t, id) => { if (t.at <= end && (!best || t.at < best.at || (t.at === best.at && id < bestId))) { best = t; bestId = id; } });
+                if (!best) break;
+                now = Math.max(now, best.at);
+                if (best.every) best.at = now + best.ms; else q.delete(bestId);
+                try { best.fn.apply(null, best.args); } catch (e) { problem('timer', (e && e.stack) || String(e)); }
+                await flush();
+            }
+            now = end;
+            await flush();
+        },
+        dropWorld(w) { q.forEach((t, id) => { if (t.world === w) q.delete(id); }); },
+    };
+})();
+function flush() { return new Promise((res) => setImmediate(() => setImmediate(res))); }
+
+/* ---------------- the car's module layout, and a temporary data folder ---------------- */
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'page_check-'));
+['claims', 'screen', 'share', 'data'].forEach((d) => fs.mkdirSync(path.join(TMP, d)));
+fs.writeFileSync(path.join(TMP, 'render.sock'), '');      // "there": the status says connecting, not "not installed"
+Object.assign(process.env, {
+    HUD_CLUSTER_SOCKET: path.join(TMP, 'render.sock'), MGU_RENDERD_SOCKET: path.join(TMP, 'no-renderd.sock'),
+    WAZE_STATUS: path.join(TMP, 'waze.json'), WAZE_CTL: path.join(TMP, 'waze.sock'),
+    MIRROR_STATUS: path.join(TMP, 'mirror.json'), MIRROR_CTL: path.join(TMP, 'mirror.sock'),
+    MGU_HUD_CLAIMS: path.join(TMP, 'claims'), SCREEN_DIR: path.join(TMP, 'screen'), REDLINE_SHARE_DIR: path.join(TMP, 'share'),
+    MGU_RENDERER: 'software',
+});
+process.on('exit', () => { if (!KEEP) try { rmTree(TMP); } catch (e) { /* gone */ } });
+function rmTree(p) {
+    let st;
+    try { st = fs.lstatSync(p); } catch (e) { return; }
+    if (st.isDirectory()) { fs.readdirSync(p).forEach((f) => rmTree(path.join(p, f))); fs.rmdirSync(p); } else fs.unlinkSync(p);
+}
+
+const realResolve = Module._resolveFilename;
+Module._resolveFilename = function (req, parent, isMain, opts) {
+    const m = /^\.\/kit\/(.+)$/.exec(req);
+    if (m && parent && parent.filename && path.dirname(parent.filename) === SHARED) {
+        return realResolve.call(this, path.join(KIT, m[1]), parent, isMain, opts);
+    }
+    return realResolve.call(this, req, parent, isMain, opts);
+};
+const pack = require(path.join(KIT, 'pack.js'));
+const packOpen = pack.open;
+pack.open = (dir) => packOpen(path.dirname(dir) === SHARED ? path.join(APP, path.basename(dir)) : dir);
+
+/* ---------------- output ---------------- */
+
+let failed = 0, passed = 0, skipped = 0;
+function line(kind, what, why) { console.log(kind + ' ' + what + (why ? ': ' + why : '')); }
+function ok(cond, what, why) {
+    if (cond) { passed++; line('ok  ', what, VERBOSE ? why : ''); } else { failed++; line('FAIL', what, why); }
+    return !!cond;
+}
+function fail(what, why) { return ok(false, what, why); }
+function skip(what, why) { skipped++; line('skip', what, why); }
+function info(what, why) { line('info', what, why); }
+// the same finding on many views and states: one line with the count (issue(), report())
+const issues = new Map();
+function issue(check, where, msg) {
+    const k = check + '\u0000' + msg;
+    const it = issues.get(k);
+    if (it) { it.n++; if (it.where.length < 3 && it.where.indexOf(where) < 0) it.where.push(where); } else issues.set(k, { check, msg, where: [where], n: 1 });
+}
+function issuesOf(check) { return Array.from(issues.values()).filter((x) => x.check === check); }
+function report(check, title, counted) {
+    const list = issuesOf(check);
+    if (!list.length) { ok(true, title, counted); return; }
+    list.slice(0, VERBOSE ? 1000 : 25).forEach((x) => fail(title, x.msg + '  [' + x.where.join('; ') + (x.n > x.where.length ? '; ' + (x.n - x.where.length) + ' more' : '') + ']'));
+    if (!VERBOSE && list.length > 25) info(title, (list.length - 25) + ' more findings (--verbose)');
+}
+// errors the engines or the page log, and exceptions from their timers
+const problems = [];
+function problem(who, text) { if (problems.length < 200) problems.push(who + ': ' + String(text).split('\n').slice(0, 4).join(' | ')); }
+
+/* ---------------- what the car runs ---------------- */
+
+const i18n = require(path.join(KIT, 'i18n.js'));
+const fonts = require(path.join(KIT, 'fonts.js'));
+const rec = require(path.join(KIT, 'record.js'));
+const G = require(path.join(KIT, 'gauges.js'));
+const themes = require(path.join(KIT, 'themes.js'));
+const hmiLanguage = require(path.join(KIT, 'hmi-language.js'));
+const sheetMod = require(path.join(KIT, 'sheet.js'));
+const crc = require(path.join(SHARED, 'cluster_render_client.js'));
+const ClusterRender = crc.ClusterRender || crc;
+// texts G.frame draws (the kit's own bar on the software path) are the kit's, not the page's
+const frame0 = G.frame;
+G.frame = function (cv) {
+    cv.frameDepth = (cv.frameDepth || 0) + 1;
+    try { return frame0.apply(this, arguments); } finally { cv.frameDepth--; }
+};
+
+/** A file of shared/ when it is there, else null (the page's own modules come and go while they are written). */
+function optional(name) {
+    const f = path.join(SHARED, name);
+    if (!fs.existsSync(f)) return null;
+    try { return require(f); } catch (e) { fail('load shared/' + name, (e && e.stack || String(e)).split('\n').slice(0, 3).join(' | ')); return null; }
+}
+
+/** The constants of apps/cat_clusters/main.js (ENGINES, ORDER, SHARED, CFG), read from its source. */
+function fromMain(name) {
+    const src = fs.readFileSync(path.join(APP, 'main.js'), 'utf8');
+    const at = src.indexOf('const ' + name + ' =');
+    if (at < 0) return undefined;
+    let j = src.indexOf('=', at) + 1;
+    while (/\s/.test(src[j])) j++;
+    const open = src[j], close = open === '{' ? '}' : open === '[' ? ']' : null;
+    if (!close) return undefined;
+    let depth = 0, k = j, str = null;
+    for (; k < src.length; k++) {
+        const ch = src[k];
+        if (str) { if (ch === '\\') k++; else if (ch === str) str = null; continue; }
+        if (ch === '"' || ch === "'" || ch === '`') { str = ch; continue; }
+        if (ch === '/' && src[k + 1] === '/') { k = src.indexOf('\n', k); continue; }
+        if (ch === '/' && src[k + 1] === '*') { k = src.indexOf('*/', k) + 1; continue; }
+        if (ch === open) depth++;
+        else if (ch === close && --depth === 0) break;
+    }
+    try { return vm.runInNewContext('(' + src.slice(j, k + 1) + ')'); } catch (e) { return undefined; }
+}
+const ENGINES = fromMain('ENGINES');
+const ORDER = fromMain('ORDER') || ['cluster', 'hud'];
+const SHARED_KEYS = fromMain('SHARED');
+const CFG = fromMain('CFG') || {};
+const APP_JSON = JSON.parse(fs.readFileSync(path.join(APP, 'app.json'), 'utf8'));
+
+/* ---------------- the stand-in cluster-render ---------------- */
+
+/** One JSON message of a client's write (u32 length, type, body), or null for a binary one. */
+function decode(m) {
+    try {
+        if (!Buffer.isBuffer(m) || m.length < 5 || m[4] !== 0x4A) return null;
+        return JSON.parse(m.slice(5, 4 + m.readUInt32LE(0)).toString('utf8'));
+    } catch (e) { return null; }
+}
+const fakeSock = { write() { return true; }, destroy() {}, end() {}, on() {}, once() {}, removeAllListeners() {}, setNoDelay() {} };
+ClusterRender.prototype._open = function () {
+    if (this.closed || this.sock) return;
+    const w = CURRENT;
+    this.sock = fakeSock;
+    this.connected = true;
+    if (w) w.clients.push(this);
+    setImmediate(() => { if (!this.closed && this.sock === fakeSock && w && w === CURRENT && !w.noRender) this._event(w.hello(this)); });
+};
+const close0 = ClusterRender.prototype.close;
+ClusterRender.prototype.close = function () {
+    if (this.sock === fakeSock) this.sock = null;
+    return close0.apply(this, arguments);
+};
+ClusterRender.prototype._write = function (m) {
+    const w = CURRENT, msg = decode(m);
+    if (!w || !msg) return;
+    w.sent.push({ c: this, m: msg, t: clock.now() });
+    if (msg.op === 'hud_probe' || msg.op === 'hud_probe_end') w.probeOps.push({ c: this, m: msg, t: clock.now() });
+    if (msg.op === 'status') setImmediate(() => { if (CURRENT === w) this._event({ ev: 'status', text: w.statusText || '' }); });
+};
+/** A cluster-render event to client c, as its socket would bring it (the client's own _event). */
+function toClient(c, ev) { c._event(Object.assign({}, ev)); }
+
+/* ---------------- the stand-in kit: settings store, signals, ctx ---------------- */
+
+/** As the kit's Settings (kit/runtime/mgu.js), without its file. */
+class Store {
+    constructor(schema, values) {
+        this.schema = schema;
+        this.byKey = new Map();
+        schema.forEach((s) => { if (!this.byKey.has(s.key)) this.byKey.set(s.key, s); });
+        this.values = {};
+        schema.forEach((s) => { this.values[s.key] = s.default; });
+        Object.assign(this.values, values || {});
+        this.listeners = [];
+        this.writes = [];
+    }
+    get(k) { return this.values[k]; }
+    set(k, v) {
+        this.values[k] = v;
+        this.writes.push([k, v]);
+        this.listeners.forEach((fn) => { try { fn(k, v); } catch (e) { problem('settings listener', e && e.stack || e); } });
+    }
+    onChange(fn) { this.listeners.push(fn); }
+    item(k) { return this.byKey.get(k); }
+    display(k) {
+        const s = this.item(k), v = this.values[k];
+        if (!s) return String(v);
+        if (s.type === 'choice') { const o = (s.options || []).find((x) => x[0] === v); return o ? o[1] : String(v); }
+        if (s.type === 'number') return s.labels && s.labels[String(v)] !== undefined ? s.labels[String(v)] : String(v) + (s.unit ? ' ' + s.unit : '');
+        if (s.type === 'bool') return v ? 'On' : 'Off';
+        return String(v);
+    }
+    cycle(k) {
+        const s = this.item(k);
+        if (!s) return;
+        if (s.type === 'bool') { this.set(k, !this.values[k]); return; }
+        const list = s.type === 'choice' ? s.options.map((o) => o[0]) : (s.steps || []);
+        if (list.length) this.set(k, list[(list.indexOf(this.values[k]) + 1) % list.length]);
+    }
+}
+
+function fakeSignals() {
+    const watches = [];
+    const no = () => Promise.reject(new Error('no head unit here'));
+    return {
+        watches,
+        watch(iface, inst, handlers) { watches.push({ iface, inst, handlers }); return Promise.resolve({ shutdown() {} }); },
+        /** a value of field to every watch of it */
+        feed(field, v) { watches.forEach((x) => { const fn = x.handlers && x.handlers[field]; if (typeof fn === 'function') try { fn(v); } catch (e) { problem('signal ' + field, e && e.stack || e); } }); },
+        call: no, proxy: no, set: no, on: () => Promise.resolve(), onAvailable: () => Promise.resolve(), loadConfig: () => null, hasNative: () => false, forget() {},
+    };
+}
+
+function logger(w, who) {
+    const out = {};
+    ['error', 'warn', 'info', 'debug'].forEach((lvl) => {
+        out[lvl] = function () {
+            const text = Array.prototype.map.call(arguments, (x) => (x && x.stack) || (typeof x === 'object' ? JSON.stringify(x) : String(x))).join(' ');
+            if (lvl === 'error') problem(who + (w ? ' [' + w.name + ']' : ''), text);
+            if (w) w.logLines.push(lvl[0].toUpperCase() + ' ' + who + ' ' + text);
+        };
+    });
+    return out;
+}
+
+/** The surface the page draws on: the kit's Recorder, keeping every text it is asked to draw. */
+class CheckRec extends rec.Recorder {
+    constructor(w, h, scale) { super(w, h, { textScale: scale }); this.texts = []; this.frameDepth = 0; this.firstTarget = -1; }
+    target() { if (this.firstTarget < 0) this.firstTarget = this.texts.length; return super.target.apply(this, arguments); }
+    /** a fill over (nearly) the whole page after some text: a list or a question dims the view under it */
+    fillRect(x, y, w, h, c) { if (w >= this.w * 0.9 && h >= 300 && this.texts.length) this.dimAt = this.texts.length; return super.fillRect(x, y, w, h, c); }
+    text(str, x, y, size, c, opts) {
+        const o = opts || {};
+        const s = o.literal ? String(str) : i18n.t(str);
+        const width = super.text(str, x, y, size, c, opts);
+        this.texts.push({ s, x, y, size, font: o.font || 'label', align: o.align || 'left', w: width, color: c, literal: !!o.literal,
+            frame: this.frameDepth > 0, scale: this.textScale, spacing: o.spacing || 0 });
+        return width;
+    }
+}
+
+let worldSeq = 0;
+/**
+ * A world: fresh data, a settings store, the two engines (as main.js makes them), the page on a stand-in ctx.
+ * o: { name, lang 'en'|'ru', hud '800x480'|'480x240', probe 1|0|undefined (the hello says nothing), noCluster, noHud,
+ *      path 'gpu'|'soft', values {store key: value}, files {data-relative path: content}, dir (reuse a data folder),
+ *      noRender (cluster-render never answers), uiLanguage (follow the setting as the kit does) }
+ */
+async function makeWorld(o) {
+    o = o || {};
+    if (CURRENT) dispose(CURRENT);
+    const w = {
+        name: o.name || ('world ' + (++worldSeq)), lang: o.lang || 'en', hudSize: o.hud || '800x480', probe: o.probe, path: o.path || 'gpu',
+        noRender: !!o.noRender, clients: [], sent: [], probeOps: [], logLines: [], kicks: 0, layoutFns: [], visFns: [], clicks: {},
+        hidden: [], sheets: [], openSettings: 0, uiText: [], backFn: null, loopFn: null, last: null, statusText: '',
+    };
+    CURRENT = w;
+    w.dir = o.dir || fs.mkdtempSync(path.join(TMP, 'data', 'w'));
+    Object.keys(o.files || {}).forEach((rel) => {
+        const f = path.join(w.dir, rel);
+        try { fs.mkdirSync(path.dirname(f)); } catch (e) { /* there */ }
+        fs.writeFileSync(f, typeof o.files[rel] === 'string' ? o.files[rel] : JSON.stringify(o.files[rel]));
+    });
+    w.hello = (c) => {
+        const ev = { ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720,hud:' + w.hudSize, repeat: 1, always_packed: 1, host_edge: 1,
+            preload: 1, others_fps: 1, render_state: 1, samplers: 1, host_layers: 1, host_hide: 1, fresh_ms: 1, canvas: 1, curves: 1, nodes: 1, draw: 1,
+            instances: 1, cube: 1, values: 1, text: 1, over_order: 1, cutout: 1 };
+        if (w.probe !== undefined) { ev.hud_probe = w.probe; ev.hud_probe_range = w.probe ? (w.hudSize === '480x240' ? '0x350-0x37f' : '0x300-0x33f') : ''; }
+        return ev;
+    };
+    w.store = new Store(APP_JSON.settings, o.values);
+    w.signals = fakeSignals();
+    w.spec = Object.assign({}, APP_JSON);
+    const HudApp = require(path.join(SHARED, 'hud.js'));
+    const SettingsView = require(path.join(SHARED, 'settings_view.js'));
+    try { fs.mkdirSync(path.join(w.dir)); } catch (e) { /* there */ }
+    w.engines = ORDER.map((id) => {
+        const e = ENGINES[id];
+        const settings = new SettingsView(w.store, { prefix: e.prefix, own: e.own, shared: SHARED_KEYS });
+        let hud = null;
+        if (!o['no' + id.charAt(0).toUpperCase() + id.slice(1)]) {
+            const all = APP_JSON.config || {}, config = {};
+            Object.keys(all).forEach((k) => { if (!ENGINES[k]) config[k] = all[k]; });
+            Object.assign(config, all[id]);
+            const dataDir = path.join(w.dir, e.dir);
+            try { fs.mkdirSync(dataDir); } catch (x) { /* there */ }
+            hud = new HudApp({ log: logger(w, e.tag || id), settings, signals: w.signals, spec: Object.assign({}, APP_JSON, { id: e.hello, config }), dataDir });
+        }
+        return { id, name: e.name, hud, settings, cfg: Object.assign({ title: APP_JSON.title }, CFG[id] || {}) };
+    });
+    // as hud.start() would, without its timers: connection 0 of each engine, hello and ready from the stand-in
+    w.engines.forEach((e) => { if (e.hud) { e.hud.client.closed = false; e.hud.client._open(); } });
+    await flush();
+    w.ctx = fakeCtx(w, o);
+    i18n.forceLanguage(w.lang);
+    if (o.uiLanguage) hmiLanguage.followUiLanguage(w.store, w.ctx.ui, logger(w, 'kit'));
+    const Page = pageClass();
+    try {
+        w.page = new Page(w.ctx, w.engines);
+        await Promise.resolve(w.page.start());
+    } catch (e) { problem('page start [' + w.name + ']', e && e.stack || e); w.page = null; }
+    await flush();
+    return w;
+}
+function dispose(w) {
+    clock.dropWorld(w);
+    w.clients.forEach((c) => { try { c.closed = true; c.sock = null; c.ready = false; } catch (e) { /* gone */ } });
+    if (CURRENT === w) CURRENT = null;
+}
+function pageClass() {
+    const m = require(path.join(SHARED, 'page.js'));
+    return typeof m === 'function' ? m : m.Page;
+}
+
+function fakeCtx(w, o) {
+    const missing = new Set();
+    w.missing = missing;
+    const ui = {
+        image: (name, cv) => { w.last = cv; return Promise.resolve(); },
+        text: (n, t) => { w.uiText.push([n, t]); return Promise.resolve(); },
+        visible: (n, on) => { w.uiText.push([n, on ? 'visible' : 'hidden']); return Promise.resolve(); },
+        cells: () => Promise.resolve(),
+        onClick: (n, fn) => { w.clicks[n] = fn; },
+        onAction: (n, fn) => { w.clicks[n] = fn; },
+        onVisible: (fn) => w.visFns.push(fn),
+        isVisible: () => true,
+        comp: () => null,
+        refreshLanguage: () => { w.layoutFns.forEach((fn) => fn()); return Promise.resolve(); },
+        trackText() {},
+    };
+    const gpu = () => w.path === 'gpu';
+    const display = {
+        own: gpu, active: gpu, layout: () => (gpu() ? 'full' : 'standard'),
+        get place() { return gpu() ? { full: true, scale: SCALE, extra: EXTRA } : null; },
+        get gpu() { return gpu() ? { ready: true, native: true, touch: true } : null; },
+        sheet: null,
+    };
+    const ctx = {
+        app: {}, ui, settings: w.store, log: logger(w, 'page'), spec: w.spec, dataDir: w.dir, signals: w.signals, display, background: null,
+        theme: () => themes.theme('m_tricolour'),
+        controller: { grab() {}, onInput() {} },
+        canvas: (cw, ch) => {
+            const r = new CheckRec(cw, ch, gpu() ? SCALE : 1);
+            r.chrome = gpu() ? { tabs: null } : null;
+            r.place = gpu() ? display.place : null;
+            r.own = gpu();
+            r.extra = gpu() ? EXTRA : 0;
+            return r;
+        },
+        loop: (name, fps, fn) => { w.loopFn = fn; return { kick: () => { w.kicks++; }, stop() {} }; },
+        onLayout: (fn) => w.layoutFns.push(fn),
+        onTab: (fn) => { w.tabFn = fn; },
+        onTap: (fn) => { w.tapFn = fn; },
+        onScroll: (fn) => { w.scrollFn = fn; },
+        onBack: (fn) => { w.backFn = fn; },
+        openSettings: () => { w.openSettings++; },
+        hideButton: (id) => { w.hidden.push(id); },
+        sheet: (sh) => { w.sheets.push(sh); return gpu(); },
+    };
+    // what the page asks of the kit that this stand-in has not got (reported: the kit may not have it either)
+    const watch = (obj, label) => new Proxy(obj, { get(t, k) {
+        if (typeof k === 'string' && !(k in t) && k !== 'then' && k !== 'toJSON' && k !== 'inspect') missing.add(label + '.' + k);
+        return t[k];
+    } });
+    ctx.ui = watch(ui, 'ctx.ui');
+    ctx.display = watch(display, 'ctx.display');
+    return watch(ctx, 'ctx');
+}
+
+/* ---------------- drawing a frame, reading it ---------------- */
+
+/** Draw one frame (the page's loop function, as the kit calls it) and read it: texts, targets, images. */
+async function frame(w) {
+    w.last = null;
+    if (!w.loopFn) throw new Error('the page made no loop (ctx.loop)');
+    let done = false, err = null;
+    Promise.resolve().then(() => w.loopFn()).then(() => { done = true; }, (e) => { done = true; err = e; });
+    for (let i = 0; i < 40 && !done; i++) { await flush(); if (!done) await clock.tick(5); }
+    if (err) throw err;
+    const cv = w.last;
+    if (!cv) throw new Error('the page drew nothing (ctx.ui.image)');
+    const s = snapshot(w, cv);
+    // the page's own count of texts it had to cut to fit (page.js tx(): this.cuts, this.cutList)
+    if (w.page && typeof w.page.cuts === 'number') { s.cuts = w.page.cuts; s.cutList = (w.page.cutList || []).slice(); }
+    return s;
+}
+function snapshot(w, cv) {
+    const targets = (cv.targets || []).slice();
+    const texts = cv.texts.slice();
+    const s = { w, cv, texts, targets, images: Array.from(cv.images || []), tabs: cv.chrome && cv.chrome.tabs, bottom: G.pageBottom(cv), width: cv.w,
+        words: cv.words().slice(), path: w.path, lang: w.lang };
+    // the texts in each target: a text belongs to the smallest target its middle is in
+    s.inTarget = targets.map(() => []);
+    // a list or a question over the view: the view's texts under it belong to none of its targets
+    const overlay = targets.some((g) => /^(pick|confirm):close$/.test(g.key));
+    texts.forEach((t, idx) => {
+        const split = cv.dimAt !== undefined ? cv.dimAt : cv.firstTarget;
+        t.under = overlay && split >= 0 && idx < split;
+        if (t.frame || t.under) { t.target = -1; return; }
+        const b = box(t), cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+        let best = -1;
+        targets.forEach((g, i) => {
+            if (cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h && (best < 0 || g.w * g.h < targets[best].w * targets[best].h)) best = i;
+        });
+        t.target = best;
+        if (best >= 0) s.inTarget[best].push(t);
+    });
+    s.label = (i) => s.inTarget[i].map((t) => t.s).join(' ');
+    s.keys = targets.map((t) => t.key);
+    s.sig = s.keys.join('|');
+    s.all = texts.filter((t) => !t.frame).map((t) => t.s);
+    s.joined = s.all.join(' ');
+    s.has = (re) => s.all.some((x) => (typeof re === 'string' ? x.indexOf(re) >= 0 : re.test(x))) || (typeof re === 'string' ? s.joined.indexOf(re) >= 0 : re.test(s.joined));
+    return s;
+}
+/** Where text t lies (its baseline at y): x, y (top), w, h. */
+function box(t) {
+    const x = t.align === 'center' ? t.x - t.w / 2 : t.align === 'right' ? t.x - t.w : t.x;
+    return { x, y: t.y - t.size * 0.78, w: t.w, h: t.size };
+}
+/** The target whose texts match re (the smallest when several do), else the one whose key does; -1 if none. */
+function find(s, re, opt) {
+    const test = (x) => (typeof re === 'string' ? x.indexOf(re) >= 0 : re.test(x));
+    let best = -1;
+    s.targets.forEach((g, i) => {
+        if (opt && opt.not && opt.not.indexOf(i) >= 0) return;
+        if (test(s.label(i)) && (best < 0 || g.w * g.h < s.targets[best].w * s.targets[best].h)) best = i;
+    });
+    if (best < 0 && (!opt || opt.keys !== false)) s.targets.forEach((g, i) => { if (best < 0 && typeof re !== 'string' && re.test(String(g.key))) best = i; });
+    return best;
+}
+/** Press target i (a tap, or the controller's press: its run()), then draw the next frame. */
+async function pressAt(w, s, i) {
+    const g = s.targets[i];
+    if (!g) throw new Error('no target ' + i);
+    await Promise.resolve(g.run());
+    await flush();
+    return frame(w);
+}
+async function pressKey(w, s, key) {
+    const i = s.keys.indexOf(key);
+    if (i < 0) throw new Error('no target with key ' + key + ' (has ' + s.keys.join(', ') + ')');
+    return pressAt(w, s, i);
+}
+async function press(w, s, re, what) {
+    const i = find(s, re);
+    if (i < 0) throw new Error('no target for ' + (what || re) + ' (targets: ' + s.targets.map((g, j) => g.key + ' "' + s.label(j) + '"').join(', ') + ')');
+    return pressAt(w, s, i);
+}
+/** The controller pushed left with nothing left of it (ctx.onBack), then the next frame. */
+async function back(w) {
+    let r;
+    if (!w.backFn) r = undefined; else r = w.backFn();
+    await flush();
+    return { closed: r, s: await frame(w) };
+}
+
+/* ---------------- the checks every frame gets (1-5, 8) ---------------- */
+
+const PNGS = [];
+/** Every view and state drawn is checked: meta { view, state, dev } */
+function checkFrame(s, meta) {
+    const where = s.lang + ' ' + meta.view + ' [' + s.path + ' ' + s.w.hudSize + (meta.state ? ' ' + meta.state : '') + ']';
+    seenViews.add(s.lang + ' ' + meta.view);
+    let devLines = [];
+    try { devLines = require(path.join(SHARED, 'mirror_probe.js')).lines(); } catch (e) { devLines = []; }
+    // the mirror helper's lines (Latin, 18 px for the photo), also when cut or wrapped
+    const isDev = (t) => meta.dev || devLines.some((d) => d === t.s || (t.s.length > 12 && d.indexOf(t.s.replace(/(…|\.\.\.)$/, '')) >= 0));
+    s.texts.forEach((t) => {
+        if (t.frame) return;
+        counts.texts++;
+        // 1. size
+        const min = isDev(t) ? 18 : 20;
+        if (t.size < min) issue('size', where, '"' + clip(t.s) + '" is ' + t.size + ' px (at least ' + min + ')');
+        // 2. glyphs of its family at the size drawn
+        const f = fonts.get(t.font, t.size * t.scale, t.s);
+        if (!f) issue('glyph', where, 'no font ' + t.font + ' for "' + clip(t.s) + '"');
+        else {
+            const miss = [];
+            const box = [];
+            for (const ch of t.s) {
+                const cp = ch.codePointAt(0);
+                if (!f.glyphs[cp]) { if (miss.indexOf(ch) < 0) miss.push(ch); } else if (cp > 127 && tofu(f, cp) && box.indexOf(ch) < 0) box.push(ch);
+            }
+            const u = (c) => '"' + c + '" U+' + c.codePointAt(0).toString(16).toUpperCase();
+            if (miss.length) issue('glyph', where, '"' + clip(t.s) + '" (' + t.font + ' ' + t.size + '): no ' + miss.map(u).join(', ') + ' -> "?"');
+            if (box.length) issue('glyph', where, '"' + clip(t.s) + '" (' + t.font + ' ' + t.size + '): ' + box.map(u).join(', ') + ' is an empty box in the atlas (drawn as a box)');
+        }
+        // L5: the page draws its own words, literal (the kit's t() swaps phrases: the theme "Redline" would turn Russian)
+        if (!t.literal && !meta.sheet && /[A-Za-z]/.test(t.s)) issue('literal', where, '"' + clip(t.s) + '" drawn through the kit\'s t() (literal: false)');
+        // 3. / 8. the language
+        if (s.lang === 'ru' && !isDev(t)) {
+            const left = latinLeft(t.s);
+            if (left) issue('latin', where, '"' + clip(t.s) + '": Latin "' + left + '"');
+        }
+        if (s.lang === 'en') {
+            const cyr = t.s.replace(/Русский/g, '');
+            if (/[Ѐ-ӿ]/.test(cyr)) issue('cyrillic', where, '"' + clip(t.s) + '"');
+        }
+        // 4. cut: past the page's sides, wider than its button, or ended with "…" that is no phrase of the dictionary
+        const b = box(t);
+        if (b.x < -1 || b.x + b.w > s.width + 1) issue('cut', where, '"' + clip(t.s) + '" runs past the page (' + Math.round(b.x) + '..' + Math.round(b.x + b.w) + ')');
+        if (t.target >= 0) {
+            const g = s.targets[t.target];
+            if (b.x < g.x - 2 || b.x + b.w > g.x + g.w + 2) issue('cut', where, '"' + clip(t.s) + '" is wider than its button ' + g.key + ' (' + Math.round(b.w) + ' px in ' + Math.round(g.w) + ')');
+        }
+        if (s.cuts === undefined && /(…|\.\.\.)$/.test(t.s) && !wholePhrase(t.s)) issue(meta.cutsOk ? 'cutinfo' : 'cut', where, '"' + clip(t.s) + '" looks cut short');
+    });
+    if (s.cuts) (s.cutList && s.cutList.length ? s.cutList : ['(' + s.cuts + ' texts)']).forEach((x) => issue('cut', where, 'cut to fit by the page: "' + clip(x, 90) + '"'));
+    // a number broken over two lines by wrapping ("7" / "000": a plain space between its thousands)
+    const tx = s.texts.filter((t) => !t.frame);
+    for (let i = 1; i < tx.length; i++) {
+        const a = tx[i - 1], b = tx[i];
+        if (Math.abs(a.x - b.x) <= 1 && b.y > a.y && b.y - a.y <= a.size * 1.8 && /\d$/.test(a.s) && /^\d{3}\b/.test(b.s)) issue('cut', where, 'a number broken over two lines: "' + clip(a.s, 50) + '" / "' + clip(b.s, 30) + '" (a no-break space in it, or no wrap there)');
+    }
+    // the header's chips (GPU: the kit draws them in its header)
+    if (s.tabs && s.tabs.badges) s.tabs.badges.forEach((b) => {
+        const t = String(b.text || '');
+        if (s.lang === 'ru' && latinLeft(t)) issue('latin', where, 'header chip "' + t + '"');
+        if (s.lang === 'en' && /[Ѐ-ӿ]/.test(t)) issue('cyrillic', where, 'header chip "' + t + '"');
+        if (/^(CLUSTER|HUD|ПРИБОРЫ)\b.*\b(ON|OFF|ВКЛ|ВЫКЛ)/i.test(t)) issue('chips', where, 'header chip "' + t + '" (only DEMO / DEMO DATA stay)');
+    });
+    if (s.tabs && s.tabs.tabs && s.tabs.tabs.length) issue('chips', where, 'header tabs ' + JSON.stringify(s.tabs.tabs) + ' (none on the simple page)');
+    // 5. targets (a kit sheet's rows are the kit's: clipped where the list scrolls)
+    const keys = new Set();
+    if (meta.sheet) { if (PNG_DIR) PNGS.push({ s, name: (s.lang + '_' + meta.view + '_' + s.path + '_' + s.w.hudSize).replace(/[^\w.@-]+/g, '_') }); return; }
+    s.targets.forEach((g, i) => {
+        counts.targets++;
+        const name = g.key + ' "' + clip(s.label(i)) + '"';
+        if (g.x < -1 || g.y < -1 || g.x + g.w > s.width + 1 || g.y + g.h > s.bottom + 1) issue('target', where, name + ' outside the view (' + [g.x, g.y, g.w, g.h].map(Math.round).join(',') + ', page bottom ' + s.bottom + ')');
+        if (g.h < 52) issue('target', where, name + ' is ' + Math.round(g.h) + ' px high (at least 56, chips 52)');
+        else if (g.h < 56) issue('target52', where, name + ' is ' + Math.round(g.h) + ' px high (chips and Back only)');
+        if (keys.has(g.key)) issue('target', where, 'two targets with the key ' + g.key + ' (the controller keeps its place by key)');
+        keys.add(g.key);
+    });
+    if (s.targets.length > 30) issue('target', where, s.targets.length + ' targets (at most 30)');
+    if (meta.fits508) {
+        s.targets.forEach((g, i) => { if (g.y < 50 - 8 || g.y + g.h > 508 + 8) issue('target', where, g.key + ' "' + clip(s.label(i)) + '" outside y 50-508 (the main screen and More fit the software path)'); });
+        s.texts.forEach((t) => { if (t.frame) return; const b = box(t); if (b.y < 50 - 2 || b.y + b.h > 508 + 2) issue('target', where, 'text "' + clip(t.s) + '" outside y 50-508 (the main screen and More fit the software path)'); });
+    }
+    if (PNG_DIR) PNGS.push({ s, name: (s.lang + '_' + meta.view + (meta.state ? '_' + meta.state : '') + '_' + s.path + '_' + s.w.hudSize).replace(/[^\w.@-]+/g, '_') });
+}
+const counts = { texts: 0, targets: 0 };
+/**
+ * An atlas entry that is only a box (the font the atlas was baked from had no such glyph: the original bake put its
+ * empty-glyph box in for the arrows ← ↑ → ↓, so "in the atlas" is not "drawn"): its ink a rectangle outline, all four
+ * sides lit and nothing inside.
+ */
+const tofuSeen = new Map();
+function tofu(f, cp) {
+    const key = f.family + f.size + ':' + cp;
+    if (tofuSeen.has(key)) return tofuSeen.get(key);
+    const g = f.glyphs[cp];
+    let out = false;
+    if (g && g[2] && g[3] && f.alpha) {
+        const a = f.alpha, W = f.atlasW, lit = (x, y) => a[(g[1] + y) * W + g[0] + x] > 96;
+        let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
+        for (let y = 0; y < g[3]; y++) for (let x = 0; x < g[2]; x++) if (lit(x, y)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        if (x1 - x0 >= 5 && y1 - y0 >= 5) {
+            const side = (n, fn) => { let k = 0; for (let j = 0; j < n; j++) if (fn(j)) k++; return k / n; };
+            const w = x1 - x0 + 1, h = y1 - y0 + 1;
+            const sides = [side(w, (j) => lit(x0 + j, y0)), side(w, (j) => lit(x0 + j, y1)), side(h, (j) => lit(x0, y0 + j)), side(h, (j) => lit(x1, y0 + j))];
+            let ink = 0, n = 0;
+            for (let y = y0 + 2; y < y1 - 1; y++) for (let x = x0 + 2; x < x1 - 1; x++) { n++; if (lit(x, y)) ink++; }
+            out = sides.every((v) => v > 0.8) && n > 0 && ink / n < 0.05;
+        }
+    }
+    tofuSeen.set(key, out);
+    return out;
+}
+const seenViews = new Set();
+function clip(x, n) { n = n || 70; x = String(x); return x.length > n ? x.slice(0, n - 3) + '...' : x; }
+
+/* ---------------- the words allowed to stay Latin on the Russian page (spec 2.2, 5.3) ---------------- */
+
+function optionLabels(key) { const s = APP_JSON.settings.find((x) => x.key === key); return s ? (s.options || []).map((o) => String(o[1])) : []; }
+const THEME_NAMES = optionLabels('c_hudLayout').concat(optionLabels('h_hudLayout')).filter((n) => !/[()]/.test(n) && !/calibration/i.test(n));
+const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
+    'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'Apple', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
+    'COMFORT', 'SPORT PLUS', 'SPORT+', 'SPORT', 'ECO PRO', 'HYBRID', 'ELECTRIC', 'HUD', 'BMW', 'ALPINA', 'PHEV', 'English',
+    'M135i', 'F40', 'M8', 'M3', 'M5', 'Retro 80s', '80s', 'UTC', 'psi', 'dpi', 'mph', 'lb-ft', 'hp', 'g', 'X', 'Z', 'i', 'M', 'P', 'D', 'S',
+]).sort((a, b) => b.length - a.length);
+/** The Latin left in s once the allowed names, units (°C, °F) and hex numbers (0x351) are taken out; '' when none. */
+function latinLeft(s) {
+    let x = ' ' + s + ' ';
+    x = x.replace(/0x[0-9a-fA-F]+/g, ' ').replace(/°[CF]\b/g, ' ');
+    LATIN_OK.forEach((w) => {
+        const re = new RegExp('(^|[^A-Za-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=$|[^A-Za-z0-9])', 'g');
+        x = x.replace(re, '$1 ');
+    });
+    const m = x.match(/[A-Za-z][A-Za-z0-9'’-]*/g);
+    return m ? m.join(' ') : '';
+}
+let FULL = new Set();      // phrases that end in "…" on purpose (the dictionary's)
+function wholePhrase(s) { return FULL.has(s) || FULL.has(s.replace(/\.\.\.$/, '…')); }
+
+
+/* ---------------- the views, found by the spec's Russian words (spec 3.1-3.6) ---------------- */
+
+// Each view: how to get there from its parent (a target found by its Russian text, or by where it is on the main
+// screen), its parent, and whether it is an overlay (a picker or a question: no Back of its own). The Russian run
+// keeps each target's key, and the English one presses the same keys (the keys don't change with the language).
+const TILES = [
+    ['p1', /Темы по режимам/], ['p2', /Датчики в темах/], ['p3', /Вид приборов/], ['p4', /Вид HUD/], ['p5', /HUD: положение/],
+    ['p6', /Предупреждения и лампы/], ['p7', /G-метр/], ['p8', /Машина и единицы/], ['p9', /(^| )Демо( |$)/], ['p10', /Проверки/],
+];
+const VIEWS = [
+    { name: 'gallery_cluster', parent: 'main', by: 'pic:c' },
+    { name: 'gallery_hud', parent: 'main', by: 'pic:h' },
+    { name: 'more', parent: 'main', by: /^Ещё/ },
+].concat(TILES.map((t) => ({ name: t[0], parent: 'more', by: t[1] })), [
+    { name: 'badge', parent: 'p3', by: /Шильдик/ },
+    { name: 'gallery_mode', parent: 'p1', by: /COMFORT|Всегда/ },
+    { name: 'calibration', parent: 'p10', by: /Калибровка/ },
+    { name: 'details', parent: 'p10', by: /Подробности для разработчика/, dev: true },
+    { name: 'pick_speed', parent: 'p8', by: /Скорость/, overlay: true },
+    { name: 'pick_colours', parent: 'p4', by: /Цвета/, overlay: true },
+    { name: 'confirm_reset', parent: 'p2', by: /Вернуть как было/, overlay: true },
+]);
+const VIEW = {};
+VIEWS.forEach((v) => { VIEW[v.name] = v; });
+const NAVKEY = {};          // view name -> the key pressed to open it from its parent (the Russian run's)
+
+/** The main screen's targets by role (spec 3.1): task, the two cards' switch, ‹, picture, ›, "Map in the theme", "More". */
+function classifyMain(s, w) {
+    const both = w.engines.filter((e) => e.hud).length === 2, only = w.engines.filter((e) => e.hud).map((e) => e.id)[0];
+    const out = { task: -1, c: { arrows: [] }, h: { arrows: [] }, map: -1, more: -1, other: [], order: [] };
+    s.targets.forEach((g, i) => {
+        const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+        let role;
+        if (cy < 100) { out.task = i; role = 'task'; } else if (cy > 424) {
+            if (cx < 876) { out.map = i; role = 'map'; } else { out.more = i; role = 'more'; }
+        } else {
+            const card = both ? (cx < 876 ? 'c' : 'h') : (only === 'cluster' ? 'c' : 'h');
+            if (g.h >= 120 && g.w <= 140) { out[card].arrows.push(i); role = card + '.arrow'; } else if (g.h >= 120) { out[card].pic = i; role = card + '.pic'; } else if (cy < 175) { out[card].toggle = i; role = card + '.toggle'; } else { out.other.push(i); role = 'other'; }
+        }
+        out.order.push(role);
+    });
+    ['c', 'h'].forEach((k) => {
+        const a = out[k].arrows.slice().sort((p, q) => s.targets[p].x - s.targets[q].x);
+        out[k].prev = a.length === 2 ? a[0] : undefined;
+        out[k].next = a.length === 2 ? a[1] : undefined;
+    });
+    out.order = out.order.map((r, i) => (r === 'c.arrow' || r === 'h.arrow' ? r.charAt(0) + (i === out[r.charAt(0)].prev ? '.prev' : '.next') : r));
+    return out;
+}
+
+/** Back to the main screen: onBack() until it says no layer is left (at most 8), then a frame. */
+async function goMain(w) {
+    for (let i = 0; i < 8 && w.backFn; i++) { const r = w.backFn(); await flush(); if (r !== true) break; }
+    return frame(w);
+}
+
+/** Open view name from the main screen (through its parents); the frame of it, or throws. */
+async function open(w, name) {
+    const v = VIEW[name];
+    const s0 = v.parent === 'main' ? await goMain(w) : await open(w, v.parent);
+    let i = -1;
+    if (w.lang === 'ru' || !NAVKEY[name]) {
+        if (typeof v.by === 'string') {
+            const m = classifyMain(s0, w), card = v.by.split(':')[1];
+            i = m[card] ? m[card].pic : -1;
+            if (i === undefined) i = -1;
+        } else i = find(s0, v.by);
+        if (i >= 0 && w.lang === 'ru') NAVKEY[name] = s0.keys[i];
+    } else i = s0.keys.indexOf(NAVKEY[name]);
+    if (i < 0) throw new Error('cannot open ' + name + ' from ' + v.parent + (w.lang === 'ru' ? ' (no target for ' + v.by + ')' : ' (no target ' + NAVKEY[name] + ': opened from Russian keys)') +
+        '; targets: ' + clip(s0.targets.map((g, j) => g.key + ' "' + s0.label(j) + '"').join(', '), 300));
+    const s = await pressAt(w, s0, i);
+    s.parentSig = s0.sig;
+    return s;
+}
+
+/** Check 6 on a view just opened: Back first (not on an overlay), onBack() closes it to its parent. */
+async function backCheck(w, s, name) {
+    const v = VIEW[name], where = w.lang + ' ' + name + ' [' + w.path + ' ' + w.hudSize + ']';
+    if (!v.overlay) {
+        const first = s.targets[0];
+        if (!first) issue('back', where, 'no targets');
+        else if (w.lang === 'ru' && !/Назад/.test(s.label(0))) issue('back', where, 'the first target is ' + first.key + ' "' + clip(s.label(0)) + '", not "‹ Назад"');
+        else if (w.lang === 'en' && NAVKEY['back:' + name] && first.key !== NAVKEY['back:' + name]) issue('back', where, 'the first target is ' + first.key + ', not Back (' + NAVKEY['back:' + name] + ')');
+        if (w.lang === 'ru' && first) NAVKEY['back:' + name] = first.key;
+        if (first && first.h < 52) issue('back', where, 'Back is ' + first.h + ' px high');
+    }
+    if (!w.backFn) { issue('back', where, 'the page gives the kit no ctx.onBack'); return; }
+    const r = await back(w);
+    if (r.closed !== true) issue('back', where, 'onBack() returned ' + r.closed + ' (true: a layer closed)');
+    else if (r.s.sig !== s.parentSig) issue('back', where, 'onBack() did not go back to ' + v.parent + ' (targets ' + clip(r.s.keys.join(',')) + ' / ' + clip(s.parentSig.replace(/\|/g, ',')) + ')');
+    // the "‹ Back" button does the same
+    if (!v.overlay && s.targets[0] && (w.lang !== 'ru' || /Назад/.test(s.label(0)))) {
+        const s2 = await open(w, name);
+        const s3 = await pressAt(w, s2, 0);
+        if (s3.sig !== s2.parentSig) issue('back', where, '"‹ Back" did not go back to ' + v.parent);
+    }
+}
+
+/* ---------------- one language, one HUD size: every view ---------------- */
+
+async function traverse(lang, hud) {
+    const w = await makeWorld({ name: lang + ' views ' + hud, lang, hud });
+    if (!w.page) { fail('page starts (' + lang + ', ' + hud + ')', 'no page'); return; }
+    const before = JSON.stringify(w.store.values);
+    const slotsFile = path.join(w.dir, 'panel', 'slots.json'), slots0 = fs.existsSync(slotsFile) ? fs.readFileSync(slotsFile, 'utf8') : null;
+    const main = await frame(w);
+    checkFrame(main, { view: 'main', fits508: true });
+    mainChecks(w, main);
+    if (w.backFn) {
+        const r = await back(w);
+        ok(r.closed !== true && r.s.sig === main.sig, lang + ' ' + hud + ': onBack() on the main screen is false (the kit leaves the app)', 'returned ' + r.closed);
+    } else fail(lang + ' ' + hud + ': ctx.onBack', 'the page never calls ctx.onBack (spec 3.0 K4)');
+    for (const v of VIEWS) {
+        let s;
+        try { s = await open(w, v.name); } catch (e) { issue('views', lang + ' ' + hud, e.message.split('\n')[0]); continue; }
+        checkFrame(s, { view: v.name, dev: v.dev, fits508: v.name === 'more' });
+        viewChecks(w, s, v.name);
+        try { await backCheck(w, s, v.name); } catch (e) { issue('back', lang + ' ' + v.name, e.message); }
+    }
+    // "All settings as a list": the kit's settings (ctx.openSettings, K5)
+    try {
+        const more = await open(w, 'more');
+        const i = lang === 'ru' ? find(more, /Все настройки списком/) : more.keys.indexOf(NAVKEY.p11);
+        if (lang === 'ru' && i >= 0) NAVKEY.p11 = more.keys[i];
+        const n = w.openSettings;
+        if (i < 0) issue('views', lang + ' ' + hud, 'no "Все настройки списком" in More');
+        else { await pressAt(w, more, i); ok(w.openSettings === n + 1, lang + ' ' + hud + ': "Все настройки списком" opens the kit\'s settings (ctx.openSettings)', 'openSettings calls ' + (w.openSettings - n)); }
+    } catch (e) { issue('views', lang + ' ' + hud, e.message); }
+    // the time zone and the tank: the kit's sheet (pick_sheet.js), drawn here as the kit would
+    try {
+        const p8 = await open(w, 'p8');
+        const i = lang === 'ru' ? find(p8, /Часовой пояс/) : p8.keys.indexOf(NAVKEY.tz);
+        if (lang === 'ru' && i >= 0) NAVKEY.tz = p8.keys[i];
+        const n = w.sheets.length;
+        if (i >= 0) {
+            await pressAt(w, p8, i);
+            if (ok(w.sheets.length === n + 1, lang + ' ' + hud + ': the time zone opens a kit sheet (ctx.sheet)', 'sheets opened ' + (w.sheets.length - n))) sheetCheck(w, w.sheets[w.sheets.length - 1], 'sheet_timezone');
+        } else issue('views', lang + ' ' + hud, 'no time zone row on Машина и единицы');
+    } catch (e) { issue('views', lang + ' ' + hud, e.message); }
+    // looking at every view changed no setting (spec 5.4: the saved values stay)
+    const after = JSON.stringify(w.store.values);
+    const changed = Object.keys(w.store.values).filter((k) => JSON.stringify(w.store.values[k]) !== JSON.stringify(JSON.parse(before)[k]));
+    ok(before === after, lang + ' ' + hud + ': opening and closing every view changes no setting', 'changed: ' + changed.map((k) => k + ' ' + JSON.stringify(JSON.parse(before)[k]) + ' -> ' + JSON.stringify(w.store.values[k])).join(', '));
+    const slots1 = fs.existsSync(slotsFile) ? fs.readFileSync(slotsFile, 'utf8') : null;
+    ok(slots0 === slots1, lang + ' ' + hud + ': the readout cells (slots.json) unchanged by looking', String(slots1).slice(0, 120));
+    if (w.missing.size) info(lang + ' ' + hud + ': the page asked the kit\'s ctx for what this stand-in lacks', Array.from(w.missing).join(', '));
+}
+
+/** A kit sheet the page opened (pick_sheet.js): drawn on a 1600 x 520 surface as display.js would, then checked. */
+function sheetCheck(w, sh, name) {
+    if (!sh || typeof sh.draw !== 'function') { issue('views', w.lang + ' ' + name, 'the sheet has no draw()'); return; }
+    const r = w.ctx.canvas(1600, 520);
+    let tg = [];
+    try { tg = sh.draw(r, w.ctx.theme()) || []; } catch (e) { issue('views', w.lang + ' ' + name, 'draw: ' + e.message); return; }
+    r.targets = tg.map((t, i) => ({ x: t.x, y: t.y, w: t.w, h: t.h, key: 'sheet:' + i, run: t.act }));
+    const s = snapshot(w, r);
+    checkFrame(s, { view: name, cutsOk: true, sheet: true });
+    if (w.lang === 'ru' && !s.has(/Москва/)) issue('views', 'ru ' + name, 'no "Москва (UTC+3)" in the time zone list');
+}
+
+/** Spec 3.1, checks 5 and 7 (order) on the main screen. */
+function mainChecks(w, s, state) {
+    const where = w.lang + ' main [' + w.path + ' ' + w.hudSize + (state ? ' ' + state : '') + ']';
+    const m = classifyMain(s, w);
+    const liveIds = w.engines.filter((e) => e.hud).map((e) => e.id), both = liveIds.length === 2;
+    // per card: the switch, ‹ (while on), the picture, › (while on); the map (with the cluster), More
+    const want = m.task >= 0 ? ['task'] : [];
+    liveIds.forEach((id) => {
+        const k = id === 'cluster' ? 'c' : 'h', on = w.store.get(k + '_on') !== false;
+        want.push(k + '.toggle'); if (on) want.push(k + '.prev'); want.push(k + '.pic'); if (on) want.push(k + '.next');
+    });
+    if (liveIds.indexOf('cluster') >= 0) want.push('map');
+    want.push('more');
+    const allOn = both && w.store.get('c_on') !== false && w.store.get('h_on') !== false;
+    if (w.path === 'gpu') {
+        if (allOn && s.targets.length !== 10 + (m.task >= 0 ? 1 : 0)) issue('main', where, s.targets.length + ' targets (10, 11 with a task): ' + clip(s.targets.map((g, i) => g.key + ' "' + s.label(i) + '"').join(', '), 240));
+        if (JSON.stringify(m.order) !== JSON.stringify(want)) issue('main', where, 'the controller\'s order ' + m.order.join(' ') + ' (spec: ' + want.join(' ') + ')');
+    }
+    if (w.lang === 'ru') {
+        [/ПРИБОРЫ/, /^HUD$/, /Карта в теме/, /^Ещё$/].forEach((re) => { if (both && !s.has(re)) issue('main', where, 'no ' + re + ' on the main screen'); });
+    }
+    const phrase = s.texts.filter((t) => !t.frame && t.y > 50 && t.y <= 100 && t.size >= 28);
+    if (!phrase.length) issue('main', where, 'no status phrase (28 bold) at y 50-94');
+}
+
+/** What the spec says a view shows (Russian words, checked on the Russian run). */
+const EXPECT = {
+    more: [/Темы по режимам/, /Датчики в темах/, /Вид приборов/, /Вид HUD/, /HUD: положение/, /Предупреждения и лампы/, /G-метр/, /Машина и единицы/, /(^| )Демо( |$)/, /Проверки/, /Все настройки списком/],
+    p1: [/Менять тему с режимом езды/, /COMFORT/, /SPORT/, /ECO PRO/],
+    p3: [/Шильдик/, /Карта в теме/, /Ночью темнее/, /Показывать наддув/, /Предупреждения BMW внутри темы/, /Не закрывать нижнюю полосу BMW/, /Праздничное оформление/],
+    p4: [/Цвета/, /Часы/, /Температура масла/, /Температура охлаждающей жидкости/, /Наддув/, /Подсказки поворотов/],
+    p5: [/Размер/, /По центру/],
+    p6: [/МИГАТЬ КРАСНЫМ, ЕСЛИ ВЫШЕ/i, /ЛАМПЫ ПЕРЕКЛЮЧЕНИЯ/i, /Отсечка/, /Беречь холодный мотор/, /Проверить лампы/],
+    p7: [/Шкала/, /След/, /Поменять лево и право/, /Торможение сверху/, /Сбросить/],
+    p8: [/МАШИНА/i, /Бак/, /Запускать вместе с машиной/, /Язык страницы/, /Скорость/, /Температура/, /Давление/, /Мощность/, /Часы/, /Часовой пояс/],
+    p9: [/Показать демо/, /Демо-данные/],
+    p10: [/ЗЕРКАЛО КАРТЫ CARPLAY/i, /МЕСТО НА HUD НАД СКОРОСТЬЮ/i, /Калибровка/, /Подробности для разработчика/],
+    calibration: [/Сетка на приборах/, /Окно карты на приборах/, /Сетка на HUD/, /Окно HUD/, /Убрать калибровку/],
+    badge: [/СЕРИЯ/i, /МОДЕЛЬ/i, /Буквы BMW перед моделью/, /Без шильдика/],
+    gallery_cluster: [/ТЕМА ПРИБОРОВ/],
+    gallery_hud: [/РАСКЛАДКА HUD/],
+    gallery_mode: [/Штатные BMW/],
+    details: [/UI language/, /px on the 480 x 240 HUD|px on the 800 x 480 HUD/, /Cat Clusters \d+\.\d+\.\d+/],
+};
+function viewChecks(w, s, name) {
+    const where = w.lang + ' ' + name + ' [' + w.path + ' ' + w.hudSize + ']';
+    if (w.lang === 'ru') (EXPECT[name] || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re); });
+    if (name === 'more' && s.targets.length !== 12) issue('main', where, s.targets.length + ' targets (11 tiles and Back: 12)');
+    if (name === 'gallery_cluster' && s.targets.length !== 14) issue('main', where, s.targets.length + ' targets (13 themes and Back: 14)');
+    if (name === 'gallery_hud' && s.targets.length !== 13) issue('main', where, s.targets.length + ' targets (12 layouts and Back: 13)');
+    if (name === 'p3' && w.lang === 'ru') {
+        const notch = s.has(/Место для камеры водителя/);
+        if (w.hudSize === '480x240' && notch) issue('words', where, '"Место для камеры водителя" shows with a 480x240 HUD (spec 3.5 П3: hidden)');
+        if (w.hudSize === '800x480' && !notch) issue('words', where, 'no "Место для камеры водителя" with an 800x480 HUD');
+        const mm = /Окно для карты есть в темах: ([^.]*)\./.exec(s.joined);
+        const list = mm ? mm[1].split(',').map((x) => x.trim()).sort().join(',') : '';
+        if (list !== ['GT3', 'M', 'M view', 'Sport', 'Track', 'Vector'].sort().join(',')) issue('words', where, 'no "Окно для карты есть в темах: GT3, M, M view, Sport, Track, Vector." (the themes with mapUp): ' + (mm ? mm[0] : 'none'));
+    }
+    if (name === 'p6' && w.lang === 'ru') {
+        const note = s.has(/Отсечку сверьте со штатным тахометром/);
+        if (w.hudSize === '480x240' && !note) issue('words', where, 'no "Отсечку сверьте со штатным тахометром." with a 480x240 HUD');
+        if (w.hudSize === '800x480' && note) issue('words', where, '"Отсечку сверьте..." with an 800x480 HUD');
+    }
+    if (name === 'p5' && w.lang === 'ru' && s.has(/px on the 480|px of the/)) issue('words', where, 'the pixel line shows (spec: only in the developer details)');
+    if (name === 'gallery_hud' && w.lang === 'ru') {
+        const fitted = s.all.filter((x) => /подогнано/.test(x)).length;
+        if (w.hudSize === '800x480' && fitted) issue('words', where, '"подогнано" at 800x480');
+    }
+    if (name.indexOf('gallery') === 0 && s.images.length < s.targets.length - 2) issue('words', where, 'only ' + s.images.length + ' pictures for ' + (s.targets.length - 1) + ' cards');
+    if (name === 'gallery_cluster' || name === 'gallery_hud') {
+        const key = name === 'gallery_cluster' ? 'c_hudLayout' : 'h_hudLayout';
+        const names = APP_JSON.settings.find((x) => x.key === key).options.filter((o) => ['off', 'grid', 'mapcal', 'wincal'].indexOf(o[0]) < 0).map((o) => o[1]);
+        const gone = names.filter((n) => !s.texts.some((t) => t.s === n));
+        if (gone.length) issue('words', where, 'no card named ' + gone.join(', ') + ' (theme names stay Latin)');
+    }
+}
+
+/* ---------------- the views in their other states (the generic checks on each) ---------------- */
+
+async function viewStates(lang) {
+    const L = lang === 'ru';
+    const mirror = (o) => () => fs.writeFileSync(process.env.MIRROR_STATUS, JSON.stringify(Object.assign({ version: '0.2.0', at: clock.now(), socket: true }, o)));
+    const noMirror = () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } };
+    const S = [
+        { view: 'p1', state: 'HUD', press: [/^HUD$/], keys: ['eng:hud'] },
+        { view: 'p1', state: 'one theme for all', o: { values: { c_byMode: false } }, expect: L && [/Всегда/] },
+        { view: 'p1', state: 'plug-in hybrid', set: (w) => { eng(w, 'cluster').phevSeen = true; }, expect: L && [/HYBRID/, /ELECTRIC/] },
+        { view: 'p2', state: 'Dyno (13 cells)', press: [/^Dyno$/], keys: ['slots:dyno'] },
+        { view: 'p2', state: 'a theme without cells', o: { values: { c_hudLayout: 'minimal', c_byMode: false } }, expect: L && [/В этой теме нет ячеек для датчиков/] },
+    ].concat(['Engine', 'Temps', 'Chassis', 'Fuel', 'Tyres', 'Drive'].map((c) => ({ view: 'p2', state: 'sensor group ' + c, keys: ['cat:' + c] })),
+        // the theme with the most cells and the longest group (GT3, Tyres: 8 sensors)
+        ['gt3', 'm'].map((t) => ({ view: 'p2', state: t + ', Tyres', keys: ['slots:' + t, 'cat:Tyres'] })), [
+        { view: 'p5', state: 'moved', o: { hud: '480x240', values: { h_hudX: 30, h_hudY: -20, h_hudScale: 90 }, files: { 'hud/hud_size.json': { seen: ['800x480', '480x240'], last: '480x240', reset: null } } }, expect: L && [/Сдвиг: 3 вправо, 2 вверх|Сдвиг: 3 вправо, 2 вниз/, /90 %/] },
+        { view: 'p5', state: 'G-series', o: { hud: '800x480' } },
+        { view: 'p8', state: 'F40 not answered', o: { hud: '480x240' }, expect: L && [/BMW M135i \(F40\)/] },
+        { view: 'p8', state: 'US units', o: { values: { units: 'us', clock: '12h', timeZone: 10001 } } },
+        { view: 'p9', state: 'moving', set: (w) => w.engines.forEach((e) => { if (e.hud) e.hud.demoBlocked = () => 'moving'; }), expect: L && [/Остановитесь, чтобы показать демо/] },
+        { view: 'p9', state: 'playing', set: (w) => w.engines.forEach((e) => { if (e.hud) { e.hud.demoPlaying = () => true; e.hud.demoLeft = () => 42000; } }), expect: L && [/Остановить демо/, /осталось 42 с/] },
+        { view: 'p9', state: 'both off', o: { values: { c_on: false, h_on: false } }, expect: L && [/Сначала включите тему/], noPlay: true },
+        { view: 'p10', state: 'mirror waiting', pre: mirror({ grab: { state: 'waiting' } }), after: noMirror },
+        { view: 'p10', state: 'mirror running', pre: mirror({ busy: { op: 'stream', step: 'grab 2/3' }, grab: { state: 'running' } }), after: noMirror },
+        { view: 'p10', state: 'mirror done', pre: mirror({ grab: { state: 'done', jpeg: { bytes: 41000, w: 1088, h: 480, ms: 61 }, stream: [{ name: 'a', geo: '1088x480', fps: 10, fpsMeas: 9.8, cpu: { grabber: 12, node: 3, winston: 1, system: 20 }, tempBefore: 51, tempAfter: 53 }] }, carplay: { screen: 'map' } }), after: noMirror },
+        { view: 'p10', state: 'probes on', o: { hud: '480x240', probe: 1 } },
+        { view: 'badge', state: 'series X', press: [/^X$/], keys: ['series:X'] },
+        { view: 'badge', state: 'M135i set', o: { values: { c_badge: 'M135i' } } },
+        { view: 'details', state: 'byMode, F-series', o: { hud: '480x240', probe: 1 }, dev: true },
+    ]);
+    for (const st of S) {
+        let w;
+        try {
+            if (st.pre) st.pre();
+            w = await makeWorld(Object.assign({ name: lang + ' ' + st.view + ' ' + st.state, lang }, st.o));
+            if (!w.page) continue;
+            if (st.set) st.set(w);
+            await clock.tick(1100);
+            let s = await open(w, st.view);
+            const where = lang + ' ' + st.view + ' [' + st.state + ']';
+            for (let k = 0; k < (st.keys || []).length; k++) {
+                let i = s.keys.indexOf(st.keys[k]);
+                if (i < 0 && st.press && L) i = find(s, st.press[k]);
+                if (i < 0) { issue('views', where, 'no target ' + st.keys[k]); break; }
+                s = await pressAt(w, s, i);
+            }
+            checkFrame(s, { view: st.view, state: st.state, dev: st.dev });
+            (st.expect || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re); });
+            if (st.noPlay && s.keys.indexOf('demo:play') >= 0) issue('words', where, '"Показать демо" can be pressed with both displays off (hud.js demoBlocked / _demoModes ignore on = false)');
+            if (st.view === 'p2' && /Dyno/.test(st.state) && w.lang === 'ru') {
+                const cells = s.keys.filter((k) => /^slot:/.test(k)).length;
+                if (cells !== 13) issue('words', where, cells + ' cells (Dyno has 13)');
+            }
+        } catch (e) { issue('views', lang + ' ' + st.view + ' [' + st.state + ']', e.message.split('\n')[0]); }
+        if (st.after) st.after(w);
+    }
+}
+
+/* ---------------- check 7: ‹ ›, the switches, the gallery ---------------- */
+
+async function arrowsAndSwitches(lang) {
+    const w = await makeWorld({ name: lang + ' arrows', lang, hud: '480x240' });
+    if (!w.page) return;
+    const cycleOf = (key, out) => optionLabels(key).length && APP_JSON.settings.find((x) => x.key === key).options.map((o) => o[0]).filter((v) => out.indexOf(v) < 0);
+    const CYC = { c: cycleOf('c_hudLayout', ['off', 'grid', 'mapcal']), h: cycleOf('h_hudLayout', ['off', 'grid', 'wincal']) };
+    for (const card of ['c', 'h']) {
+        const key = card + '_hudLayout', list = CYC[card], what = lang + ' ' + (card === 'c' ? 'cluster' : 'HUD') + ' card';
+        let s = await goMain(w), m = classifyMain(s, w);
+        if (m[card].next === undefined || m[card].prev === undefined) { fail(what + ': ‹ ›', 'no two arrow targets on the card (' + m.order.join(' ') + ')'); continue; }
+        const start = w.store.get(key), seen = [];
+        for (let i = 0; i < list.length; i++) {
+            s = await pressAt(w, s, m[card].next); m = classifyMain(s, w);
+            seen.push(w.store.get(key));
+            if (m[card].next === undefined) break;
+        }
+        const exp = list.map((_, i) => list[(list.indexOf(start) + 1 + i) % list.length]);
+        ok(JSON.stringify(seen) === JSON.stringify(exp), what + ': › goes round the ' + list.length + ' ' + (card === 'c' ? 'themes' : 'layouts') + ' in order, without off and calibrations', 'got ' + seen.join(' '));
+        s = await pressAt(w, s, m[card].prev);
+        ok(w.store.get(key) === list[(list.indexOf(start) - 1 + list.length) % list.length], what + ': ‹ goes back one (and round)', w.store.get(key));
+        // from a calibration (set elsewhere): › gives a theme
+        w.store.set(key, card === 'c' ? 'grid' : 'wincal');
+        s = await frame(w); m = classifyMain(s, w);
+        if (m[card].next !== undefined) { s = await pressAt(w, s, m[card].next); ok(list.indexOf(w.store.get(key)) >= 0, what + ': › from a calibration gives a theme', w.store.get(key)); }
+        w.store.set(key, start);
+        // the drive mode's key while it changes with the drive mode (lookKey)
+        const eng = w.engines.find((e) => e.id === (card === 'c' ? 'cluster' : 'hud')).hud;
+        w.store.set(card + '_byMode', true);
+        eng.driveMode = 'sport';
+        s = await frame(w); m = classifyMain(s, w);
+        const sport0 = w.store.get(card + '_inSport'), plain0 = w.store.get(key);
+        if (m[card].next !== undefined) {
+            s = await pressAt(w, s, m[card].next);
+            ok(w.store.get(card + '_inSport') !== sport0 && w.store.get(key) === plain0, what + ': with "change with the drive mode" in SPORT, › writes ' + card + '_inSport (lookKey)',
+                card + '_inSport ' + sport0 + ' -> ' + w.store.get(card + '_inSport') + ', ' + key + ' ' + plain0 + ' -> ' + w.store.get(key));
+        }
+        eng.driveMode = null;
+        w.store.set(card + '_byMode', card === 'c');
+        w.store.set(card + '_inSport', sport0);
+        w.store.set(key, start);
+        // the switch: c_on / h_on
+        const onKey = card + '_on';
+        if (!w.store.item(onKey)) { fail(what + ': switch', 'app.json has no ' + onKey); continue; }
+        s = await frame(w); m = classifyMain(s, w);
+        if (m[card].toggle === undefined) { fail(what + ': switch', 'no switch target on the card'); continue; }
+        const on0 = w.store.get(onKey);
+        s = await pressAt(w, s, m[card].toggle); m = classifyMain(s, w);
+        ok(w.store.get(onKey) === !on0, what + ': the switch writes ' + onKey, on0 + ' -> ' + w.store.get(onKey));
+        ok(m[card].prev === undefined && m[card].next === undefined, what + ': off, ‹ › are gone (not in the controller\'s ring)', m.order.join(' '));
+        if (lang === 'ru') ok(s.has(card === 'c' ? /Штатные приборы BMW/ : /Штатный HUD BMW/) && s.has(/Включите, чтобы показать (тему|раскладку)/), what + ': off shows BMW\'s own and "Включите, чтобы показать тему"');
+        // a pick in the gallery turns it on: the picture opens it (or, when the picture is no target while off, opened while on)
+        let g;
+        if (m[card].pic !== undefined) g = await pressAt(w, s, m[card].pic);
+        else {
+            w.store.set(onKey, true); s = await frame(w); m = classifyMain(s, w);
+            g = await pressAt(w, s, m[card].pic);
+            w.store.set(onKey, false); g = await frame(w);
+        }
+        const pick = list[(list.indexOf(start) + 3) % list.length];
+        const name = (APP_JSON.settings.find((x) => x.key === key).options.find((o) => o[0] === pick) || [])[1];
+        const ci = find(g, new RegExp('^' + String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b'), { keys: false });
+        if (ci < 0) { fail(what + ': gallery pick', 'no card "' + name + '" in the gallery'); continue; }
+        const after = await pressAt(w, g, ci);
+        ok(w.store.get(onKey) === true && w.store.get(key) === pick, what + ': a pick in the gallery sets ' + key + ' and turns ' + onKey + ' on', key + ' ' + w.store.get(key) + ', ' + onKey + ' ' + w.store.get(onKey));
+        ok(classifyMain(after, w).more >= 0, what + ': the pick closes the gallery (back on the main screen)');
+        w.store.set(key, start);
+    }
+}
+
+/**
+ * Calibration keeps the display's own theme keys and gives them back: "Убрать калибровку", and leaving it on the page
+ * another way (› on the main screen, a pick in the gallery, the switch) puts the drive-mode switch back as it was and
+ * forgets them, so a later "Убрать калибровку" never takes back a theme chosen since.
+ */
+async function calibrationKeys() {
+    const T = 'calibration';
+    const w = await makeWorld({ name: 'calibration keys', lang: 'ru', hud: '480x240', values: { c_byMode: true, c_hudLayout: 'track', c_on: true } });
+    if (!w.page) return;
+    const st = () => 'byMode ' + w.store.get('c_byMode') + ', hudLayout ' + w.store.get('c_hudLayout') + ', on ' + w.store.get('c_on') + ', calPrev ' + JSON.stringify(w.page.status.get('calPrev'));
+    const cal = async (key) => { let s = await open(w, 'calibration'); s = await pressKey(w, s, key); return s; };
+    await cal('cal:cluster:grid');
+    ok(w.store.get('c_byMode') === false && w.store.get('c_hudLayout') === 'grid' && w.store.get('c_on') === true, T + ': "Сетка на приборах": the grid alone (byMode off for it)', st());
+    let s = await goMain(w);
+    s = await pressKey(w, s, 'next:cluster');
+    ok(w.store.get('c_byMode') === true && w.store.get('c_hudLayout') === 'track' && !w.page.status.get('calPrev'), T + ': › on the main screen from a calibration: the theme and "change with the drive mode" from before it, nothing kept', st());
+    s = await pressKey(w, s, 'gallery:cluster');
+    s = await pressKey(w, s, 'look:gt3');
+    await cal('cal:cluster:mapcal');
+    s = await open(w, 'calibration');
+    s = await pressKey(w, s, 'cal:off');
+    ok(w.store.get('c_hudLayout') === 'gt3' && w.store.get('c_byMode') === true, T + ': GT3 picked after a calibration left by ›; calibrate again and "Убрать калибровку": GT3 and byMode as before it', st());
+    // a pick in the gallery from a calibration: byMode back, the pick where the arrows write now
+    await cal('cal:cluster:grid');
+    s = await goMain(w);
+    s = await pressKey(w, s, 'gallery:cluster');
+    s = await pressKey(w, s, 'look:m');
+    ok(w.store.get('c_byMode') === true && w.store.get('c_hudLayout') === 'm' && !w.page.status.get('calPrev'), T + ': a pick in the gallery from a calibration: byMode back, the pick set, nothing kept', st());
+    // two displays: one left by its switch, "Убрать калибровку" puts back only the other
+    await cal('cal:cluster:grid');
+    await cal('cal:hud:wincal');
+    const h0 = 'h_hudLayout';
+    s = await goMain(w);
+    s = await pressKey(w, s, 'on:cluster');
+    ok(w.store.get('c_on') === false && w.store.get('c_hudLayout') === 'm' && w.store.get('c_byMode') === true, T + ': the cluster switch off in a calibration: its own theme back (it shows when on again)', st());
+    s = await open(w, 'calibration');
+    s = await pressKey(w, s, 'cal:off');
+    ok(w.store.get('c_on') === false && w.store.get('c_hudLayout') === 'm' && w.store.get(h0) !== 'wincal' && !w.page.status.get('calPrev'),
+        T + ': "Убрать калибровку" then: the HUD back, the cluster as the driver left it', st() + ', ' + h0 + ' ' + w.store.get(h0));
+}
+
+/* ---------------- states of the main screen (spec 3.1, 3.2) ---------------- */
+
+const WAZE_CODES = ['off', 'notRunning', 'unsupported', 'wazeOff', 'waitCluster', 'update', 'updateWaze', 'busy', 'noLink', 'moving', 'showing', 'other', 'waitTheme', 'waitDraw', 'waiting', 'waitMap', 'frozen', 'error'];
+function eng(w, id) { const e = w.engines.find((x) => x.id === id); return e && e.hud; }
+
+async function states(lang) {
+    const L = lang === 'ru';
+    const S = [
+        { state: 'default', o: {}, expect: L && [/Всё работает/] },
+        { state: 'cluster off', o: { values: { c_on: false } }, expect: L && [/Штатные приборы BMW/] },
+        { state: 'HUD off', o: { values: { h_on: false } }, expect: L && [/Штатный HUD BMW/] },
+        { state: 'both off', o: { values: { c_on: false, h_on: false } }, expect: L && [/Показываются штатные приборы и HUD BMW/] },
+        { state: 'by mode, SPORT differs', o: { values: { c_inSport: 'gt3' } }, set: (w) => { eng(w, 'cluster').driveMode = 'sport'; eng(w, 'cluster')._rebuild(); }, expect: L && [/для режима SPORT/] },
+        { state: 'by mode, off in SPORT', o: { values: { c_inSport: 'off' } }, set: (w) => { eng(w, 'cluster').driveMode = 'sport'; eng(w, 'cluster')._rebuild(); }, expect: L && [/в режиме SPORT/] },
+        { state: 'no cluster engine', o: { noCluster: true }, expect: L && [/Приборы не запустились/] },
+        { state: 'no HUD engine', o: { noHud: true }, expect: L && [/HUD не запустился/] },
+        { state: 'connecting', o: { noRender: true }, expect: L && [/Подключаюсь к приборам/] },
+        { state: 'no cluster-render', o: { noRender: true }, pre: () => { try { fs.unlinkSync(process.env.HUD_CLUSTER_SOCKET); } catch (e) { /* gone */ } }, after: () => fs.writeFileSync(process.env.HUD_CLUSTER_SOCKET, ''), expect: L && [/Не найден Cluster renderer/] },
+        { state: 'cluster yielded', o: {}, set: (w) => { eng(w, 'cluster').screen.yielded = true; }, expect: L && [/Экран занят HUD/] },
+        { state: 'HUD claimed by Redline', o: {}, set: (w) => { const h = eng(w, 'hud'); h.claimBy = 'redline'; h._rebuild(); }, expect: L && [/HUD занят приложением Redline/] },
+        { state: 'car off', o: {}, set: (w) => { w.engines.forEach((e) => { if (e.hud) { e.hud.vehHeld = true; e.hud.activeName = 'off'; e.hud.vstate.hold = () => true; } }); }, expect: L && [/Машина выключена/] },
+        { state: 'HUD problem', o: {}, set: (w) => { const h = eng(w, 'hud'); h.problem = 'layout "daily": bad'; h._status(); }, expect: L && [/Ошибка на HUD/] },
+        { state: 'demo plays', o: {}, set: (w) => { w.engines.forEach((e) => { if (e.hud) { e.hud.demoPlaying = () => true; e.hud.demoLeft = () => 42000; const d = e.hud.car.data.bind(e.hud.car); e.hud.car.data = () => Object.assign(d(), { demo: true, demoShow: true }); } }); }, expect: L && [/Идёт демо · осталось 42 с/], chip: L ? 'ДЕМО' : 'DEMO' },
+        { state: 'demo data', o: {}, set: (w) => { w.engines.forEach((e) => { if (e.hud) { const d = e.hud.car.data.bind(e.hud.car); e.hud.car.data = () => Object.assign(d(), { demo: true }); } }); }, chip: L ? 'ДЕМО-ДАННЫЕ' : 'DEMO DATA' },
+        { state: 'F-series, tasks', o: { hud: '480x240', probe: 1 }, expect: L && [/Опыт с HUD ждёт вас: только на стоянке, рычаг в P/, /ещё 1/], task: true, press: L && /МЕСТО НА HUD НАД СКОРОСТЬЮ/i },
+        { state: 'T4 alone', o: { hud: '480x240' }, expect: L && [/Это BMW M135i \(F40\)\? Подставить бак 50 л и шильдик/], task: true, press: L && /Поставлю бак 50 л/ },
+        { state: 'HUD put back in the middle', o: { files: { 'hud/hud_size.json': { seen: ['800x480', '480x240'], last: '480x240', reset: '2026-12-13T10:00:00.000Z' } }, hud: '480x240', values: { tankLitres: 50 } }, expect: L && [/Проверьте, где HUD на стекле: его вернули в центр/], task: true, press: L && /Размер/, gone: L && /Проверьте, где HUD/ },
+        { state: 'mirror test pending', o: {}, set: () => fs.writeFileSync(process.env.MIRROR_STATUS, JSON.stringify({ version: '0.2.0', at: clock.now(), socket: true, grab: { state: 'waiting' } })),
+            after: () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } }, expect: L && [/Нужна одна проверка: карта CarPlay, 3 минуты на стоянке/], task: true, press: L && /ЗЕРКАЛО КАРТЫ CARPLAY/i },
+        { state: 'mirror helper missing', o: {}, expect: L && [/Всё работает/] },
+        { state: 'map in Minimal', o: { values: { c_mapInTheme: true, c_hudLayout: 'minimal', c_byMode: false } }, expect: L && [/в теме Minimal нет окна для карты/] },
+    ].concat(WAZE_CODES.map((code) => ({ state: 'map ' + code, o: { values: { c_mapInTheme: true } },
+        set: (w) => { const c = eng(w, 'cluster'); c.waze.info = () => ({ text: 'Waze says ' + code, up: code === 'showing', ok: ['off', 'moving', 'showing', 'waitCluster', 'waitTheme', 'waitDraw', 'waiting', 'waitMap'].indexOf(code) >= 0, code }); c._status(); } })));
+    for (const st of S) {
+        let w;
+        try {
+            if (st.pre) st.pre();
+            w = await makeWorld(Object.assign({ name: lang + ' ' + st.state, lang }, st.o));
+            if (!w.page) continue;
+            if (st.set) st.set(w);
+            await clock.tick(1100);
+            const s = await frame(w);
+            checkFrame(s, { view: 'main', state: st.state, fits508: true });
+            mainChecks(w, s, st.state);
+            const where = lang + ' main [' + st.state + ']';
+            (st.expect || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re + ' (status: ' + clip(statusOf(s)) + ')'); });
+            if (st.chip && !(s.tabs && s.tabs.badges || []).some((b) => b.text === st.chip)) issue('words', where, 'no header chip ' + st.chip + ' (' + JSON.stringify(s.tabs && s.tabs.badges) + ')');
+            if (st.task && classifyMain(s, w).task < 0) issue('main', where, 'the task is no target');
+            if (st.task && st.press && classifyMain(s, w).task >= 0) {
+                const s2 = await pressAt(w, s, classifyMain(s, w).task);
+                if (!s2.has(st.press)) issue('words', where, 'pressing the task shows no ' + st.press + ' (shows: ' + clip(s2.all.slice(0, 6).join(' / '), 160) + ')');
+                if (st.gone) {
+                    const s3 = await goMain(w);
+                    if (s3.has(st.gone)) issue('words', where, 'the task stays after its view was opened');
+                }
+            }
+            if (st.state === 'default' && classifyMain(s, w).task >= 0) info(where, 'a task shows by default: ' + clip(statusOf(s)));
+            if (/^map /.test(st.state) && L && !s.has(/Карта в теме/)) issue('words', where, 'no "Карта в теме"');
+        } catch (e) { issue('views', lang + ' ' + st.state, e.message.split('\n')[0]); }
+        if (st.after) st.after(w);
+    }
+    // T4: the F40 question sets the tank and the badge, nothing else (spec 3.6, 3.8)
+    if (lang === 'ru') {
+        const w = await makeWorld({ name: 'ru T4', lang, hud: '480x240' });
+        try {
+            let s = await frame(w);
+            const t = classifyMain(s, w).task;
+            if (t < 0 || !/M135i/.test(s.label(t))) fail('ru T4 "Это BMW M135i (F40)?"', 'no such task on a 480x240 HUD with a 65 L tank and no badge (status: ' + clip(statusOf(s)) + ')');
+            else {
+                const red = w.store.get('redline');
+                s = await pressAt(w, s, t);
+                if (!s.has(/Поставлю бак 50 л/)) issue('words', 'ru T4 question', 'no "Поставлю бак 50 л и шильдик «M135i»..."');
+                s = await press(w, s, /Да, подставить/);
+                ok(w.store.get('tankLitres') === 50 && w.store.get('c_badge') === 'M135i' && w.store.get('redline') === red, 'ru T4 "Да, подставить": tank 50 L, badge M135i, redline untouched',
+                    'tank ' + w.store.get('tankLitres') + ', badge ' + w.store.get('c_badge') + ', redline ' + w.store.get('redline'));
+                s = await frame(w);
+                ok(!/M135i/.test(statusOf(s)), 'ru T4 gone once answered', statusOf(s));
+            }
+        } catch (e) { fail('ru T4', e.message); }
+    }
+}
+function statusOf(s) { return s.texts.filter((t) => !t.frame && t.y > 50 && t.y <= 100).map((t) => t.s).join(' '); }
+
+/* ---------------- check 9: the software path ---------------- */
+
+async function softwarePath(lang) {
+    const w = await makeWorld({ name: lang + ' software', lang, path: 'soft' });
+    if (!w.page) return;
+    let s = await frame(w);
+    checkFrame(s, { view: 'main', state: 'software path', fits508: true });
+    const m = classifyMain(s, w);
+    ok(m.c.toggle === undefined && m.h.toggle === undefined && !m.c.arrows.length && !m.h.arrows.length, lang + ' software path: no arrows or switches as targets', m.order.join(' '));
+    ok(lang === 'ru' ? s.has(/^Изменить: /) : s.has(/All settings/), lang + ' software path: the line about the "All settings" button', s.all.filter((x) => /Изменить|settings/i.test(x)).join(' / ') || 'none');
+    if (lang === 'ru') ok(!s.has(/^Ещё$/) && !s.has(/Нужна одна проверка|Опыт с HUD/), 'ru software path: no "Ещё" and no tasks');
+    // a view open on the GPU, then the renderer goes: the main screen
+    w.path = 'gpu';
+    try {
+        await open(w, 'more');
+        w.path = 'soft';
+        s = await frame(w);
+        ok(!s.has(lang === 'ru' ? /Темы по режимам/ : /^$/) && classifyMain(s, w).order.indexOf('more') < 0 || lang !== 'ru', lang + ' software path: only the main screen, also when "More" was open');
+    } catch (e) { issue('views', lang + ' software path', e.message); }
+    ok(w.hidden.indexOf('BTN_SETTINGS') >= 0, lang + ': the kit\'s Settings tab hidden on the page (ctx.hideButton BTN_SETTINGS, K3)', 'hidden: ' + w.hidden.join(','));
+    ok(!w.clicks.BTN_PAGE, lang + ': no BTN_PAGE handler (the button is gone)');
+}
+
+/* ---------------- check 11: the one-time "on" migration (spec 3.8) ---------------- */
+
+async function migration() {
+    const cases = [
+        { name: 'cluster byMode off + off', values: { c_byMode: false, c_hudLayout: 'off' }, want: { c_on: false, c_hudLayout: 'track' } },
+        { name: 'HUD byMode off + off', values: { h_byMode: false, h_hudLayout: 'off' }, want: { h_on: false, h_hudLayout: 'daily' } },
+        { name: 'cluster byMode on + off', values: { c_byMode: true, c_hudLayout: 'off' }, want: { c_on: true, c_hudLayout: 'off' } },
+        { name: 'the defaults (Track, Daily)', values: {}, want: { c_on: true, h_on: true, c_hudLayout: 'track', h_hudLayout: 'daily' } },
+    ];
+    for (const c of cases) {
+        const w = await makeWorld({ name: 'migration ' + c.name, lang: 'en', values: c.values });
+        if (!w.page) continue;
+        const got = {};
+        Object.keys(c.want).forEach((k) => { got[k] = w.store.get(k); });
+        ok(JSON.stringify(got) === JSON.stringify(c.want), 'migration: ' + c.name, 'got ' + JSON.stringify(got) + ', want ' + JSON.stringify(c.want));
+        const other = Object.keys(w.store.values).filter((k) => !(k in c.want) && JSON.stringify(w.store.values[k]) !== JSON.stringify(k in c.values ? c.values[k] : (APP_JSON.settings.find((x) => x.key === k) || {}).default));
+        ok(!other.length, 'migration: ' + c.name + ': nothing else changes', other.join(', '));
+        // once only: the same data again, the value set back by hand, stays
+        if (c.name === 'cluster byMode off + off') {
+            const w2 = await makeWorld({ name: 'migration again', lang: 'en', dir: w.dir, values: { c_byMode: false, c_hudLayout: 'off', c_on: true } });
+            ok(w2.store.get('c_on') === true && w2.store.get('c_hudLayout') === 'off', 'migration: once only (marked in the data folder)', 'c_on ' + w2.store.get('c_on') + ', c_hudLayout ' + w2.store.get('c_hudLayout'));
+        }
+    }
+}
+
+/* ---------------- the page language on the fly (L2, spec 5.4) ---------------- */
+
+async function languageSwitch() {
+    if (!APP_JSON.settings.find((x) => x.key === 'uiLanguage')) { fail('the page language', 'app.json has no uiLanguage (spec 2.2 L2)'); return; }
+    i18n.forceLanguage(null);
+    const w = await makeWorld({ name: 'language', lang: 'en', uiLanguage: true });
+    i18n.forceLanguage(null);
+    if (!w.page) return;
+    let s = await frame(w);
+    const k0 = w.kicks;
+    w.store.set('uiLanguage', 'ru');
+    await flush();
+    s = await frame(w);
+    ok(i18n.getLanguage() === 'ru' && s.has(/ПРИБОРЫ|Ещё/) && w.kicks > k0, '"Язык страницы" = Русский: the page in Russian at once', 'language ' + i18n.getLanguage() + ', kicks ' + (w.kicks - k0));
+    w.store.set('uiLanguage', 'en');
+    await flush();
+    s = await frame(w);
+    ok(i18n.getLanguage() === 'en' && !s.all.some((x) => /[\u0400-\u04ff]/.test(x.replace(/Русский/g, ''))), '"Язык страницы" = English: back to English at once', 'language ' + i18n.getLanguage());
+    i18n.forceLanguage(null);
+}
+
+/* ---------------- check 10: the dictionary ---------------- */
+
+function dictionary(PT) {
+    if (!PT) { fail('shared/page_text.js', 'missing (spec 5.1 TEXT)'); return; }
+    // where(): every "where" of every layout (cluster and HUD, every size)
+    const wheres = new Set();
+    ['panel', 'hud'].forEach((d) => {
+        const dir = path.join(APP, d, 'layouts');
+        fs.readdirSync(dir).filter((f) => f.endsWith('.json')).forEach((f) => {
+            try { (JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).slots || []).forEach((x) => { if (x.where) wheres.add(x.where); }); } catch (e) { fail('layout ' + d + '/' + f, e.message); }
+        });
+    });
+    if (typeof PT.where !== 'function') fail('page_text.where()', 'not exported');
+    else {
+        i18n.forceLanguage('ru');
+        const bad = [];
+        wheres.forEach((x) => { let r; try { r = String(PT.where(x)); } catch (e) { r = 'throws ' + e.message; } if (r === x || latinLeft(r) || /throws/.test(r)) bad.push(x + ' -> ' + r); });
+        ok(!bad.length, 'check 10: where() puts all ' + wheres.size + ' "where" texts of the layouts into Russian', bad.join('; '));
+        i18n.forceLanguage('en');
+        const enBad = [];
+        wheres.forEach((x) => { let r; try { r = String(PT.where(x)); } catch (e) { r = 'throws'; } if (/[\u0400-\u04ff]/.test(r)) enBad.push(x + ' -> ' + r); });
+        ok(!enBad.length, 'check 10: where() leaves English as it is', enBad.join('; '));
+    }
+    // RU has every L() key of the page's sources (a static look)
+    const RU = PT.RU || PT.ru;
+    if (!RU || typeof RU !== 'object') { fail('page_text.RU', 'not exported'); return; }
+    Object.keys(RU).forEach((k) => { if (/…$/.test(RU[k])) FULL.add(RU[k]); if (/…$/.test(k)) FULL.add(k); });
+    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|hud_probe)\.js$/.test(f));
+    const keys = new Map(), dyn = [];
+    files.forEach((f) => {
+        const src = fs.readFileSync(path.join(SHARED, f), 'utf8');
+        const re = /\bL\(\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|(`(?:\\.|[^`\\])*`)|([^'"`\s)][^,)]*))/g;
+        let m;
+        while ((m = re.exec(src))) {
+            if (m[1] !== undefined || m[2] !== undefined) {
+                const k = (m[1] !== undefined ? m[1] : m[2]).replace(/\\(['"\\])/g, '$1').replace(/\\n/g, '\n');
+                if (!keys.has(k)) keys.set(k, f);
+            } else dyn.push(f + ': L(' + clip((m[3] || m[4]).trim()) + ')');
+        }
+    });
+    const missing = Array.from(keys.keys()).filter((k) => !Object.prototype.hasOwnProperty.call(RU, k));
+    ok(keys.size > 0 && !missing.length, 'check 10: RU has every L() key of ' + files.join(', ') + ' (' + keys.size + ' keys)', missing.map((k) => '"' + clip(k) + '" (' + keys.get(k) + ')').join(', ') || 'no L() calls found');
+    if (dyn.length) info('check 10: L() with a computed key (not checked statically; the Russian run checks what they draw)', dyn.length + ': ' + dyn.slice(0, 12).join('; '));
+    const unused = Object.keys(RU).filter((k) => !keys.has(k));
+    if (unused.length && VERBOSE) info('RU keys no L() names literally', unused.length + ': ' + unused.slice(0, 30).map((k) => '"' + clip(k) + '"').join(', '));
+    // values: Russian, no Latin left but the allowed names
+    const latin = Object.keys(RU).filter((k) => latinLeft(String(RU[k])));
+    ok(!latin.length, 'check 10: every RU value is Russian (or an allowed name)', latin.slice(0, 15).map((k) => '"' + clip(k) + '" -> "' + clip(RU[k]) + '"').join(', '));
+    // the spec's dictionaries (3.9) through page_text's own functions: themes, sensors and groups, the map, the zones
+    i18n.forceLanguage('ru');
+    const fn = (name) => (typeof PT[name] === 'function' ? PT[name] : null);
+    const call = (f, args) => { try { return String(f.apply(null, args)); } catch (e) { return 'throws ' + e.message; } };
+    const sm = require(path.join(SHARED, 'sensors.js'));
+    if (fn('sensorName')) {
+        const bad = (sm.LIST || []).filter((x) => { const r = call(PT.sensorName, [x]); return r === x.name || latinLeft(r) || /throws/.test(r); }).map((x) => x.name + ' -> ' + call(PT.sensorName, [x]));
+        ok(!bad.length, 'check 10: sensorName() has Russian for all ' + (sm.LIST || []).length + ' sensors', bad.join(', '));
+    } else fail('page_text.sensorName()', 'not exported');
+    if (fn('catName')) {
+        const bad = (sm.CATS || []).filter((c) => { const r = call(PT.catName, [c]); return r === c || latinLeft(r); });
+        ok(!bad.length, 'check 10: catName() has Russian for the ' + (sm.CATS || []).length + ' sensor groups', bad.join(', '));
+    }
+    if (fn('themeName') && fn('themeTag')) {
+        const bad = [];
+        [['cluster', 'c_hudLayout', ['grid', 'mapcal']], ['hud', 'h_hudLayout', ['grid', 'wincal']]].forEach((t) => {
+            APP_JSON.settings.find((x) => x.key === t[1]).options.forEach((o) => {
+                if (t[2].indexOf(o[0]) >= 0) return;
+                const name = call(PT.themeName, [t[0], o[0]]), tag = call(PT.themeTag, [t[0], o[0]]);
+                if (o[0] === 'off' ? latinLeft(name) || name === o[1] : name !== o[1]) bad.push(t[0] + ' ' + o[0] + ' name "' + name + '"');
+                if (!tag || tag === 'undefined' || latinLeft(tag)) bad.push(t[0] + ' ' + o[0] + ' tag "' + tag + '"');
+            });
+        });
+        ok(!bad.length, 'check 10: themeName() keeps the Latin names, themeTag() has a Russian line for every theme and layout (3.9)', bad.join(', '));
+    } else fail('page_text.themeName() / themeTag()', 'not exported');
+    if (fn('wazeText')) {
+        const bad = WAZE_CODES.filter((c) => { const r = call(PT.wazeText, [c]); return !r || latinLeft(r) || /throws/.test(r); }).map((c) => c + ' -> ' + call(PT.wazeText, [c]));
+        const nw = call(PT.wazeText, ['noWindow', 'Minimal']);
+        ok(!bad.length && /Minimal/.test(nw) && !latinLeft(nw), 'check 10: wazeText() has Russian for all ' + WAZE_CODES.length + ' map codes and "no window"', bad.concat(['noWindow -> ' + nw]).join(', '));
+    }
+    if (fn('zoneName')) {
+        const tzs = APP_JSON.settings.find((x) => x.key === 'timeZone');
+        const bad = (tzs ? tzs.steps : []).filter((v) => latinLeft(call(PT.zoneName, [v]))).map((v) => v + ' -> ' + call(PT.zoneName, [v]));
+        ok(!bad.length, 'check 10: zoneName() has Russian for every time zone', clip(bad.join(', '), 300));
+        if (fn('zoneOrder') && tzs) { const order = PT.zoneOrder(tzs.steps.slice()); ok(Array.isArray(order) && order[0] === -9999 && order[1] === 10014, 'zoneOrder(): "As in iDrive" first, then Moscow (3.5 П8)', JSON.stringify((order || []).slice(0, 4))); }
+    }
+    if (fn('probeWhy')) {
+        const reasons = ['the last hud probe ended less than 10000 ms ago', 'slot 0x352 is not in the latest slot table', 'scene 0x10004f8 was refused as unknown by the display (E_DCSM_SCENE_UNKNOWN)',
+            'hud probes are off until cluster-render restarts: the display service went away', 'target hud is shown since less than 3000 ms', 'refused: E_DCSM_SLOTID_UNKNOWN', 'parked behind stock', 'something new'];
+        const bad = reasons.filter((r) => { const x = call(PT.probeWhy, [r]); return !x || latinLeft(x.replace(/0x[0-9a-f]+/gi, '')); }).map((r) => r + ' -> ' + call(PT.probeWhy, [r]));
+        ok(!bad.length, 'check 10: probeWhy() says cluster-render\'s reasons in Russian', bad.join('; '));
+    }
+    i18n.forceLanguage('en');
+}
+
+/** L6: the kit's settings list (П11) and BMW's own list: every app.json label and option in Russian (kit t()). */
+function kitCatalog() {
+    i18n.forceLanguage('ru');
+    const bad = [];
+    APP_JSON.settings.forEach((s) => {
+        if (s.hidden) return;
+        const l = i18n.t(s.label);
+        if (latinLeft(l)) bad.push(s.key + ' "' + l + '"');
+        (s.options || []).forEach((o) => { const v = i18n.t(String(o[1])); if (latinLeft(v)) bad.push(s.key + '=' + o[0] + ' "' + v + '"'); });
+        if (s.labels) Object.keys(s.labels).forEach((k) => { const v = i18n.t(String(s.labels[k])); if (latinLeft(v) && !/^UTC/.test(v)) bad.push(s.key + '=' + k + ' "' + v + '"'); });
+    });
+    ok(!bad.length, 'L6: every app.json label and option has Russian in the kit catalog (All settings, BMW\'s list)', bad.slice(0, 20).join(', ') + (bad.length > 20 ? ' and ' + (bad.length - 20) + ' more' : ''));
+    i18n.forceLanguage('en');
+}
+
+/**
+ * Check 2 before anything draws: no character of the page's Russian (page_text RU) or of the kit's ru catalog is an
+ * empty box in the label or bold atlas at any size (their arrows U+2190-2193, the cross U+2715 and U+2502 are the
+ * font's .notdef: drawn they show as a box, though the atlas "has" them).
+ */
+function atlasBoxes(PT) {
+    const texts = [];
+    if (PT && PT.RU) Object.keys(PT.RU).forEach((k) => texts.push(['page_text', k, PT.RU[k]]));
+    try {
+        const cat = JSON.parse(fs.readFileSync(path.join(KIT, 'locales', 'ru.json'), 'utf8'));
+        Object.keys(cat).forEach((k) => texts.push(['ru.json', k, cat[k]]));
+    } catch (e) { fail('check 2: the kit\'s ru catalog', e.message); }
+    const bad = [];
+    ['label', 'bold'].forEach((fam) => {
+        let sizes = [];
+        try { sizes = JSON.parse(fs.readFileSync(path.join(KIT, 'fonts', fam + '.json'), 'utf8')).sizes.map((z) => z.size); } catch (e) { sizes = []; }
+        sizes.forEach((size) => {
+            const f = fonts.get(fam, size, 'а');
+            if (!f || f.size !== size) return;
+            texts.forEach((t) => {
+                for (const ch of String(t[2])) {
+                    const cp = ch.codePointAt(0);
+                    if (cp > 127 && f.glyphs[cp] && tofu(f, cp)) { bad.push(t[0] + ' "' + clip(t[1], 40) + '": "' + ch + '" U+' + cp.toString(16).toUpperCase() + ' (' + fam + ' ' + size + ')'); break; }
+                }
+            });
+        });
+    });
+    const uniq = Array.from(new Set(bad));
+    ok(!uniq.length, 'check 2: no character of the Russian texts is an empty box in the label / bold atlases (arrows, ✕, │: use › or words)', uniq.slice(0, 12).join('; '));
+}
+
+/**
+ * The car runs Node 8.16.2: the ES2017 parse check (scratch es2017check) catches syntax, not library calls. A look for
+ * the calls Node 8 lacks, in the page's files (comments and strings left out, roughly).
+ */
+function node8Apis() {
+    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|hud_probe|settings_view|waze|cluster_render_client)\.js$/.test(f));
+    const NEW = [[/\.flat(Map)?\(/, 'Array flat / flatMap (Node 11)'], [/Object\.fromEntries/, 'Object.fromEntries (Node 12)'], [/\.finally\(/, 'Promise finally (Node 10)'],
+        [/\.trim(Start|End)\(/, 'trimStart / trimEnd (Node 10)'], [/\.matchAll\(/, 'matchAll (Node 12)'], [/\.replaceAll\(/, 'replaceAll (Node 15)'],
+        [/\bglobalThis\b/, 'globalThis (Node 12)'], [/Promise\.(allSettled|any)\b/, 'Promise.allSettled / any (Node 12.9 / 15)'], [/\.at\(-?\d/, 'Array / String at() (Node 16.6)'],
+        [/recursive\s*:\s*true/, 'recursive mkdir / rm (Node 10.12)'], [/fs\.promises|require\(['"]fs\/promises/, 'fs.promises (Node 10)'], [/\bstructuredClone\(/, 'structuredClone (Node 17)'],
+        [/\bIntl\.(PluralRules|ListFormat|RelativeTimeFormat)/, 'Intl.PluralRules and newer (not on the car)'], [/\bString\.prototype\.at\b|\bObject\.hasOwn\(/, 'Object.hasOwn (Node 16.9)']];
+    const bad = [];
+    files.forEach((f) => {
+        const src = fs.readFileSync(path.join(SHARED, f), 'utf8')
+            .replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:\\])\/\/.*$/gm, '$1')
+            .replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g, "''");
+        src.split('\n').forEach((ln, i) => NEW.forEach((n) => { if (n[0].test(ln)) bad.push(f + ':' + (i + 1) + ' ' + n[1]); }));
+    });
+    ok(!bad.length, 'Node 8 (the car): no library calls newer than Node 8 in ' + files.length + ' page files', bad.join(', '));
+}
+
+/** app.json (spec 3.0, 3.8, 5.1 PAGE). */
+function appJson() {
+    const by = (k) => APP_JSON.settings.find((x) => x.key === k);
+    const con = by('c_on'), hon = by('h_on'), ul = by('uiLanguage');
+    ok(con && con.type === 'bool' && con.default === true, 'app.json: c_on (bool, on)', JSON.stringify(con));
+    ok(hon && hon.type === 'bool' && hon.default === true, 'app.json: h_on (bool, on)', JSON.stringify(hon));
+    ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
+    const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
+    ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
+    ok(APP_JSON.version === '0.26.0', 'app.json: version 0.26.0', APP_JSON.version);
+    const shared = APP_JSON.shared || [];
+    const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
+    const notListed = want.filter((f) => shared.indexOf(f) < 0);
+    ok(!notListed.length, 'app.json "shared" lists the page\'s new files (else the build leaves them out)', notListed.join(', '));
+    const keysBefore = ['c_hudLayout', 'c_byMode', 'h_hudLayout', 'h_hudX', 'tankLitres', 'timeZone', 'redline', 'demo'];
+    const lost = keysBefore.filter((k) => !by(k));
+    ok(!lost.length, 'app.json: the saved keys are all still there', lost.join(', '));
+}
+
+/* ---------------- the HUD slot probe panel (spec 3.5 П10 B, probe_design 4) ---------------- */
+
+/** The car's gear and speed, as the engines' Car and the kit's parked watch hear them. */
+function setDrive(w, stage, kmh) {
+    w.engines.forEach((e) => {
+        if (!e.hud) return;
+        e.hud.car.live.stage = stage;
+        e.hud.car.live.gear = stage === 'D' ? 2 : stage === 'R' ? -1 : 0;
+    });
+    w.signals.feed('statusCarSpeed2', { speedVehicleCentreOfGravity: Math.round(kmh / 0.015625) });
+    w.engines.forEach((e) => { if (e.hud) e.hud.car.live.speed = kmh; });
+}
+/** The next hud_probe / hud_probe_end op sent (pred on its message) within ms of the virtual clock, the page drawing at 4 fps; else null. */
+async function waitOp(w, pred, ms) {
+    w.opSeen = w.opSeen || 0;
+    for (let t = 0; ; t += 250) {
+        for (let i = w.opSeen; i < w.probeOps.length; i++) if (pred(w.probeOps[i].m)) { w.opSeen = i + 1; return w.probeOps[i]; }
+        if (t >= ms) return null;
+        await clock.tick(250);
+        try { await frame(w); } catch (e) { /* drawn again below */ }
+    }
+}
+function stepEv(op, state, extra) {
+    return Object.assign({ ev: 'hud_probe', id: op.m.id, slot: op.m.slot, scene: op.m.scene || 0x1000400, from: 0x373, state, left_ms: 0,
+        rows: 'slot 0x351 status 1: 0x0 class 0 map 0; slot 0x373 status 2: 0x1000400 class 0 map 1' }, extra || {});
+}
+/** cluster-render takes the probe and shows it: moving, asking, shown (11 s left). */
+async function shown(w, op) {
+    toClient(op.c, stepEv(op, 'moving', { left_ms: 13000 })); await clock.tick(300);
+    toClient(op.c, stepEv(op, 'asking', { left_ms: 12700 })); await clock.tick(300);
+    toClient(op.c, stepEv(op, 'shown', { left_ms: 11000, rendering: 1 })); await clock.tick(50);
+    return frame(w);
+}
+async function endBack(w, op, result, reason) {
+    toClient(op.c, stepEv(op, 'ended', { result, reason, shown_ms: result === 'not_shown' ? 0 : 4000 })); await clock.tick(200);
+    toClient(op.c, stepEv(op, 'back')); await clock.tick(200);
+    return frame(w);
+}
+const pairOf = (m) => m.slot + '/' + (m.scene || 0);
+// the panel's main button: "Следующий", "Повторить шаг" (a step that came to no answer), "К шагу N", "Начать заново"
+const NEXT = /^(Следующий|Повторить шаг|К шагу \d+|Начать заново)$/;
+
+async function probePanel() {
+    const T = 'probe panel';
+    const hasClient = typeof ClusterRender.prototype.hudProbe === 'function' && typeof ClusterRender.prototype.hudProbeEnd === 'function';
+    ok(hasClient, T + ': shared/cluster_render_client.js has hudProbe() / hudProbeEnd() (from idrive-apps cluster-render js client)');
+    // a cluster-render without probes: the panel says to update it; Stop is there all the same
+    {
+        const w = await makeWorld({ name: 'probe, old renderer', lang: 'ru', hud: '480x240' });
+        setDrive(w, 'P', 0);
+        try {
+            const s = await open(w, 'p10');
+            checkFrame(s, { view: 'p10', state: 'no hud_probe' });
+            ok(s.has(/Нужно обновить Cluster renderer/), T + ': no hud_probe in the hello: "Нужно обновить Cluster renderer"');
+            ok(find(s, /Стоп/) >= 0, T + ': "Стоп" is there without probes too');
+            ok(find(s, NEXT) < 0, T + ': no "Следующий ›" without probes');
+        } catch (e) { fail(T + ' (old renderer)', e.message); }
+    }
+    // hud_probe 0 in the hello (known, not available: off in the conf, or until cluster-render restarts): not "update"
+    {
+        const w = await makeWorld({ name: 'probe, hud_probe 0', lang: 'ru', hud: '480x240', probe: 0 });
+        setDrive(w, 'P', 0);
+        try {
+            const s = await open(w, 'p10');
+            checkFrame(s, { view: 'p10', state: 'hud_probe 0' });
+            ok(s.has(/Опыты выключены в Cluster renderer — до его перезапуска/) && !s.has(/Нужно обновить/), T + ': hello hud_probe 0: "Опыты выключены в Cluster renderer — до его перезапуска", not "Нужно обновить"',
+                clip(s.all.filter((x) => /Опыт|обновить|Шаг/.test(x)).join(' / ')));
+            ok(find(s, NEXT) < 0 && find(s, /Стоп/) >= 0, T + ': hud_probe 0: the step buttons off, "Стоп" on');
+            // the HUD's connection not up (the F Series HUD's client connects again after the auto move): connecting, not "update"
+            const c = w.engines.find((e) => e.id === 'hud').hud.client;
+            c.ready = false;
+            const s2 = await frame(w);
+            ok(s2.has(/Подключаюсь к Cluster renderer/) && !s2.has(/Нужно обновить/), T + ': not connected: "Подключаюсь к Cluster renderer…", not "Нужно обновить"',
+                clip(s2.all.filter((x) => /Подключ|обновить|Шаг/.test(x)).join(' / ')));
+            c.ready = true;
+        } catch (e) { fail(T + ' (hud_probe 0)', e.message); }
+    }
+    const w = await makeWorld({ name: 'probe', lang: 'ru', hud: '480x240', probe: 1 });
+    if (!w.page) return;
+    setDrive(w, 'P', 0);
+    let s;
+    try { s = await open(w, 'p10'); } catch (e) { fail(T, e.message); return; }
+    checkFrame(s, { view: 'p10', state: 'probe ready' });
+    const has3 = () => ({ prev: find(s, /Предыдущий/), next: find(s, NEXT), stop: find(s, /Стоп/) });
+    let b = has3();
+    ok(b.next >= 0 && b.stop >= 0, T + ': in P, standing: "Следующий ›" and "Стоп" ("‹ Предыдущий" once there is a step before)', JSON.stringify(b));
+    ok(s.has(/Готово к началу/), T + ': "Готово к началу" before the first step', clip(s.all.filter((x) => /Шаг|Готово|Метка/.test(x)).join(' / ')));
+    ok(s.has(/Только на стоянке, рычаг в P/), T + ': the instructions (only parked, in P)');
+    // the gate: not P, or moving
+    for (const g of [['D', 0, 'gear D'], ['N', 25, 'moving at 25 km/h'], ['P', 12, 'P but rolling at 12 km/h']]) {
+        setDrive(w, g[0], g[1]);
+        await clock.tick(2100);
+        s = await frame(w);
+        b = has3();
+        ok(s.has(/Поставьте рычаг в P и остановитесь/) && b.prev < 0 && b.next < 0 && b.stop >= 0, T + ': ' + g[2] + ': "Поставьте рычаг в P и остановитесь", the step buttons off, "Стоп" on', JSON.stringify(b));
+        checkFrame(s, { view: 'p10', state: 'probe ' + g[2] });
+    }
+    setDrive(w, 'P', 0);
+    await clock.tick(2100);
+    s = await frame(w);
+    if (find(s, NEXT) < 0) { fail(T, 'no "Следующий ›" in P standing again'); return; }
+    // the run: Next (the driver is asked once; a first reference step may send nothing)
+    let confirms = 0;
+    const start = async () => {
+        for (let k = 0; k < 4; k++) {
+            const op = await waitOp(w, (m) => m.op === 'hud_probe', 1500);
+            if (op) return op;
+            s = await frame(w);
+            const yes = s.keys.indexOf('confirm:yes');
+            if (yes >= 0 || (s.has(/перезапуст|мигн|restart/i) && find(s, NEXT) < 0)) {
+                confirms++;
+                const i = yes >= 0 ? yes : s.targets.findIndex((g, j) => !/Отмена|Нет|Назад|Cancel|No/.test(s.label(j)));
+                if (i < 0) return null;
+                if (!s.has(/перезапуст|мигн/i)) issue('words', 'ru probe question', 'the question before the first probe does not say the cluster and HUD may restart: ' + clip(s.all.slice(-6).join(' / '), 200));
+                s = await pressAt(w, s, i);
+                continue;
+            }
+            const n = find(s, NEXT);
+            if (n < 0) return null;
+            s = await pressAt(w, s, n);
+        }
+        return null;
+    };
+    s = await press(w, s, /Следующий/);
+    let op = await start();
+    if (!ok(!!op, T + ': "Следующий ›" in P asks cluster-render for a probe (hud_probe)', 'nothing sent; ops: ' + JSON.stringify(w.sent.slice(-5).map((x) => x.m.op)))) return;
+    ok(confirms === 1, T + ': the driver is asked once before the first probe (the cluster and HUD may restart)', 'questions ' + confirms);
+    const m = op.m;
+    ok(m.parked === 1 && m.ms >= 1000 && m.ms <= 15000 && m.slot >= 0x350 && m.slot <= 0x37f, T + ': the probe: parked 1, ms 1000-15000, a slot of the F-series HUD (0x350-0x37f)', JSON.stringify(m));
+    const pattern = w.sent.find((x) => x.m.op === 'layer' && x.m.target === 'hud' && x.m.class === 'alert' && x.m.exclusive === 1);
+    ok(!!pattern, T + ': the test picture: a layer on hud, class alert, exclusive (probe_design 4)', 'no such layer sent');
+    // a refusal for now: wait and ask again for the same slot and scene, not the next one
+    toClient(op.c, { ev: 'error', op: 'hud_probe', reason: 'the last hud probe ended less than 10000 ms ago' });
+    s = await frame(w);
+    let op2 = await waitOp(w, (x) => x.op === 'hud_probe', 15000);
+    ok(op2 && pairOf(op2.m) === pairOf(m), T + ': refused for now (the last probe ended < 10 s ago): asks again for the same slot and scene', op2 ? pairOf(op2.m) + ' after ' + pairOf(m) : 'not asked again in 15 s');
+    if (!op2) return;
+    op = op2;
+    s = await shown(w, op);
+    ok(s.has(/Метка на HUD · ещё 1[01] с/), T + ': shown: "Метка на HUD · ещё 11 с"', clip(s.all.filter((x) => /Метка|Шаг|ещё/.test(x)).join(' / ')));
+    ok(s.has(/^Шаг \d+ из \d+$/) && s.has(/слот 0x3[0-9a-f]{2}/), T + ': "Шаг N из M" and "слот 0x… · сцена 0x…"', clip(s.all.filter((x) => /Шаг|слот/.test(x)).join(' / ')));
+    checkFrame(s, { view: 'p10', state: 'probe shown' });
+    s = await endBack(w, op, 'shown', 'its 13000 ms are over');
+    ok(find(s, /Следующий/) >= 0, T + ': after "back" the next step can start');
+    ok(find(s, /Предыдущий/) >= 0, T + ': "‹ Предыдущий" on step 2 and later');
+    // the next step; refused for this slot: shown as refused, never asked again
+    const asked = [pairOf(op.m)];
+    s = await press(w, s, /Следующий/);
+    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    if (!ok(op && asked.indexOf(pairOf(op.m)) < 0, T + ': "Следующий ›" asks for another slot or scene', op ? pairOf(op.m) : 'nothing')) return;
+    asked.push(pairOf(op.m));
+    const refused = pairOf(op.m);
+    toClient(op.c, { ev: 'error', op: 'hud_probe', reason: 'slot 0x' + op.m.slot.toString(16) + ' is not in the latest slot table' });
+    s = await frame(w);
+    ok(s.has(/Шаг отклонён/), T + ': refused for this slot: "Шаг отклонён: …"', clip(s.all.filter((x) => /Шаг|отклон/.test(x)).join(' / ')));
+    let op3 = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    if (!op3) { s = await frame(w); const n = find(s, NEXT); if (n >= 0) { s = await pressAt(w, s, n); op3 = await waitOp(w, (x) => x.op === 'hud_probe', 3000); } }
+    ok(op3 && pairOf(op3.m) !== refused, T + ': after a refusal for this slot the run goes on with another one', op3 ? pairOf(op3.m) : 'nothing asked');
+    if (!op3) return;
+    // Stop while shown: hud_probe_end with its id
+    s = await shown(w, op3);
+    s = await press(w, s, /Стоп/);
+    let end = await waitOp(w, (x) => x.op === 'hud_probe_end', 1000);
+    ok(end && end.m.id === op3.m.id, T + ': "Стоп" ends the running probe (hud_probe_end with its id)', end ? JSON.stringify(end.m) : 'none sent');
+    s = await endBack(w, op3, 'cut_short', 'ended by the client');
+    ok(s.has(/Остановлено — нажмите «Повторить шаг»/), T + ': after "Стоп": "Остановлено — нажмите «Повторить шаг»"', clip(s.all.filter((x) => /Останов|Шаг/.test(x)).join(' / ')));
+    ok(s.label(find(s, NEXT)) === 'Повторить шаг' && find(s, /Пропустить шаг/) >= 0, T + ': a stopped step: the main button is "Повторить шаг", and "Пропустить шаг" is there',
+        s.targets.map((g, j) => s.label(j)).join(' / '));
+    // P left during a probe: ended at once; the step is asked again by "Повторить шаг" (not skipped)
+    s = await press(w, s, NEXT);
+    op = await start();
+    ok(op && pairOf(op.m) === pairOf(op3.m), T + ': "Повторить шаг" after "Стоп" asks for the same slot and scene again', op ? pairOf(op.m) + ' after ' + pairOf(op3.m) : 'nothing asked');
+    if (op) {
+        ok(confirms === 1, T + ': not asked again on later steps', 'questions ' + confirms);
+        s = await shown(w, op);
+        setDrive(w, 'D', 0);
+        end = await waitOp(w, (x) => x.op === 'hud_probe_end', 2500);
+        ok(!!end, T + ': out of P during a probe: hud_probe_end within 2.5 s', 'none sent');
+        s = await endBack(w, op, 'cut_short', 'ended by the client');
+        setDrive(w, 'P', 0);
+        await clock.tick(2100);
+        s = await frame(w);
+        ok(s.label(find(s, NEXT)) === 'Повторить шаг', T + ': a step cut short by driving off: "Повторить шаг", not the next step', s.label(find(s, NEXT)));
+    } else fail(T, 'no probe after "Остановлено"');
+    // leaving the view during a probe: ended
+    s = await frame(w);
+    if (find(s, NEXT) >= 0) {
+        s = await press(w, s, NEXT);
+        op = await start();
+        if (op) {
+            s = await shown(w, op);
+            await back(w);
+            end = await waitOp(w, (x) => x.op === 'hud_probe_end', 1000);
+            ok(!!end, T + ': leaving "Проверки" during a probe ends it (hud_probe_end)', 'none sent');
+            await endBack(w, op, 'cut_short', 'ended by the client');
+        }
+    }
+    // a step that ended well, then the display service went away: the run stops there
+    s = await open(w, 'p10');
+    if (find(s, NEXT) >= 0) {
+        s = await press(w, s, NEXT);
+        op = await start();
+        if (op) {
+            s = await shown(w, op);
+            s = await endBack(w, op, 'shown', 'its 13000 ms are over');
+            toClient(op.c, stepEv(op, 'ended', { result: 'display_gone', reason: 'the display service went away', shown_ms: 11000 }));
+            await clock.tick(200);
+            s = await frame(w);
+            const more = await waitOp(w, (x) => x.op === 'hud_probe', 30000);
+            ok(!more, T + ': display_gone (a second "ended" after "back"): the run stops, nothing more asked', more ? 'asked ' + pairOf(more.m) : '');
+            s = await frame(w);
+            ok(s.has(/Остановлено|Мигнули/), T + ': after display_gone the panel says the run stopped', clip(s.all.filter((x) => /Шаг|Останов|Мигнул|Готов/.test(x)).join(' / ')));
+            checkFrame(s, { view: 'p10', state: 'probe display_gone' });
+        } else fail(T, 'no probe for the display_gone case');
+    }
+}
+
+/**
+ * The run to its end with scenes in use (the cluster's theme holds 0x010004f8, Maps on cluster 0x010004f0): a step that
+ * ended so is never "all done", says what to do, is asked again by "Повторить шаг" (waiting for the scene then), can be
+ * left by "Пропустить шаг", and after the last step "К шагу N" goes back to it; all done only once every step came to an
+ * answer (then T2 goes: probeDone). And a "for now" refusal says what it waits for.
+ */
+async function probeScenes() {
+    const T = 'probe run to the end';
+    const w = await makeWorld({ name: 'probe scenes', lang: 'ru', hud: '480x240', probe: 1 });
+    if (!w.page) return;
+    setDrive(w, 'P', 0);
+    let s = await open(w, 'p10');
+    const pressNext = async () => {
+        s = await frame(w);
+        const i = s.keys.indexOf('confirm:yes');
+        if (i >= 0) s = await pressAt(w, s, i);
+        s = await press(w, s, NEXT);
+        const j = s.keys.indexOf('confirm:yes');
+        if (j >= 0) s = await pressAt(w, s, j);
+    };
+    const line = () => clip(s.all.filter((x) => /Шаг|Жду|сцен|Все шаги|Остались|Остановлено/.test(x)).join(' / '), 200);
+    await pressNext();          // the reference (no probe, 12 s): to its end
+    for (let i = 0; i < 52; i++) await clock.tick(250);
+    s = await frame(w);
+    ok(s.has(/Шаг пройден — нажмите «Следующий»/), T + ': the reference step to its end: "Шаг пройден — нажмите «Следующий»"', line());
+    let op, sawWait = false, inUse = 0, total = 0;
+    for (let k = 0; k < 14; k++) {
+        await pressNext();
+        op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+        if (!op) { fail(T, 'no probe asked at step ' + w.page.probe.step + ': ' + line()); return; }
+        total = w.page.probe.state().total;
+        if (!sawWait && op.m.slot === 0x350) {
+            // BMW's own content in the slot (a route): waits and says what to do
+            toClient(op.c, { ev: 'error', op: 'hud_probe', reason: 'slot 0x350 shows 0x1000c01 (stock): not probed while it does' });
+            s = await frame(w);
+            ok(s.has(/Жду: там картинка BMW/), T + ': a "for now" refusal (BMW\'s route in the slot): "Жду: там картинка BMW … шаг начнётся сам"', line());
+            sawWait = true;
+            op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+            if (!op) { fail(T, 'not asked again after a "for now" refusal'); return; }
+        }
+        if (op.m.scene === 0x10004f0 && !inUse) {
+            toClient(op.c, { ev: 'error', op: 'hud_probe', reason: "scene 0x10004f0 is target map's, which is in use" });
+            s = await frame(w);
+            ok(s.has(/«Карты на приборах»/) && s.has(/Повторить шаг/), T + ': the map\'s scene in use: "Эту сцену держат «Карты на приборах»: закройте их и нажмите «Повторить шаг»"', line());
+            inUse++;
+            s = await press(w, s, /Пропустить шаг/);
+            op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+            if (!op) { fail(T, '"Пропустить шаг" asked for nothing'); return; }
+        }
+        if (op.m.scene === 0x10004f8) {
+            toClient(op.c, { ev: 'error', op: 'hud_probe', reason: "scene 0x10004f8 is target panel's, which is in use" });
+            s = await frame(w);
+            break;
+        }
+        s = await shown(w, op);
+        s = await endBack(w, op, 'shown', 'its 13000 ms are over');
+    }
+    const st = w.page.probe.state();
+    ok(st.step === total && !s.has(/Все шаги пройдены/) && !w.page.status.get('probeDone'), T + ': the last step refused (the cluster\'s scene in use): not "Все шаги пройдены", T2 stays',
+        'step ' + st.step + '/' + total + ', ' + line() + ', probeDone ' + w.page.status.get('probeDone'));
+    ok(s.has(/тема приборов/) && s.has(/выключите/), T + ': the cluster\'s scene in use: "Эту сцену держит тема приборов: выключите её на главном и нажмите «Повторить шаг»"', line());
+    checkFrame(s, { view: 'p10', state: 'probe scene in use' });
+    ok(s.label(find(s, NEXT)) === 'Повторить шаг' && find(s, /Пропустить шаг/) >= 0, T + ': there: "Повторить шаг" and "Пропустить шаг"', s.targets.map((g, j) => s.label(j)).join(' / '));
+    // the driver turned the theme off: "Повторить шаг"; in use a moment longer: waited for
+    const pair = pairOf(op.m);
+    await pressNext();
+    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    ok(op && pairOf(op.m) === pair, T + ': "Повторить шаг" asks for the same scene again', op ? pairOf(op.m) : 'nothing');
+    if (!op) return;
+    toClient(op.c, { ev: 'error', op: 'hud_probe', reason: "scene 0x10004f8 is target panel's, which is in use" });
+    s = await frame(w);
+    ok(s.has(/Жду, пока освободится сцена/), T + ': asked again after "in use": waits for the scene ("Жду, пока освободится сцена…")', line());
+    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    if (!op) { fail(T, 'not asked again while waiting for the scene'); return; }
+    s = await shown(w, op);
+    s = await endBack(w, op, 'shown', 'its 13000 ms are over');
+    ok(s.has(/Шаг пройден\. Остались шаги: 8/) && s.label(find(s, NEXT)) === 'К шагу 8', T + ': the last step done, one left: "Шаг пройден. Остались шаги: 8" and "К шагу 8"',
+        line() + ' / ' + s.label(find(s, NEXT)));
+    await pressNext();
+    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    ok(op && op.m.scene === 0x10004f0, T + ': "К шагу 8" asks for the step left (scene 0x10004f0)', op ? pairOf(op.m) : 'nothing');
+    if (!op) return;
+    s = await shown(w, op);
+    s = await endBack(w, op, 'shown', 'its 13000 ms are over');
+    ok(s.has(/Все шаги пройдены/) && !!w.page.status.get('probeDone') && s.label(find(s, NEXT)) === 'Начать заново',
+        T + ': every step came to an answer: "Все шаги пройдены — спасибо!", T2 done (probeDone), "Начать заново"', line() + ', probeDone ' + w.page.status.get('probeDone'));
+    checkFrame(s, { view: 'p10', state: 'probe all done' });
+}
+
+/** Block A: the mirror test runs again once one finished (a spoilt run, a new helper); a status file that cannot be read
+ *  is said (the helper's line), with the button there; not installed: no button. */
+async function mirrorButton() {
+    const T = 'mirror test';
+    const put = (x) => fs.writeFileSync(process.env.MIRROR_STATUS, typeof x === 'string' ? x : JSON.stringify(Object.assign({ version: '0.2.0', at: clock.now(), socket: true }, x)));
+    const gone = () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } };
+    const cases = [
+        { name: 'one finished', set: () => put({ grab: { state: 'done', stream: [{ name: 'a', geo: '1088x480', fps: 10, fpsMeas: 9.8, cpu: {} }] } }), files: { 'panel/checks.json': { onMigrated: 'x', mirrorDone: '2026-12-01T00:00:00Z' } },
+            want: (s) => s.keys.indexOf('test:mirror') >= 0 && s.label(s.keys.indexOf('test:mirror')) === 'Запустить ещё раз' && s.has(/Проверка пройдена/), say: '"Запустить ещё раз" can be pressed, "Проверка пройдена"' },
+        { name: 'status unreadable', set: () => put('{"version": "0.2'), want: (s) => s.keys.indexOf('test:mirror') >= 0 && s.has(/status unreadable/), say: 'the button there, the helper\'s line "status unreadable (...)"' },
+        { name: 'not installed', set: gone, want: (s) => s.keys.indexOf('test:mirror') < 0 && s.has(/Помощник не установлен/), say: 'no button, "Помощник не установлен"' },
+    ];
+    for (const c of cases) {
+        try {
+            c.set();
+            const w = await makeWorld({ name: 'mirror ' + c.name, lang: 'ru', files: c.files });
+            await clock.tick(1100);
+            const s = await open(w, 'p10');
+            ok(c.want(s), T + ' (' + c.name + '): ' + c.say, s.targets.map((g, j) => g.key + ' "' + s.label(j) + '"').slice(0, 4).join(', '));
+            checkFrame(s, { view: 'p10', state: 'mirror ' + c.name });
+        } catch (e) { fail(T + ' (' + c.name + ')', e.message); }
+        gone();
+    }
+}
+
+/** "Не напоминать" in Checks takes the task off the main screen: block A (T1, the mirror), block B (T2, the probe). */
+async function noRemind() {
+    const cases = [
+        { name: 'block B (T2)', o: { hud: '480x240', probe: 1, values: { tankLitres: 50 } }, task: /Опыт с HUD/, right: true },
+        { name: 'block A (T1)', o: {}, task: /Нужна одна проверка/, right: false,
+            set: () => fs.writeFileSync(process.env.MIRROR_STATUS, JSON.stringify({ version: '0.2.0', at: clock.now(), socket: true, grab: { state: 'waiting' } })),
+            after: () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } } },
+    ];
+    for (const c of cases) {
+        try {
+            if (c.set) c.set();
+            const w = await makeWorld(Object.assign({ name: 'no remind ' + c.name, lang: 'ru' }, c.o));
+            await clock.tick(1100);
+            let s = await frame(w);
+            if (!ok(s.has(c.task), 'ru "Не напоминать" ' + c.name + ': the task shows first', clip(statusOf(s)))) { if (c.after) c.after(); continue; }
+            s = await open(w, 'p10');
+            let i = -1;
+            s.targets.forEach((g, j) => { if (/Не напоминать/.test(s.label(j)) && (c.right ? g.x >= 930 : g.x < 930)) i = j; });
+            if (!ok(i >= 0, 'ru "Не напоминать" in ' + c.name)) { if (c.after) c.after(); continue; }
+            await pressAt(w, s, i);
+            s = await goMain(w);
+            ok(!s.has(c.task), 'ru "Не напоминать" ' + c.name + ' takes the task off the main screen', clip(statusOf(s)));
+        } catch (e) { fail('ru "Не напоминать" ' + c.name, e.message); }
+        if (c.after) c.after();
+    }
+}
+
+/* ---------------- the run ---------------- */
+
+async function main() {
+    const t0 = process.hrtime();
+    const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js'];
+    info('shared/', files.map((f) => f + (fs.existsSync(path.join(SHARED, f)) ? '' : ' (missing)')).join(', '));
+    if (!ENGINES || !SHARED_KEYS) { fail('apps/cat_clusters/main.js', 'ENGINES / SHARED not readable'); return finish(t0); }
+    const PT = PAGE_TEXT = optional('page_text.js');
+    appJson();
+    node8Apis();
+    kitCatalog();
+    atlasBoxes(PT);
+    dictionary(PT);
+    // the Russian run first: it finds the targets by the spec's words and keeps their keys for the English one
+    for (const run of [['ru', '800x480'], ['ru', '480x240'], ['en', '800x480'], ['en', '480x240']]) {
+        try { await traverse(run[0], run[1]); } catch (e) { fail('views ' + run.join(' '), e.stack.split('\n').slice(0, 3).join(' | ')); }
+    }
+    for (const lang of ['ru', 'en']) {
+        try { await viewStates(lang); } catch (e) { fail('view states ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
+        try { await arrowsAndSwitches(lang); } catch (e) { fail('check 7 ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
+        try { await states(lang); } catch (e) { fail('states ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
+        try { await softwarePath(lang); } catch (e) { fail('check 9 ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    }
+    try { await migration(); } catch (e) { fail('check 11', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await calibrationKeys(); } catch (e) { fail('calibration', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await languageSwitch(); } catch (e) { fail('the page language', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await probePanel(); } catch (e) { fail('probe panel', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await probeScenes(); } catch (e) { fail('probe run to the end', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await mirrorButton(); } catch (e) { fail('mirror test', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await noRemind(); } catch (e) { fail('Не напоминать', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    return finish(t0);
+}
+
+let PAGE_TEXT = null;
+function finish(t0) {
+    if (CURRENT) dispose(CURRENT);
+    if (PAGE_TEXT && typeof PAGE_TEXT.missing === 'function') {
+        const all = PAGE_TEXT.missing() || [], miss = all.filter((k) => THEME_NAMES.indexOf(k) < 0);
+        if (all.length > miss.length) info('page_text.missing() lists theme names L() was asked for (they stay Latin, so harmless)', all.filter((k) => THEME_NAMES.indexOf(k) >= 0).join(', '));
+        ok(!miss.length, 'check 10: RU had every key L() was asked for while the Russian page drew (page_text.missing())', miss.slice(0, 30).map((k) => '"' + clip(k) + '"').join(', '));
+    }
+    const n = seenViews.size;
+    report('views', 'every view opens (by the spec\'s Russian words; the English run by the same keys)', n + ' views and states');
+    report('size', 'check 1: no text under 20 px (18 on the developer details and the mirror lines)', counts.texts + ' texts');
+    report('glyph', 'check 2: every character is in its atlas (no "?")');
+    report('latin', 'check 3: Russian page: no Latin but the allowed names');
+    report('cut', 'check 4: nothing cut or past its button');
+    report('target', 'check 5: targets inside the view, high enough, unique, at most 30', counts.targets + ' targets');
+    report('main', 'check 5: the main screen 10 targets (11 with a task) in the spec\'s order, "More" 12, galleries 14 / 13');
+    report('back', 'check 6: "‹ Назад" first on every view, onBack() back to its parent');
+    report('cyrillic', 'check 8: English page: no Cyrillic');
+    report('chips', 'header: no tabs, only the DEMO chips');
+    report('literal', 'L5: every page text drawn literal (page_text.L(), not the kit\'s t())');
+    report('words', 'the spec\'s Russian words where it puts them');
+    issuesOf('target52').slice(0, VERBOSE ? 100 : 8).forEach((x) => info('52-55 px target (chips and Back only)', x.msg + ' [' + x.where.join('; ') + ']'));
+    issuesOf('cutinfo').slice(0, 8).forEach((x) => info('"…" in a list (the kit\'s sheet)', x.msg));
+    ok(!problems.length, 'no errors logged by the page or the engines, no exceptions', problems.slice(0, 12).join('\n    ') + (problems.length > 12 ? '\n    and ' + (problems.length - 12) + ' more' : ''));
+    if (PNG_DIR) {
+        try { fs.mkdirSync(PNG_DIR); } catch (e) { /* there */ }
+        const { Canvas } = require(path.join(KIT, 'canvas.js'));
+        const names = new Set();
+        PNGS.forEach((p) => {
+            if (names.has(p.name)) return;
+            names.add(p.name);
+            try {
+                const cv = new Canvas(p.s.width, p.s.bottom + 8);
+                rec.play(p.s.words, cv);
+                fs.writeFileSync(path.join(PNG_DIR, p.name + '.png'), cv.png());
+            } catch (e) { info('png ' + p.name, e.message); }
+        });
+        info('pictures', names.size + ' in ' + PNG_DIR);
+    }
+    const dt = process.hrtime(t0);
+    console.log('\n' + passed + ' ok, ' + failed + ' failed, ' + skipped + ' skipped (' + (dt[0] + dt[1] / 1e9).toFixed(1) + ' s)');
+    process.exit(failed ? 1 : 0);
+}
+
+if (require.main === module) main().catch((e) => { console.error(e && e.stack || e); process.exit(2); });
+// (for a test of this checker itself: node -e "require('./tools/page_check.js')._")
+else module.exports = { _: { makeWorld, frame, press, pressAt, find, back, clock, toClient, setDrive, waitOp, stepEv, shown, endBack, flush } };

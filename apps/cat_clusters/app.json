@@ -2,7 +2,7 @@
   "id": "cat_clusters",
   "title": "Cat Clusters",
   "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter and a 0-60 timer. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "requires": {
     "cluster-render": "0.8.2",
     "cat-clusters-mirror": "0.2.0"
@@ -27,6 +27,12 @@
     "calibration.js",
     "visible.js",
     "page.js",
+    "page_text.js",
+    "page_views.js",
+    "page_checks.js",
+    "page_status.js",
+    "pick_sheet.js",
+    "hud_probe.js",
     "waze.js",
     "previews.js",
     "sensors.js",
@@ -156,10 +162,6 @@
       "title": "Cat Clusters",
       "buttons": [
         [
-          "BTN_PAGE",
-          "Show HUD"
-        ],
-        [
           "BTN_SETTINGS",
           "All settings"
         ]
@@ -167,6 +169,12 @@
     }
   ],
   "settings": [
+    {
+      "key": "c_on",
+      "label": "Cluster: Show a theme",
+      "type": "bool",
+      "default": true
+    },
     {
       "key": "c_hudLayout",
       "label": "Cluster: Theme",
@@ -866,6 +874,12 @@
     {
       "key": "c_badgeBMW",
       "label": "Cluster: BMW lettering on the badge",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "h_on",
+      "label": "HUD: Show a layout",
       "type": "bool",
       "default": true
     },
@@ -1875,6 +1889,26 @@
       "label": "Start with the car",
       "type": "bool",
       "default": true
+    },
+    {
+      "key": "uiLanguage",
+      "label": "Page language",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "As in iDrive"
+        ],
+        [
+          "ru",
+          "Русский"
+        ],
+        [
+          "en",
+          "English"
+        ]
+      ]
     },
     {
       "key": "demo",

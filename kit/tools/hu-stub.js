@@ -14,6 +14,11 @@
  * presses (ui.rhmi.getByName), the settings sheet is wired as mgu.js wires it, settings persist in
  * dataDir, and the signals stub takes raw values from the emulator (hu.feed). Run as a script it is
  * emu.js's app process:  node kit/tools/hu-stub.js <dist/id> <dataDir>  (IPC messages: runLive below).
+ *
+ * The head unit's display language (HMIContext.currentDisplayLanguage, kit/runtime/hmi-language.js) is
+ * EMU_HMI_LANGUAGE, BMW's name for it (RUSSISCH, ENGLISCH_UK...): set, a package that follows the head unit's
+ * language (built with kit/localization/hmi-locales) hears it at start; unset, it hears nothing (English, as on a
+ * unit that does not answer). hu.displayLanguage(value) (IPC {t:'hmilang', v}) changes it while the app runs.
  */
 const fs = require('fs');
 const path = require('path');
@@ -59,6 +64,7 @@ function headUnit(stage, o) {
         image: (name, cv) => display.present(name, cv, softImage),
         _image: (name, cv) => o.image(name, cv),
         text: async (n, t) => console.log('text', n, JSON.stringify(t)),
+        refreshLanguage: async () => { if (display.refreshLanguage) display.refreshLanguage(); },
         cells: async (n, r, x) => console.log('cells', n, r, JSON.stringify(x)),
         rows: async (n, c) => console.log('rows', n, c),
         visible: async () => {}, enabled: async () => {}, checked: async () => {},
@@ -87,6 +93,10 @@ function headUnit(stage, o) {
         onTap(fn) { display.onTap = fn; },
         sheet: (sh) => display.openSheet(sh),
         hideButton(id) { display.hideButton(id); },
+        // as kit/mgu.js: the controller pushed left with nothing there closes the app's own layer first; the settings
+        // as the Settings tab / button opens them (a stage built by an older kit has neither: back and the button)
+        onBack(fn) { display.onBack = fn; },
+        openSettings() { if (display.openSettings) display.openSettings(); else if (display._click) display._click('BTN_SETTINGS'); },
         onScroll(fn) { display.onScroll = fn; },
         onLayout(fn) { display.onLayout(fn); },
         controller: { grab(on) { display.grab(on); }, onInput(fn) { display.onCcu = fn; } },
@@ -102,6 +112,30 @@ function headUnit(stage, o) {
             } : null,
     };
 
+    // the language (kit/runtime/hmi-language.js, as kit/mgu.js runs it): the app's uiLanguage setting, the head unit's
+    // display language from EMU_HMI_LANGUAGE (a stage built by an older kit has no hmi-language.js: nothing to do)
+    let languages = null, i18n = null;
+    try { languages = require(path.join(kitDir, 'hmi-language')); i18n = require(path.join(kitDir, 'i18n')); } catch (e) { languages = null; }
+    let tellLanguage = null;
+    hu.displayLanguage = (value) => { if (tellLanguage) tellLanguage(value); };
+    const followLanguage = () => {
+        if (!languages) return;
+        languages.followUiLanguage(settings, ui, log);
+    };
+    const followDisplayLanguage = () => {
+        const value = process.env.EMU_HMI_LANGUAGE;
+        if (!languages || !i18n.followsHmi || !value) return;
+        const builders = {
+            async buildTypedProxy() {
+                return {
+                    async init() {}, async waitUntilAvailable() {},
+                    currentDisplayLanguage: { async subscribe(fn) { tellLanguage = fn; }, async getValue() { return value; } },
+                };
+            },
+        };
+        languages.followDisplayLanguage(builders, ui, log).catch((e) => log.warn('HMI display language unavailable: ' + e));
+    };
+
     hu.start = () => {
         const realLoad = Module._load;
         const run = live ? async (impl) => {
@@ -113,12 +147,14 @@ function headUnit(stage, o) {
                 } catch (e) { log.error('background start', e); }
                 if (o.noScreens) { log.info('no screens for this start: running in the background'); return ctx; }
             }
+            followLanguage();
             try { await wireSettings(src, kitDir, spec)(ctx); } catch (e) { log.error('settings screen', e); }
+            followDisplayLanguage();
             try { await impl.start(ctx); } catch (e) { log.error('app start', e); }
             log.info('initialized');
             if (!o.closed) ui.open(main);           // (closed: started in the background, as after the user left it)
             return ctx;
-        } : async (impl) => impl.start(ctx);
+        } : async (impl) => { followLanguage(); followDisplayLanguage(); return impl.start(ctx); };
         Module._load = function (req) {
             if (/kit[\\/]mgu$/.test(req) || req === './kit/mgu') return { run, log: ctx.log, SPEC: spec, Settings };
             return realLoad.apply(this, arguments);
@@ -158,6 +194,8 @@ function liveUi(hu, displayOf, softImage) {
         image: (name, img) => displayOf().present(name, img, softImage),
         // the slim bar mirrors a bar button's text (as mgu.js Ui.text)
         text: async (n, t, row, cell) => { if (!row && (!cell || cell === 'Text')) displayOf().label(n, t); },
+        // the language changed (mgu.js Ui.refreshLanguage): the kit's screen again (the HMI's cells are not drawn here)
+        refreshLanguage: async () => { const d = displayOf(); if (d.refreshLanguage) d.refreshLanguage(); },
         cells: async () => {}, rows: async () => {}, selected: async () => {},
         visible: async () => {}, enabled: async () => {}, checked: async () => {},
         onClick: (n, fn) => comp(n).on('action', (ev) => {
@@ -285,7 +323,8 @@ const DEFL = { 0: 'MITTELSTELLUNG', 1: 'NORD_KURZ_GEDRUECKT', 4: 'OST_KURZ_GEDRU
  * {t:'screens', stack}, {t:'focus', id} (the HMI's focus, controller not grabbed), {t:'soft', name, png}
  * (a frame for the HMI's own image: the software path), {t:'loaded'} (the app's modules are read). From it: {t:'tap', x, y}
  * (a tap the HMI got: its bar buttons), {t:'reconnect'} (the renderer's caps changed), {t:'set', k, v}, {t:'sig', mode, v},
- * {t:'ccu', ev, grabbed}, {t:'click', id}, {t:'hmi', a: 'back'|'home'|'open', screen}.
+ * {t:'ccu', ev, grabbed}, {t:'click', id}, {t:'hmi', a: 'back'|'home'|'open', screen}, {t:'hmilang', v} (the head unit's
+ * display language: EMU_HMI_LANGUAGE above).
  */
 function runLive(stage, dataDir) {
     const send = (m) => { if (process.connected) process.send(m); };
@@ -392,6 +431,7 @@ function runLive(stage, dataDir) {
         } else if (m.t === 'click') ui.comp(m.id).emit('action', {});
         else if (m.t === 'tap') hmiTap(Number(m.x), Number(m.y));
         else if (m.t === 'reconnect') reconnect();
+        else if (m.t === 'hmilang') hu.displayLanguage(m.v);
         else if (m.t === 'hmi') {
             if (m.a === 'back') back();
             else if (m.a === 'home') ui.home();

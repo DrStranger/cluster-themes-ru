@@ -13,11 +13,11 @@ The RHMI layout (application.xml + uiDescription.json) is GENERATED from the
 "screens" + "settings" in app.json, using only widget templates that BMW's own
 apps use on this firmware (see reference/rhmi-widget-cells.md).
 """
-import gzip, json, os, re, shutil, sys, tarfile, tempfile, uuid
+import base64, gzip, json, os, re, shutil, sys, tarfile, tempfile, uuid, zlib
 from xml.sax.saxutils import escape
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pack_data  # noqa: E402
-from localize import unicode_resources, localize_spec, load_locale, languages, credit, credit_name
+from localize import unicode_resources, localize_spec, load_locale, languages, credit, credit_name, discover_hmi_locales, text as localize_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -500,9 +500,76 @@ def build_start_widget(spec, app_id, icon_src, out, pkg_out=None):
     return {'component': comp, 'layout': ui['containers']['500']['components'][str(WIDGET_COMPONENT_ID)]['cells']['Widget']['value']}
 
 
+def _empty_box(size, code, alphas):
+    """The glyph of code in an atlas size is an empty box: the font's .notdef baked in its place (the label and bold
+    atlases have the arrows U+2190-2193, U+2715 and U+2502 so). Its ink's four sides lit, nothing inside."""
+    g = size['glyphs'].get(str(code))
+    if not g or not g[2] or not g[3]:
+        return False
+    key = id(size)
+    if key not in alphas:
+        alphas[key] = zlib.decompress(base64.b64decode(size['alpha']))
+    a, width = alphas[key], size['atlasW']
+    gx, gy, gw, gh = g[0], g[1], g[2], g[3]
+
+    def lit(x, y):
+        return a[(gy + y) * width + gx + x] > 96
+    ink = [(x, y) for y in range(gh) for x in range(gw) if lit(x, y)]
+    if not ink:
+        return False
+    x0, x1 = min(x for x, _ in ink), max(x for x, _ in ink)
+    y0, y1 = min(y for _, y in ink), max(y for _, y in ink)
+    if x1 - x0 < 5 or y1 - y0 < 5:
+        return False
+    sides = [[lit(x, y0) for x in range(x0, x1 + 1)], [lit(x, y1) for x in range(x0, x1 + 1)],
+             [lit(x0, y) for y in range(y0, y1 + 1)], [lit(x1, y) for y in range(y0, y1 + 1)]]
+    inside = [lit(x, y) for y in range(y0 + 2, y1 - 1) for x in range(x0 + 2, x1 - 1)]
+    return all(sum(side) > 0.8 * len(side) for side in sides) and bool(inside) and sum(inside) < 0.05 * len(inside)
+
+
+def check_catalog_glyphs(font_dir, catalogs):
+    """Every character of every catalog's texts is in one of the packaged atlases, at each of its sizes, as a real glyph:
+    else the app would draw '?' for it (kit/runtime/fonts.js), or an empty box where the atlas has the font's .notdef
+    (the arrows and the cross of the label and bold atlases). Raises ValueError naming them (from the upstream MGU App
+    Kit; Cyrillic: kit/tools/add_glyphs.py)."""
+    atlases = []
+    for atlas in sorted(os.scandir(font_dir), key=lambda entry: entry.name):
+        if atlas.name.endswith('.json'):
+            with open(atlas.path, encoding='utf-8') as file:
+                atlases.append((atlas.name[:-5], json.load(file)['sizes']))
+    alphas, known = {}, {}
+
+    def used(name, char):
+        # the supplemental atlases draw only their own script (fonts.js get())
+        return {'cjk': re.match(r'[\u3000-\u9fff\uff00-\uffef]', char), 'cyrillic': re.match(r'[\u0400-\u04ff]', char)}.get(name, True)
+
+    def drawn(char):
+        if char not in known:
+            code, mine = ord(char), [sizes for name, sizes in atlases if used(name, char)]
+            known[char] = (any(all(str(code) in size['glyphs'] for size in sizes) for sizes in mine) and
+                           (code < 128 or not any(_empty_box(size, code, alphas) for sizes in mine for size in sizes)))
+        return known[char]
+    for language, words in catalogs.items():
+        chars = {char for word in words.values() for char in word if char not in '\r\n\t'}
+        missing = sorted(char for char in chars if not drawn(char))
+        if missing:
+            glyphs = ', '.join('%r (U+%04X)' % (char, ord(char)) for char in missing)
+            raise ValueError('%s catalog needs glyphs missing from the packaged atlases, or drawn there as an empty box: %s' % (language, glyphs))
+
+
 def build(app_id, language='en'):
     spec = json.load(open(os.path.join(APPS, app_id, 'app.json'), encoding='utf-8'))
     spec = localize_spec(spec, language)
+    # the default package follows the head unit's display language: it carries the catalogs that have a descriptor in
+    # kit/localization/hmi-locales/ (locale.json hmiStrings, the HMI's string bundles of those locales translated)
+    hmi_locales = discover_hmi_locales() if language == 'en' else {}
+    if language == 'en' and not hmi_locales and len(languages()) > 1 and not os.path.isdir(os.path.join(ROOT, 'kit', 'localization', 'hmi-locales')):
+        # a partial copy of the repository (the Store downloads only the app, mgu-repo.json's build.shared and this
+        # script): without the descriptors the package would silently stay English on a Russian head unit. Failing
+        # here, the Store builds again from the whole repository.
+        raise SystemExit('%s: kit/localization/hmi-locales is missing (a partial copy of the repository? mgu-repo.json '
+                         'apps.build.shared must list kit/localization): the package would not follow the head unit\'s '
+                         'language' % app_id)
     spec.setdefault('id', app_id)
     ver = spec['version']
     stage = os.path.join(DIST, app_id)
@@ -512,6 +579,12 @@ def build(app_id, language='en'):
     os.makedirs(os.path.join(src, 'config'))
     os.makedirs(os.path.join(src, 'node_modules', 'oap-sdk'))
 
+    if hmi_locales:
+        spec.setdefault('signals', {})['de.bmw.infotainment.hmi.hmicontext.HMIContext'] = {
+            '_instances': ['HMI_CID'],
+            '_optional': 'following the head unit display language',
+            'currentDisplayLanguage': 'rs',
+        }
     manifest = manifest_for(json.loads(json.dumps(spec)))
     missing = fit_to_unit(manifest, spec)
     for what, loses in missing.items():
@@ -597,18 +670,21 @@ def build(app_id, language='en'):
             p = os.path.join(src, 'javascript', 'kit', 'locales', name)
             if os.path.exists(p):
                 os.remove(p)
-    if language == 'ru':
-        shutil.copy(os.path.join(KIT, 'localization', 'fonts', 'cyrillic-ru.json'),
-                    os.path.join(src, 'javascript', 'kit', 'fonts', 'cyrillic.json'))
+    cyrillic = os.path.join(KIT, 'localization', 'fonts', 'cyrillic-ru.json')
+    if language == 'ru' and os.path.isfile(cyrillic):
+        # (the upstream kit's Russian atlas; this kit's label and bold have the Cyrillic letters themselves)
+        shutil.copy(cyrillic, os.path.join(src, 'javascript', 'kit', 'fonts', 'cyrillic.json'))
     if language == 'zh-CN':
         # Diagnostic glyphs are Chinese-only; keep the English runtime atlas intact.
         if app_id == 'dtc_scanner':
             shutil.copy(os.path.join(KIT, 'localization', 'fonts', 'diagnostic-zh-CN.json'),
                         os.path.join(src, 'javascript', 'kit', 'fonts', 'cjk.json'))
-    if credit(language):
-        # The translation credit in the installed entry code, as plain comments.
+    credits = [credit(tag) for tag in (list(hmi_locales) or [language])]
+    comments = [line for entry_credit in credits if entry_credit for line in entry_credit['comment']]
+    if comments:
+        # Credit every translation bundled with the app, as plain comments in the installed entry code.
         entry = os.path.join(src, 'javascript', 'app.js')
-        comment = ''.join('// %s\n' % line for line in credit(language)['comment'])
+        comment = ''.join('// %s\n' % line for line in comments)
         with open(entry, 'rb') as file:
             body = file.read()
         with open(entry, 'wb') as file:
@@ -617,6 +693,13 @@ def build(app_id, language='en'):
     rt_spec['stateIds'] = state_ids
     json.dump(rt_spec, open(os.path.join(src, 'javascript', 'kit', 'app-spec.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
     locale = {'language': language, 'strings': load_locale(language)}
+    if hmi_locales:
+        locale['hmiStrings'] = dict(en=locale['strings'])
+        locale['hmiStrings'].update({tag: load_locale(tag) for tag in hmi_locales})
+        check_catalog_glyphs(os.path.join(src, 'javascript', 'kit', 'fonts'), locale['hmiStrings'])
+        locale['hmiLanguages'] = {
+            name: tag for tag, resources in hmi_locales.items() for name in resources['hmiLanguages']
+        }
     if credit(language):
         locale['credit'] = credit(language)['corner']
     json.dump(locale, open(os.path.join(src, 'javascript', 'kit', 'locale.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
@@ -651,8 +734,13 @@ def build(app_id, language='en'):
     json.dump(pj, open(os.path.join(pr, 'application.json'), 'w', encoding='utf-8', newline='\n'), indent=2)
     open(os.path.join(pr, 'uiDescriptions', 'ID7', 'application.xml'), 'w', encoding='utf-8', newline='\n').write(xml)
     json.dump(uidesc, open(os.path.join(pr, 'uiDescriptions', 'ID7', 'uiDescription.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
-    for lang in LANGS:
-        json.dump(strings, open(os.path.join(pr, 'variantGroups', 'Common', 'texts', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
+    bundles = dict.fromkeys(LANGS, strings)
+    for tag, resources in hmi_locales.items():
+        words = locale['hmiStrings'][tag]
+        translated = {key: localize_text(value, words) for key, value in strings.items()}
+        bundles.update(dict.fromkeys(resources['rhmiLocales'], translated))
+    for lang, bundle in bundles.items():
+        json.dump(bundle, open(os.path.join(pr, 'variantGroups', 'Common', 'texts', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
     make_icon(spec, os.path.join(pr, 'variantGroups', 'Common', 'images', icon))
 
     ir = os.path.join(stage, 'rhmiData')
@@ -668,8 +756,8 @@ def build(app_id, language='en'):
     json.dump(ij, open(os.path.join(ir, 'application.json'), 'w', encoding='utf-8', newline='\n'), separators=(',', ':'))
     open(os.path.join(ir, 'uiDescription', 'application.xml'), 'w', encoding='utf-8', newline='\n').write(xml)
     json.dump(uidesc, open(os.path.join(ir, 'uiDescription', 'uiDescription.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
-    for lang in LANGS:
-        json.dump(strings, open(os.path.join(ir, 'strings', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
+    for lang, bundle in bundles.items():
+        json.dump(bundle, open(os.path.join(ir, 'strings', lang + '.json'), 'w', encoding='utf-8', newline='\n'), ensure_ascii=False)
     shutil.copy(os.path.join(pr, 'variantGroups', 'Common', 'images', icon), os.path.join(ir, 'resources', icon))
     if spec.get('startWidget'):
         info = build_start_widget(spec, app_id, os.path.join(ir, 'resources', icon), os.path.join(stage, 'rhmiDataStartWidget'),

@@ -2,6 +2,7 @@
 # Translation by: 抖音 小白科技杂物社 / BiliBili 小白151 / GitHub JackieZ123430
 import copy
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -28,14 +29,33 @@ def languages():
     return ['en'] + sorted(p.stem for p in LOCALES.glob('*.json') if p.stem != 'en')
 
 
+def discover_hmi_locales():
+    """The catalogs the default (en) package carries to follow the head unit's display language: each
+    kit/localization/hmi-locales/<tag>.json ({"hmiLanguages": BMW's names, "rhmiLocales": the HMI's string
+    bundles}) that has a catalog kit/runtime/locales/<tag>.json. From the upstream MGU App Kit (d54fb2c)."""
+    descriptors = ROOT / 'kit/localization/hmi-locales'
+    return {
+        path.stem: json.loads(path.read_text(encoding='utf-8'))
+        for path in sorted(descriptors.glob('*.json'))
+        if (LOCALES / path.name).is_file()
+    }
+
+
 def load_locale(language):
     if language not in languages():
         raise ValueError('Unknown language: ' + language)
     return {} if language == 'en' else json.loads((LOCALES / (language + '.json')).read_text(encoding='utf-8'))
 
 
+# "50 L", "-20 px": a number and a unit the catalog translates (as t() in kit/runtime/i18n.js)
+NUMBER_UNIT = re.compile(r'^(\s*[-+]?\d+(?:[.,]\d+)?\s)(\S+)(\s*)$')
+
+
 def text(value, words):
     s = str(value)
+    unit = NUMBER_UNIT.match(s)
+    if s not in words and unit and unit.group(2) in words:
+        s = unit.group(1) + words[unit.group(2)] + unit.group(3)
     return words.get(s, s).replace(' (default)', ' ' + words.get('(default)', '(default)'))
 
 

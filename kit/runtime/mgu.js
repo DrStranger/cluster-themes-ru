@@ -11,7 +11,7 @@
  *     },
  *   });
  *
- * ctx = { app, ui, settings, log, theme(), signals, spec, dataDir }
+ * ctx = { app, ui, settings, log, theme(), signals, spec, dataDir, ... } (the rest: runInner below)
  *
  * The screens / component names come from the app's app.json (see
  * kit/tools/build.py, which generates the RHMI layout from it). Every screen
@@ -24,6 +24,8 @@ const { OnlineApp, logging } = require('oap-sdk');
 const themes = require('./themes');
 const { Display } = require('./display');
 const { HmiText } = require('./hmi-text');
+const { followsHmi } = require('./i18n');
+const languages = require('./hmi-language');
 const { listSheet } = require('./sheet');
 
 const sdkLog = logging.getSDKLogger();
@@ -167,13 +169,47 @@ class Ui {
     text(name, text, row, cell) {
         const c = this.comp(name);
         if (c && !row && (!cell || cell === 'Text') && this.display) this.display.label(name, text);   // slim bar mirrors it
-        return c ? this._try('text ' + name, this._cnText.set(c, name, row || 0, cell || 'Text', text)) : Promise.resolve();
+        return c ? this._writeText('text ' + name, c, name, row || 0, cell || 'Text', text) : Promise.resolve();
     }
     /** Set several cells of one row: ui.cells('LIST', 3, { Text1stCol: 'a', Text2ndCol: 'b' }) */
     cells(name, row, obj) {
         const c = this.comp(name);
         if (!c) return Promise.resolve();
-        return Promise.all(Object.keys(obj).map((k) => this._try('cell ' + name + '.' + k, this._cnText.set(c, name, row, k, obj[k]))));
+        return Promise.all(Object.keys(obj).map((k) => this._writeText('cell ' + name + '.' + k, c, name, row, k, obj[k])));
+    }
+    /**
+     * A text cell's value goes through t() (hmi-text.js). Where the language can change while the app runs (a package
+     * that follows the head unit's language, or an app with the uiLanguage setting: trackText), each cell keeps its
+     * last value, to be written again in the new language (refreshLanguage); one cell's writes go one after another.
+     */
+    _writeText(label, component, name, row, cell, value) {
+        const write = () => this._cnText.set(component, name, row, cell, value);
+        if (!this._translatedCells) return this._try(label, write());
+        const key = JSON.stringify([name, row, cell]);
+        const entry = this._translatedCells.get(key) || { pending: Promise.resolve() };
+        entry.write = write;
+        this._translatedCells.set(key, entry);
+        return this._queueText(label, entry);
+    }
+    _queueText(label, entry) {
+        // The Unicode bundle write may still be in flight when a newer value or language arrives. A write the HMI
+        // does not answer holds the next one 4 s at most.
+        const next = () => {
+            let timer;
+            const late = new Promise((res) => { timer = setTimeout(res, 4000); });
+            return Promise.race([Promise.resolve().then(() => entry.write()), late])
+                .then((v) => { clearTimeout(timer); return v; }, (e) => { clearTimeout(timer); throw e; });
+        };
+        entry.pending = entry.pending.catch(() => {}).then(next);
+        return this._try(label, entry.pending);
+    }
+    /** Keep the text cells' values from now on, for refreshLanguage. */
+    trackText() { if (!this._translatedCells) this._translatedCells = new Map(); }
+    /** The language changed (hmi-language.js): the kit's screen and the HMI's text cells again. */
+    refreshLanguage() {
+        if (this.display) this.display.refreshLanguage();
+        if (!this._translatedCells) return Promise.resolve();
+        return Promise.all(Array.from(this._translatedCells, (kv) => this._queueText('translate ' + kv[0], kv[1])));
     }
     /** Selected row of a drop-down menu. */
     selected(name, row) {
@@ -537,6 +573,10 @@ async function runInner(impl) {
     const ui = new Ui(app);
     const display = new Display(ui, log, SPEC, settings, () => themes.theme(settings.get('theme')));
     ui.display = display;
+    // the language can change while the app runs: the head unit's (a package with other catalogs, i18n followsHmi) or
+    // the app's own setting "uiLanguage" over it (hmi-language.js)
+    if (followsHmi || settings.item(languages.SETTING)) ui.trackText();
+    languages.followUiLanguage(settings, ui, log);
     const ctx = {
         app, ui, settings, log, spec: SPEC, dataDir: DATA_DIR, display, widget, background,
         signals: require('./signals'),
@@ -562,6 +602,14 @@ async function runInner(impl) {
         sheet(sh) { return display.openSheet(sh); },
         /** hideButton(id): leave bar button id out where the kit runs the screen (its job is on the page there). */
         hideButton(id) { display.hideButton(id); },
+        /**
+         * onBack(fn): the controller pushed left with no place left of the one it is on, where the kit runs the screen:
+         * fn() returns true when it closed a layer of the app's own (a sub-page, a picker; the page is drawn again),
+         * else the app's screen closes as before (the HMI's back).
+         */
+        onBack(fn) { display.onBack = fn; },
+        /** openSettings(): the settings, as the Settings tab or button opens them (over the page, else the HMI's screen). */
+        openSettings() { display.openSettings(); },
         /**
          * onScroll(fn): fn(dy) scrolls a page drawn with cv.scroll = true by dy px (+ = further down), from a
          * finger dragged on it or the controller turned while on it; returns false when already at that end.
@@ -721,6 +769,11 @@ async function runInner(impl) {
         .map((s) => ui.comp(s.name)).filter((st) => st && st.updateResources)
         .map((st) => st.updateResources())), 4000);
     await step('settings screen', wireSettings(ctx), 3000);
+    if (followsHmi) {
+        // the head unit's display language (HMIContext), at start and on each change; English until it answers
+        Promise.resolve().then(() => languages.followDisplayLanguage(require('oap-sdk').someipBuilders, ui, log))
+            .catch((e) => log.warn('HMI display language unavailable: ' + e));
+    }
     if (impl && impl.start) await step('app start', Promise.resolve().then(() => impl.start(ctx)), 5000);
     await app.initialized();
     log.info('initialized (start reason ' + app.startReason + ')');

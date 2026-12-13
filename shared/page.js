@@ -1,1049 +1,791 @@
 'use strict';
 /**
- * page.js - Cat Clusters' own centre-screen page, in place of BMW's plain settings list.
- * Look: design/settings-mock-v2.png (approved Nov 7 2026): near-black with a soft blue glow, a rail of
- * tabs on the left (icon, name, current value), glass cards, BMW blue for what is on.
- *
- * Drawn on the kit's canvas screen (kit/runtime/display.js): on the Store's renderer it fills the screen at
- * up to 60 fps and every tap or controller press lands on a target (cv.target); without the renderer the
- * same drawing goes to the HMI as a picture. The kit's own Settings sheet (bar button) stays as the fallback.
- *
- * One page for the app's two engines (two HudApp in one process, apps/cat_clusters/main.js), one section each:
+ * page.js - Cat Clusters' own centre-screen page (docs: the simple interface, ui_spec 3): one main screen for both
+ * displays, everything else behind one door, More.
  *
  *   new Page(ctx, [
  *       { id: 'cluster', name: 'Cluster', hud, settings, cfg },   // hud: its HudApp (null: it failed to start)
  *       { id: 'hud', name: 'HUD', hud, settings, cfg },           // settings: its SettingsView (settings_view.js)
  *   ]).start();
- *   cfg = {
- *       title, what: 'cluster' | 'HUD',
- *       look: { name: 'Themes', style: 'hero' | 'cards', tags: { gt3: 'race dash', ... } },
- *       tabs: ['look', 'readouts', 'badge', 'map', 'alerts', 'gmeter', 'settings'],
- *       settings: ['units', 'clock', ...],          // the Settings tab's rows, in order
- *       modeCheck: ['HMI', 'MDrive', ...],          // the drive mode check's candidates (settingsTab)
- *   }
  *
- * The section is picked with the header's tabs "Cluster" / "HUD" (G.frame; a tap or the controller calls
- * ctx.onTab) and, where the HMI's own bar shows (standard layout, the picture path), with its BTN_PAGE ("Show
- * HUD" / "Show cluster"). Each section reads and writes its settings through its engine's view, so the keys
- * here are the engine's own ones ("hudLayout", not "c_hudLayout"). With one engine left there are no tabs and
- * no BTN_PAGE: the page is that engine's alone, as before the merge.
+ * The main screen: a line of state (page_status.js), a card per display (its picture, the arrows change the theme at
+ * once, the picture opens the gallery, an on / off switch), the map in the theme, and More. More's tiles open the
+ * sub-pages (page_views.js) and Checks (page_checks.js); the last one opens the kit's own settings list.
  *
- * Theme pictures: previews.js (shot on the bench by tools/previews.py; the centre screen can't draw our
- * cluster-render themes live). Plain Node 8 (the car's 8.16.2).
+ * Views are a stack here: main > gallery | More > sub-page > (gallery | badge | calibration | details); a list of
+ * choices (picker) or a question (confirm) goes over any view. "‹ Back" is each view's first place (the HMI's own
+ * back arrow always closes the app); the controller pushed left with nothing left of it closes the top layer
+ * (ctx.onBack), and on the main screen leaves the app as BMW's screens do. A long list (time zone, tank) is a sheet of
+ * the kit's (pick_sheet.js).
+ *
+ * Drawn on the kit's canvas screen (kit/runtime/display.js). Where the kit runs the screen (mgu-render with touch:
+ * cv.own) every tap or press lands on a target (cv.target), in the order they are drawn. Without it the same drawing
+ * goes to the HMI as a picture: the main screen only, without the arrows, switches, More and tasks, and a line saying
+ * the HMI's "All settings" button under it changes things.
+ *
+ * Every text is drawn literal:true in the page's own words (page_text.js L(), English keys; the kit's t() would turn
+ * the theme "Redline" into a Russian word). this.cuts counts the texts cut to fit in the last frame (tools/page_check.js).
+ * Theme pictures: previews.js. Plain Node 8 (the car's 8.16.2).
  */
 const G = require('./kit/gauges');
 const themes = require('./kit/themes');
 const previews = require('./previews');
-const sensors = require('./sensors');
-const visible = require('./visible');
-const badges = require('./badges');
-const tz = require('./tz');
+const PT = require('./page_text');
+const views = require('./page_views');
+const checks = require('./page_checks');
+const PageStatus = require('./page_status');
+const { pickSheet } = require('./pick_sheet');
 
+const L = PT.L;
 const W = 1600, H = 520;
 const A = G.withAlpha;
 const C = {
-    bg: '#05070a', glow: '#0d1a2e', text: '#eef2f8', dim: '#8a96a8', label: '#6f7b8f', line: '#ffffff12',
-    blue: '#2b7fff', blueHi: '#5aa2ff', blueDeep: '#1c69d4', live: '#7fd3a0', off: '#c3cad6',
+    bg: '#05070a', glow: '#0d1a2e', text: '#eef2f8', dim: '#8a96a8', label: '#7d899c', line: '#ffffff14',
+    blue: '#2b7fff', blueHi: '#5aa2ff', blueDeep: '#1c69d4', live: '#7fd3a0', off: '#c3cad6', amber: '#f0a830',
+    green: '#3ddc84', red: '#ff5a4e',
 };
-const RAIL = { x: 16, y: 54, w: 252, h: 66, gap: 8 };
-const RAIL7 = { x: 16, y: 54, w: 252, h: 58, gap: 6 };     // seven tabs or more: a little shorter, so they fit
-const CX = 300, CR = 1584, CW = CR - CX;
-const MODES = [['inComfort', 'Comfort'], ['inSport', 'Sport'], ['inEco', 'Eco Pro']];
-// a plug-in hybrid's own (the cluster's; shown once the car has sent a plug-in hybrid mode, or one is set)
-const PHEV_MODES = [['inHybrid', 'Hybrid'], ['inElectric', 'Electric']];
-const PHEV_KEY = { hybrid: 'inHybrid', electric: 'inElectric' };
+const SZ = { phrase: 28, tail: 22, head: 26, name: 28, row: 24, value: 24, note: 22, label: 20, tag: 20, dev: 18 };
+const X0 = 16, X1 = 1584;
+const BODY = 292;                      // a sub-page's body: x 292..1584 (left of it: Back, the title and a hint)
+// the drive modes: the setting, the name as on the console, the car's name for it (hud.js driveMode / drivePhev)
+const MODES = [['inComfort', 'COMFORT', 'comfort'], ['inSport', 'SPORT', 'sport'], ['inEco', 'ECO PRO', 'eco']];
+const PHEV_MODES = [['inHybrid', 'HYBRID', 'hybrid'], ['inElectric', 'ELECTRIC', 'electric']];
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
-const TAB = {
-    look: { icon: 'screen' },
-    readouts: { name: 'Readouts', icon: 'lines' },
-    position: { name: 'Position', icon: 'move' },
-    map: { name: 'Map', icon: 'map' },
-    badge: { name: 'Badge', icon: 'badge' },
-    alerts: { name: 'Alerts', icon: 'alert' },
-    gmeter: { name: 'G-meter', icon: 'gmeter' },
-    colours: { name: 'Colours', icon: 'colour' },
-    settings: { name: 'Settings', icon: 'cog' },
-};
-// what each section keeps while the other shows (Page.view): its rail tab, Readouts' layout, slot and sensor group, Badge's series
-const SECTION = ['tab', 'slotLayout', 'slot', 'cat', 'series'];
+const PHEV_KEY = { hybrid: 'inHybrid', electric: 'inElectric' };
+const CALS = ['grid', 'mapcal', 'wincal'];      // the calibration pictures (More > Checks > Calibration)
+const MODE_NAME = { inComfort: 'COMFORT', inSport: 'SPORT', inEco: 'ECO PRO', inHybrid: 'HYBRID', inElectric: 'ELECTRIC' };
+const TONE = { fault: C.amber, task: C.amber, demo: C.blueHi, wait: C.blueHi, map: C.amber, ok: C.green, off: C.dim };
 
 // the kit's own chrome (header, bar, Settings sheet) in BMW blue, to match the page
 Object.assign(themes.THEMES.m_tricolour, { sel: C.blue, selText: '#ffffff', accent2: C.blueHi, bg: C.bg });
 
+const VIEWS = Object.assign({}, views.VIEWS, checks.VIEWS);
+
 class Page {
-    /**
-     * engines: the cluster's, then the HUD's (see the top). One whose hud is null failed to start: it is left out,
-     * and the page shows the other alone.
-     */
+    /** engines: the cluster's, then the HUD's (see the top). One whose hud is null failed: its card says so. */
     constructor(ctx, engines) {
         this.ctx = ctx;
-        this.engines = (engines || []).filter((e) => e && e.hud).map((e) => ({
-            id: e.id, name: e.name || (e.id === 'cluster' ? 'Cluster' : 'HUD'), hud: e.hud,
-            // (the view main.js gave the engine itself: the page and the engine read the same keys)
-            settings: e.settings || e.hud.ctx.settings,
-            cfg: Object.assign({ what: e.id === 'cluster' ? 'cluster' : 'HUD', title: ctx.spec && ctx.spec.title }, e.cfg),
-        }));
-        this.sel = 0;                    // the section shown: its index in this.engines (and its header tab)
-        // each section's own place on the page (SECTION), kept while the other one shows (view)
-        this.st = this.engines.map((e) => ({ tab: e.cfg.tabs[0], slotLayout: null, slot: null, cat: sensors.CATS[0], series: null }));
-        this.tab = null;                 // the rail's tab shown
-        this.slotLayout = null;          // Readouts: the layout whose slots are edited (null: the one showing)
-        this.slot = null;                // Readouts: the slot picked (its id)
-        this.cat = sensors.CATS[0];      // Readouts: the sensor group shown
-        this.series = null;              // Badge: the series shown (null: the picked model's)
-        if (this.st.length) SECTION.forEach((k) => { this[k] = this.st[0][k]; });
-        this.picker = null;              // { key, title } while a list of choices is open over the page
-        this.confirm = null;             // { title, lines, yes, run } while a question is open over the page
+        this.E = {};
+        (engines || []).filter(Boolean).forEach((e) => {
+            const id = e.id === 'cluster' ? 'cluster' : 'hud';
+            this.E[id] = {
+                id, name: e.name || (id === 'cluster' ? 'Cluster' : 'HUD'), hud: e.hud || null,
+                settings: e.settings || (e.hud && e.hud.ctx && e.hud.ctx.settings) || null,
+                cfg: e.cfg || {},
+            };
+        });
+        this.order = ['cluster', 'hud'].filter((id) => this.E[id]);
+        this.live = this.order.map((id) => this.E[id]).filter((e) => e.hud);
+        this.stack = [{ v: 'main' }];
+        this.picker = null;              // { title, options: [[value, label]], value, set } over the view
+        this.confirm = null;             // { title, lines, yes, no, run, onNo } over the view
         this.loop = null;
-        this.pageLabel = null;           // BTN_PAGE's text as last set
-        const screens = (ctx.spec && ctx.spec.screens) || [];
-        this.hasPageBtn = screens.some((s) => (s.buttons || []).some((b) => b[0] === 'BTN_PAGE'));
+        this.gpu = false;                // the last frame was drawn where the kit runs the screen
+        this.cuts = 0; this.cutList = [];
+        this.status = new PageStatus(this);
+        this.probe = null;               // hud_probe.js, made by Checks when first opened
+        this.mirrorMsg = null;           // block A's answer: { key, arg, at }
     }
-
-    /** The section shown: its engine entry, HudApp and page config. */
-    get eng() { return this.engines[this.sel]; }
-    get hud() { return this.eng.hud; }
-    get cfg() { return this.eng.cfg; }
 
     start() {
         const ctx = this.ctx;
-        if (!this.engines.length) { ctx.log.error('page: no engine to show'); return; }
+        if (!this.live.length) { ctx.log.error('page: no engine to show'); return; }
         this.loop = ctx.loop('MAIN', 10, () => this.render());
         // the kit's whole store: a change to either engine's keys, or to a shared one, redraws
         ctx.settings.onChange(() => this.kick());
-        ctx.onLayout(() => { this.pageButton(); this.kick(); });
-        this.engines.forEach((e) => e.hud.onStatus(() => this.kick()));
-        // the header's tabs (one per engine; Settings after them is the kit's own)
-        ctx.onTab((i) => this.view(i));
-        if (this.hasPageBtn) {
-            if (this.engines.length > 1) ctx.ui.onClick('BTN_PAGE', () => this.view((this.sel + 1) % this.engines.length));
-            // (its text again too: an earlier one may not have reached the HMI, ui.text only logs that)
-            if (ctx.ui.onVisible) ctx.ui.onVisible((name, v) => { if (name === 'MAIN' && v) { this.pageLabel = null; this.pageButton(); } });
-            this.pageButton();
-        }
+        // the frame moved, or the language changed (display.refreshLanguage calls it too): drawn again
+        if (ctx.onLayout) ctx.onLayout(() => this.kick());
+        this.live.forEach((e) => { if (e.hud.onStatus) e.hud.onStatus(() => this.kick()); });
+        // the settings are More's last tile here: no Settings tab of the kit's where it runs the screen (the HMI's
+        // bar keeps its "All settings" button on the picture path)
+        if (ctx.hideButton) ctx.hideButton('BTN_SETTINGS');
+        if (ctx.onBack) ctx.onBack(() => this.back());
+        // the screen closed (the app left, another screen over it): a HUD probe step never runs on unseen
+        if (ctx.ui && ctx.ui.onVisible) ctx.ui.onVisible((name, v) => { if (name === 'MAIN' && !v && this.probe) this.probe.stop(); });
+        this.status.start();
         this.render();
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
-
-    /**
-     * Show section i: its rail tab and picks as they were left. An open list or question closes: its key and its
-     * answer belong to the engine it was opened for (the same key names the other engine's own setting).
-     */
-    view(i) {
-        if (!(i >= 0 && i < this.engines.length)) return;
-        if (i !== this.sel) {
-            const was = this.st[this.sel], now = this.st[i];
-            SECTION.forEach((k) => { was[k] = this[k]; this[k] = now[k]; });
-            this.sel = i;
-            this.picker = null; this.confirm = null;
-            this.pageButton();
-        }
-        this.kick();
-    }
-
-    /**
-     * BTN_PAGE, in the HMI's own bar (standard layout, the picture path; where the kit runs the screen its bar
-     * leaves page buttons out and the header's tabs do this): it names the other section. With one engine it is
-     * hidden there. ctx.hideButton only touches the kit's own bar, which never shows BTN_PAGE anyway, so this sets
-     * the HMI's Visible; the kit makes every bar button visible again when it hands the bar back to the HMI
-     * (display.js _hmiBar, then a layout change), so it runs on each layout change and each time the screen opens.
-     */
-    pageButton() {
-        if (!this.hasPageBtn) return;
-        const ui = this.ctx.ui;
-        try {
-            if (this.engines.length < 2) { ui.visible('BTN_PAGE', false); return; }
-            const next = this.engines[(this.sel + 1) % this.engines.length];
-            const text = 'Show ' + (next.id === 'cluster' ? 'cluster' : next.name);
-            if (text !== this.pageLabel) { this.pageLabel = text; ui.text('BTN_PAGE', text); }
-        } catch (e) { this.ctx.log.warn('page button: ' + e); }
-    }
-
-    /* ---------- settings (the section's engine: its own keys and the shared ones) ---------- */
-    get(k) { return this.hud.setting(k); }
-    set(k, v) { const s = this.eng.settings; if (s.get(k) !== v) s.set(k, v); this.kick(); }
-    item(k) { return this.eng.settings.item(k); }
-    /** A setting's name on a row: the view has taken "Cluster: " / "HUD: " off its label; the first letter up. */
-    labelOf(k) {
-        const s = this.item(k), l = String((s && s.label) || k);
-        return l.charAt(0).toUpperCase() + l.slice(1);
-    }
-    optLabel(k, v) {
-        const s = this.item(k), o = s && (s.options || []).find((x) => x[0] === v);
-        return o ? o[1] : String(v);
-    }
-    /** a layout's short name: "Off (BMW's own cluster)" -> "BMW's own" */
-    layoutName(v) { return v === 'off' ? "BMW's own" : v === 'same' ? 'Same' : this.optLabel('hudLayout', v); }
-    /** The drive mode cells: Comfort, Sport, Eco Pro, and Hybrid / Electric on a plug-in hybrid (the cluster's). */
-    modes() {
-        const phev = this.item('inHybrid') && (this.hud.phevSeen || this.get('inHybrid') !== 'same' || this.get('inElectric') !== 'same');
-        return phev ? MODES.concat(PHEV_MODES) : MODES;
-    }
-    /** The key of the cell the car is in now: Hybrid / Electric when that has its own theme, else the drive mode's. */
-    nowKey() {
-        const pk = PHEV_KEY[this.hud.drivePhev];
-        return pk && this.item(pk) && this.get(pk) !== 'same' ? pk : MODE_KEY[this.hud.driveMode];
-    }
-    valueText(k) {
-        const s = this.item(k), v = this.get(k);
-        if (!s) return '';
-        if (s.type === 'bool') return v ? 'On' : 'Off';
-        if (s.type === 'number' && WARN_KEYS.indexOf(k) >= 0) return warnText(k, v, sensors.imperial((x) => this.get(x), k === 'warnBoost' ? 'pressure' : 'temp'));
-        if (k === 'timeZone') return tzText(v);
-        if (k === 'tankLitres') return fmtInt(v) + ' L';
-        if (s.type === 'number') return k === 'shiftBefore' ? (v ? fmtInt(v) + ' rpm before' : 'At the redline') : fmtInt(v) + ' rpm';
-        return this.optLabel(k, v);
-    }
-    /** the layout showing now, else the one meant to (before cluster-render answers) */
-    shownName() { return this.hud.activeName || this.hud._layoutName() || 'off'; }
-    /** the layouts a theme card can show (not the calibration ones) */
-    looks() { return ((this.item('inSport') || {}).options || []).map((o) => o[0]); }
-    /**
-     * A theme or layout picked on this page (key: hudLayout or a drive mode's). Before cluster-render 0.5.1 the
-     * cluster panel and the HUD share one screen (screen.js; 0.5.1+ shows both and this never asks): when the other
-     * engine (or a bimmer-lab app) is drawing, ask first whether to turn it off; yes takes the screen (the other one
-     * steps aside), Cancel changes nothing. Any pick here ends our own stepping aside.
-     */
-    chooseLayout(key, v) {
-        const scr = this.hud.screen;
-        if (v === 'off' || !scr || !scr.otherOn()) {
-            if (scr) scr.release();
-            this.set(key, v);
-            return;
-        }
-        const cluster = this.eng.id === 'cluster';
-        this.confirm = {
-            title: scr.otherName + ' is on',
-            lines: cluster
-                ? ['A cluster theme and the HUD can\'t show at the same time.', 'Turn the HUD off so ' + this.layoutName(v) + ' shows?']
-                : ['The HUD and a cluster theme can\'t show at the same time.', 'Turn the cluster theme off so ' + this.layoutName(v) + ' shows?'],
-            yes: cluster ? 'Turn HUD off' : 'Turn theme off',
-            run: () => { scr.claim(); this.set(key, v); },
-        };
-        this.kick();
-    }
-    /** what the Look tab says while the other app has the screen, else null */
-    yieldNote() {
-        const scr = this.hud.screen;
-        return scr && scr.yielded ? 'Off · ' + scr.otherName + ' has the screen · pick one to take it back' : null;
-    }
-
-    /** the key a tap on a theme sets: the drive mode's own while it changes with the drive mode */
-    lookKey() {
-        const k = this.nowKey();
-        return this.get('byMode') === true && k ? k : 'hudLayout';
-    }
-
-    /* ---------- drawing ---------- */
-    render() {
-        const cv = this.ctx.canvas(W, H);
-        const bottom = G.pageBottom(cv);
-        const h = bottom + 8;
-        cv.clear(C.bg);
-        cv.gradientRect(0, 0, W, h, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
-        // each engine has its own Car (the same signals): DEMO while either shows demo data, then one badge per engine
-        // (the kit lays badges out from the right: the engines' go in backwards, so they read in the tabs' order)
-        const dd = this.engines.map((e) => e.hud.car && e.hud.car.data()).filter(Boolean);
-        const demo = dd.some((d) => d.demo), show = dd.some((d) => d.demo && d.demoShow);
-        const badges = [demo ? { text: show ? 'DEMO' : 'DEMO DATA', color: '#ffb020' } : null].concat(this.engines.map((e) => {
-            const on = !!e.hud.activeName && e.hud.activeName !== 'off';
-            return { text: e.name.toUpperCase() + (on ? ' ON' : ' OFF'), color: on ? '#3ddc84' : C.dim };
-        }).reverse());
-        // the sections as the header's tabs (full layout: in the HMI's title strip, Settings after them; else the
-        // 36 px strip along the top): a tap or the controller's press calls ctx.onTab (start)
-        const two = this.engines.length > 1;
-        G.frame(cv, this.theme(), two ? this.engines.map((e) => e.name) : [], two ? this.sel : -1, badges);
-        // the page under an open list takes no taps: the list (and a tap beside it to close) does
-        const target = cv.target;
-        if (this.picker || this.confirm) cv.target = function () { return this; };
-        this.rail(cv, bottom);
-        const body = { look: this.lookTab, readouts: this.readoutsTab, position: this.positionTab, map: this.mapTab, colours: this.coloursTab, badge: this.badgeTab, alerts: this.alertsTab, gmeter: this.gmeterTab, settings: this.settingsTab }[this.tab];
-        if (body) body.call(this, cv, bottom);
-        this.demoButton(cv);
-        cv.target = target;
-        if (this.picker) this.drawPicker(cv, bottom);
-        if (this.confirm) this.drawConfirm(cv, bottom);
-        return this.ctx.ui.image('MAIN_GFX', cv);
-    }
     theme() { return this.ctx.theme(); }
 
+    /* ---------------- views ---------------- */
+    top() { return this.stack[this.stack.length - 1]; }
+    /** Open view v ({ v: 'gallery' | 'more' | a VIEWS id, ...its own fields }) over the one shown. */
+    open(v) {
+        this._leaving(this.top());
+        this.stack.push(v);
+        this.picker = null; this.confirm = null;
+        const def = VIEWS[v.v];
+        if (def && def.open) { try { def.open(this, v); } catch (e) { this.ctx.log.warn('page open ' + v.v + ': ' + e); } }
+        this.kick();
+    }
+    /** ctx.onBack and "‹ Back": the top layer closes (question, list, view); false on the main screen. */
+    back() {
+        if (this.confirm) { this.confirm = null; this.kick(); return true; }
+        if (this.picker) { this.picker = null; this.kick(); return true; }
+        if (this.stack.length > 1) {
+            const v = this.stack.pop();
+            this._leaving(v);
+            this.kick();
+            return true;
+        }
+        return false;
+    }
+    /** A view stops being the one shown (closed, or another opened over it). */
+    _leaving(v) {
+        const def = v && VIEWS[v.v];
+        if (def && def.leave) { try { def.leave(this, v); } catch (e) { this.ctx.log.warn('page leave ' + v.v + ': ' + e); } }
+    }
+
+    /** A list of choices over the view (up to 8): options [[value, label]], set(value). */
+    pick(o) { this.picker = o; this.kick(); }
+    /** A long list (more than 8): the kit's sheet; the picker where there is no sheet. */
+    sheet(o) {
+        const opened = this.ctx.sheet && this.ctx.sheet(pickSheet({
+            key: o.key, title: o.title, value: o.value, back: L('Back'),
+            rows: o.options.map((x) => ({ value: x[0], label: x[1] })),
+            pick: (v) => { o.set(v); this.kick(); },
+        }));
+        if (!opened) this.pick(o);
+    }
+    /** A question over the view: { title, lines, yes, no, run, onNo }. */
+    ask(q) { this.confirm = q; this.kick(); }
+
+    /* ---------------- settings ---------------- */
+    /** An engine's setting (its own keys and the shared ones, by its view). */
+    get(e, k) {
+        if (!e) return undefined;
+        if (e.hud && e.hud.setting) return e.hud.setting(k);
+        const s = e.settings && e.settings.item ? e.settings.item(k) : null, v = e.settings ? e.settings.get(k) : undefined;
+        return v === undefined && s ? s.default : v;
+    }
+    set(e, k, v) {
+        if (!e || !e.settings) return;
+        if (e.settings.get(k) !== v) e.settings.set(k, v);
+        this.kick();
+    }
+    item(e, k) { return e && e.settings && e.settings.item ? e.settings.item(k) : undefined; }
+    /** The engine the shared settings are read through (either has them). */
+    any() { return this.live[0] || this.E[this.order[0]]; }
+    sget(k) { return this.get(this.any(), k); }
+    sset(k, v) { this.set(this.any(), k, v); }
+    sitem(k) { return this.item(this.any(), k); }
+    /** A setting of the kit's store not in either view ("uiLanguage"). */
+    kget(k) { const s = this.ctx.settings, it = s.item && s.item(k), v = s.get(k); return v === undefined && it ? it.default : v; }
+    kset(k, v) { if (this.ctx.settings.get(k) !== v) this.ctx.settings.set(k, v); this.kick(); }
+
+    /** app.json's own label of a choice (English), or the value. */
+    optLabel(e, k, v) {
+        const s = this.item(e, k), o = s && (s.options || []).find((x) => x[0] === v);
+        return o ? o[1] : String(v);
+    }
+    /** A layout's name where page_text.js has none (calibrations, the data folder's own): app.json's label in the page's words. */
+    layoutLabel(e, v) { const s = this.item(e, 'hudLayout'), o = s && (s.options || []).find((x) => x[0] === v); return o ? L(o[1]) : String(v); }
+    themeName(e, v) {
+        const known = v === 'off' || v === 'same' || (PT.NAMES && PT.NAMES[e.id === 'hud' ? 'hud' : 'cluster'][v]);
+        return known ? PT.themeName(e.id, v) : PT.themeName(e.id, v, this.layoutLabel(e, v));
+    }
+
+    /** The drive mode cells: COMFORT, SPORT, ECO PRO, and HYBRID / ELECTRIC on a plug-in hybrid (the cluster's). */
+    modes(e) {
+        const h = e.hud;
+        const phev = this.item(e, 'inHybrid') && ((h && h.phevSeen) || this.get(e, 'inHybrid') !== 'same' || this.get(e, 'inElectric') !== 'same');
+        return phev ? MODES.concat(PHEV_MODES) : MODES;
+    }
+    /** The key of the mode the car is in: HYBRID / ELECTRIC when that has its own theme, else the drive mode's. */
+    nowKey(e) {
+        const h = e.hud;
+        if (!h) return null;
+        const pk = PHEV_KEY[h.drivePhev];
+        return pk && this.item(e, pk) && this.get(e, pk) !== 'same' ? pk : MODE_KEY[h.driveMode] || null;
+    }
+    /** The key the arrows and the gallery set: the mode's own while the theme changes with the drive mode. */
+    lookKey(e) {
+        const k = this.nowKey(e);
+        return this.get(e, 'byMode') === true && k ? k : 'hudLayout';
+    }
+    /** The themes the arrows go round and the gallery shows (no Off, no calibrations). */
+    looks(e) { return ((this.item(e, 'inSport') || {}).options || []).map((o) => o[0]).filter((v) => v !== 'off'); }
+    /** The theme picked for now (the card): the mode's own while byMode, else the plain one. */
+    chosen(e) { return this.get(e, this.lookKey(e)); }
+    /** The modes have different themes (the card says which mode its theme is for). */
+    byModeDiffers(e) {
+        if (this.get(e, 'byMode') !== true) return false;
+        const vals = this.modes(e).map((m) => this.get(e, m[0])).filter((v) => v !== 'same');
+        return vals.some((v) => v !== vals[0]);
+    }
+    modeName(key) { return MODE_NAME[key] || ''; }
+
     /**
-     * "Play demo", top right on every tab: about a minute of a scripted drive on the real cluster and HUD
-     * (hud.playDemo, demo_script.js), only while the car stands; "Stop demo" while it plays. It plays on every
-     * engine that can now and stops them all, whichever section is shown; when none can, the line beside it says
-     * why for the section shown.
+     * A theme or layout picked on this page (key: hudLayout or a mode's). A theme turns the display on. Before
+     * cluster-render 0.5.1 the cluster and the HUD share one screen (screen.js; 0.5.1+ shows both and this never
+     * asks): while the other one is drawing, ask first; yes takes the screen, Cancel changes nothing.
      */
-    demoButton(cv) {
-        const all = this.engines.filter((e) => e.hud.playDemo);
-        if (!all.length) return;
-        const on = all.filter((e) => e.hud.demoPlaying());
-        const ready = on.length ? [] : all.filter((e) => e.hud.demoBlocked() === null);
-        const playing = on.length > 0;
-        const why = playing || ready.length ? null : (this.hud.playDemo && this.hud.demoBlocked()) || 'notready';
-        const text = playing ? 'Stop demo' : 'Play demo', h = 36, y = 44;
-        const w = cv.textWidth(text, 16, { font: 'bold', literal: true }) + 62, x = CR - w;
-        cv.roundRect(x, y, w, h, h / 2, playing ? '#ffffff14' : why ? '#ffffff12' : C.blue);
-        if (playing) cv.strokeRoundRect(x, y, w, h, h / 2, 1, A(C.blueHi, 0.6));
-        const ic = why ? C.dim : '#ffffff', ix = x + 22, iy = y + h / 2;
-        if (playing) cv.fillRect(ix - 6, iy - 6, 12, 12, ic);
-        else cv.quad([[ix - 5, iy - 8], [ix + 8, iy], [ix + 8, iy], [ix - 5, iy + 8]], ic);
-        cv.text(text, x + 36 + (w - 36) / 2 - 10, y + 24, 16, why ? C.dim : '#ffffff', { align: 'center', font: 'bold', literal: true });
-        const what = whatOf(this.eng), names = (list) => list.map((e) => 'the ' + whatOf(e)).join(' and ');
-        const left = playing ? Math.max.apply(null, on.map((e) => e.hud.demoLeft())) : 0;
-        const info = playing ? 'Playing on ' + names(on) + ' · ' + Math.ceil(left / 1000) + ' s'
-            : why === 'moving' ? 'Stop the car to play the demo' : why === 'off' ? 'Pick a ' + (what === 'HUD' ? 'layout' : 'theme') + ' to play the demo'
-                : why ? 'The ' + what + ' is not drawing yet'
-                    : ready.length < all.length ? 'Plays on ' + names(ready) : '';
-        if (info) cv.text(info, x - 16, y + 24, 15, playing ? C.blueHi : C.dim, { align: 'right', literal: true });
-        if (!why) {
-            cv.target(x, y, w, h, () => {
-                // asked again at the tap: a demo may have ended, or an engine become ready, since this frame
-                const now = all.filter((e) => e.hud.demoPlaying());
-                if (now.length) now.forEach((e) => e.hud.stopDemo());
-                else all.forEach((e) => { if (e.hud.demoBlocked() === null) e.hud.playDemo(); });
-                this.kick();
-            }, 'demo:play', h / 2);
+    chooseLayout(e, key, v) {
+        const on = v !== 'off' && v !== 'same';
+        this._takeScreen(e, on ? v : null, () => {
+            // from a calibration: the display's own keys back first; a pick for the plain theme then goes where the
+            // arrows and the gallery write now (the drive mode's own while the theme changes with the drive mode)
+            if (CALS.indexOf(v) < 0 && this.uncal(e) && key === 'hudLayout') key = this.lookKey(e);
+            this.set(e, key, v);
+            if (on && this.get(e, 'on') === false) this.set(e, 'on', true);
+        });
+    }
+    /** The card's switch (a calibration left so has its display's own theme back: it shows when turned on again). */
+    setOn(e, on) {
+        this.uncal(e);
+        if (!on) { this.set(e, 'on', false); return; }
+        this._takeScreen(e, this.chosen(e), () => this.set(e, 'on', true));
+    }
+    /** "Change the theme with the drive mode" (P1); a calibration left so has its display's own theme back first. */
+    setByMode(e, by) {
+        this.uncal(e);
+        this.set(e, 'byMode', by);
+    }
+    /**
+     * A display leaves its calibration on the page another way than "Remove calibration" (the arrows, the gallery, the
+     * switch, "Change the theme with the drive mode"): the theme keys it had before (page_checks.js calOn kept them in
+     * checks.json) come back, so the drive-mode switch is on again if it was; and they are forgotten, so a later
+     * "Remove calibration" never takes back what was chosen since. True: it was in one, and its keys are back.
+     */
+    uncal(e) {
+        const prev = this.status && this.status.get('calPrev'), k = prev && prev[e.id];
+        if (!k) return false;
+        const rest = Object.assign({}, prev);
+        delete rest[e.id];
+        this.status.mark('calPrev', Object.keys(rest).length ? rest : null);
+        if (CALS.indexOf(this.get(e, 'hudLayout')) < 0) return false;    // left already (the settings list): nothing to put back
+        this.set(e, 'hudLayout', CALS.indexOf(k.hudLayout) < 0 && k.hudLayout !== undefined ? k.hudLayout : (this.item(e, 'hudLayout') || {}).default);
+        if (k.byMode !== undefined) this.set(e, 'byMode', k.byMode);
+        this.ctx.log.info('page: ' + e.id + ' left its calibration: theme keys back (' + this.get(e, 'hudLayout') + (this.get(e, 'byMode') === true ? ', by drive mode' : '') + ')');
+        return true;
+    }
+    _takeScreen(e, name, go) {
+        const scr = e.hud && e.hud.screen;
+        if (!name || name === 'off' || !scr || !scr.otherOn || !scr.otherOn()) { if (scr && scr.release) scr.release(); go(); return; }
+        const cluster = e.id === 'cluster', t = this.themeName(e, name);
+        this.ask({
+            title: cluster ? L('HUD is on') : L('Cluster theme is on'),
+            lines: [cluster ? L('On this version of Cluster renderer the cluster and HUD do not show together. Turn the HUD off to show {0}?', t)
+                : L('On this version of Cluster renderer the cluster and HUD do not show together. Turn the cluster theme off to show {0}?', t)],
+            yes: cluster ? L('Turn the HUD off') : L('Turn the theme off'), no: L('Cancel'),
+            run: () => { scr.claim(); go(); },
+        });
+    }
+    /** The arrows: the next or the previous theme, round (from a calibration kept on the page: the theme from before it). */
+    step(e, d) {
+        if (this.uncal(e)) { if (this.get(e, 'on') === false) this.set(e, 'on', true); return; }
+        const looks = this.looks(e), key = this.lookKey(e), cur = this.get(e, key);
+        if (!looks.length) return;
+        let i = looks.indexOf(cur);
+        i = i < 0 ? (d > 0 ? 0 : looks.length - 1) : (i + d + looks.length) % looks.length;
+        this.chooseLayout(e, key, looks[i]);
+    }
+
+    /** The map in the theme, as the main screen and Cluster look say it: { ok, up, text, code }. */
+    mapInfo() {
+        const e = this.E.cluster, h = e && e.hud;
+        if (!h) return { ok: false, up: false, code: 'notRunning', text: PT.wazeText('notRunning') };
+        const info = h.waze ? h.waze.info() : { up: false, ok: false, code: 'notRunning', text: '' };
+        if (this.get(e, 'mapInTheme') === true && h.activeName && h.activeName !== 'off' && !h.mapLayout) {
+            return { ok: false, up: false, code: 'noWindow', text: PT.wazeText('noWindow', this.themeName(e, h.activeName)) };
+        }
+        return { ok: info.ok !== false, up: !!info.up, code: info.code, text: PT.wazeText(info.code || 'waiting') };
+    }
+
+    /* ---------------- drawing ---------------- */
+    render() {
+        const cv = this.ctx.canvas(W, H);
+        // where the kit runs the screen (touch and the controller): cv.own; a recorder without it (a test's) by .chrome
+        this.gpu = cv.own === undefined || cv.own === null ? !!cv.chrome : !!cv.own;
+        const bottom = G.pageBottom(cv);
+        this.cuts = 0; this.cutList = [];
+        cv.clear(C.bg);
+        cv.gradientRect(0, 0, W, bottom + 8, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
+        // the header: the app's name, no tabs; an amber chip while demo data shows or the demo plays
+        const dd = this.live.map((e) => e.hud.car && e.hud.car.data && e.hud.car.data()).filter(Boolean);
+        const demo = dd.some((d) => d.demo), show = dd.some((d) => d.demo && d.demoShow);
+        G.frame(cv, this.theme(), [], -1, demo ? [{ text: show ? L('DEMO') : L('DEMO DATA'), color: '#ffb020' }] : []);
+        const v = this.gpu ? this.top() : { v: 'main' };
+        // the view under an open list or question takes no taps (nor anything on the picture path)
+        const target = cv.target;
+        if (!this.gpu || this.picker || this.confirm) cv.target = function () { return this; };
+        try { this.drawView(cv, v, bottom); } finally { cv.target = target; }
+        if (this.gpu && this.picker) this.drawPicker(cv, bottom);
+        if (this.gpu && this.confirm) this.drawConfirm(cv, bottom);
+        return this.ctx.ui.image('MAIN_GFX', cv);
+    }
+
+    drawView(cv, v, bottom) {
+        if (v.v === 'main') return this.mainView(cv, bottom);
+        if (v.v === 'gallery') return this.galleryView(cv, v, bottom);
+        if (v.v === 'more') return this.moreView(cv, v, bottom);
+        const def = VIEWS[v.v];
+        if (!def) { this.stack.pop(); return this.drawView(cv, this.top(), bottom); }
+        this.subFrame(cv, def.title(this, v), def.hint ? def.hint(this, v) : '');
+        def.draw(this, cv, v, bottom);
+    }
+
+    /* ---------- the main screen (ui_spec 3.1) ---------- */
+    mainView(cv, bottom) {
+        const gpu = this.gpu;
+        this.phraseRow(cv, this.status.phrase({ tasks: gpu }), gpu);
+        const c = this.E.cluster, h = this.E.hud;
+        if (c && h && c.hud && h.hud) {
+            this.card(cv, c, 16, 102, 852, 318, false);
+            this.card(cv, h, 884, 102, 700, 318, false);
+        } else {
+            const alive = c && c.hud ? c : h, dead = alive === c ? h : c;
+            if (alive) this.card(cv, alive, 16, 102, 1568, 318, dead || null);
+        }
+        if (gpu) {
+            if (c && c.hud) this.mapButton(cv, 16, 428, 852, 80);
+            this.moreButton(cv, 884, 428, 700, 80);
+        } else {
+            this.tx(cv, L('To change: the All settings button under the screen'), W / 2, 478, SZ.note, C.dim, { align: 'center', maxW: 1500 });
         }
     }
 
-    rail(cv, bottom) {
-        cv.fillRect(RAIL.x + RAIL.w + 15, 50, 1, bottom - 56, C.line);
-        const R = this.cfg.tabs.length > 6 ? RAIL7 : RAIL, dy = (66 - R.h) / 2;
-        this.cfg.tabs.forEach((id, i) => {
-            const x = R.x, y = R.y + i * (R.h + R.gap), w = R.w, h = R.h, sel = id === this.tab;
-            if (sel) {
-                cv.card(x, y, w, h, 12, [[0, A(C.blue, 0.30)], [1, A(C.blueDeep, 0.10)]]);
-                cv.strokeRoundRect(x, y, w, h, 12, 1, A(C.blueHi, 0.35));
-                cv.roundRect(x, y + 12, 4, h - 24, 2, C.blue);
-            }
-            icon(cv, (TAB[id] || {}).icon, x + 34, y + h / 2, sel ? C.text : C.dim);
-            cv.text(this.tabName(id), x + 64, y + 30 - dy, 21, sel ? '#ffffff' : C.text, { font: 'bold', literal: true });
-            cv.text(this.tabValue(id), x + 64, y + 53 - dy * 1.5, 15, sel ? A(C.blueHi, 0.95) : C.dim, { literal: true });
-            cv.target(x, y, w, h, () => { this.tab = id; this.picker = null; this.kick(); }, 'tab:' + id, 12);
-        });
-    }
-    tabName(id) { return id === 'look' ? this.cfg.look.name : TAB[id].name; }
-    tabValue(id) {
-        if (id === 'look') return this.layoutName(this.shownName());
-        if (id === 'readouts') { const l = this.editLayout(); return l ? this.layoutName(l) + ' · ' + this.hud.slotsOf(l).length + ' slots' : 'none here'; }
-        if (id === 'position') {
-            const p = this.hud.placeInfo();
-            return (p.x || p.y ? 'moved' : 'centred') + ' · ' + Math.round(p.scale * 100) + ' %';
+    /** The line of state: a dot, the phrase, a grey tail; a task or the demo is a place to press (a chevron). */
+    phraseRow(cv, ph, gpu) {
+        const x = 16, y = 50, w = 1568, h = 44, tone = TONE[ph.tone] || C.dim, act = gpu && ph.run;
+        if (act) {
+            cv.roundRect(x, y, w, h, 12, A(tone, 0.10));
+            cv.strokeRoundRect(x, y, w, h, 12, 2, A(tone, 0.85));
+            chevron(cv, x + w - 22, y + h / 2, tone, 8);
         }
-        if (id === 'map') return this.get('mapInTheme') ? 'Waze map · on' : 'Waze map · off';
-        if (id === 'badge') return badges.text(this.get('badge'), this.get('badgeBMW') === true) || 'none';
-        if (id === 'alerts') { const n = WARN_KEYS.filter((k) => this.get(k) > 0).length; return n ? n + ' warning' + (n > 1 ? 's' : '') + ' on' : 'warnings off'; }
-        if (id === 'gmeter') return this.optLabel('gRange', this.get('gRange')) + ' · trail ' + this.optLabel('gTrail', this.get('gTrail')).toLowerCase();
-        if (id === 'colours') return this.valueText('hudTheme').replace(/ \(.*\)$/, '');
-        if (id === 'settings') return (this.get('units') === 'metric' ? 'km/h' : 'mph') + ' · ' + fmtInt(this.get('redline')) + ' rpm';
-        return '';
+        cv.circle(x + 20, y + h / 2, 7, tone);
+        const room = w - 40 - (act ? 40 : 12);
+        const tw = this.tx(cv, ph.text, x + 38, y + 32, SZ.phrase, ph.tone === 'ok' || ph.tone === 'off' ? C.text : tone, { font: 'bold', maxW: room });
+        if (ph.tail && room - tw > 60) this.tx(cv, ph.tail, x + 38 + tw + 12, y + 31, SZ.tail, C.dim, { maxW: room - tw - 12 });
+        if (act) cv.target(x, y - 6, w, 56, () => { ph.run(); this.kick(); }, 'task', 12);
     }
-
-    /* ---------- Themes / Layouts ---------- */
-    lookTab(cv, bottom) {
-        if (this.cfg.look.style === 'hero') this.lookHero(cv, bottom);
-        else this.lookCards(cv, bottom);
-    }
-
-    /** Cluster: the theme showing now, the drive modes beside it; every theme below in two rows. */
-    lookHero(cv, bottom) {
-        const shown = this.shownName();
-        label(cv, CX, 70, 'Now showing');
-        const pw = 523, ph = 196, px = CX, py = 82;
-        this.picture(cv, shown, 'big', px, py, pw, ph);
-        // right: name, tag line, the drive modes side by side
-        const rx = px + pw + 28, rw = CR - rx;
-        cv.text(this.layoutName(shown), rx, py + 32, 34, '#ffffff', { font: 'bold', literal: true });
-        cv.text(this.yieldNote() || this.tag(shown), rx, py + 58, 17, this.yieldNote() ? '#e0a340' : C.dim, { literal: true });
-        const y = this.toggleRow(cv, rx, py + 72, rw, 'Change with the drive mode', 'byMode', 46);
-        if (this.get('byMode') === true) {
-            // five cells on a plug-in hybrid: narrower, the one the car is in lit instead of "· now"
-            const now = this.nowKey(), modes = this.modes(), cw = (rw - 12 * (modes.length - 1)) / modes.length, five = modes.length > 3;
-            modes.forEach((m, i) => this.modeCell(cv, rx + i * (cw + 12), y, cw, m[1] + (m[0] === now && !five ? '  ·  now' : ''), m[0], five && m[0] === now));
-        } else this.pickRow(cv, rx, y, rw, 'Theme', 'hudLayout', (v) => this.layoutName(v), 52);
-        // the gallery, two rows: a tap shows that theme (in the drive mode the car is in, when it changes with it)
-        const looks = this.looks(), cols = Math.max(5, Math.ceil(looks.length / 2)), gap = 12, gy = py + ph + 16;
-        const gw = (CW - gap * (cols - 1)) / cols, gh = (bottom - gy - 4 - gap) / 2;
-        looks.forEach((v, i) => {
-            const x = CX + (i % cols) * (gw + gap), yy = gy + Math.floor(i / cols) * (gh + gap), sel = v === shown;
-            glass(cv, x, yy, gw, gh, sel);
-            const ih = Math.min(gh - 34, (gw - 16) * 0.375), iw = ih / 0.375;
-            this.picture(cv, v, 'small', x + (gw - iw) / 2, yy + 8, iw, ih);
-            cv.text(this.layoutName(v), x + 12, yy + gh - 10, 16, '#ffffff', { font: 'bold', literal: true });
-            cv.text(this.tag(v), x + gw - 12, yy + gh - 10, 13, C.dim, { align: 'right', literal: true });
-            cv.target(x, yy, gw, gh, () => this.chooseLayout(this.lookKey(), v), 'look:' + v, 16);
-        });
-    }
-
-    /** A drive mode's theme as a small two-line cell (name over value), a tap opens the list. */
-    modeCell(cv, x, y, w, name, key, lit) {
-        const h = 52;
-        glass(cv, x, y, w, h, !!lit);
-        cv.text(name, x + 14, y + 20, 14, C.dim, { literal: true });
-        // cut to the cell (a narrow one on a plug-in hybrid), leaving room for the chevron
-        let v = this.layoutName(this.get(key));
-        if (cv.textWidth) while (v.length > 3 && cv.textWidth(v, 18, { font: 'bold', literal: true }) > w - 40) v = v.slice(0, -2) + '…';
-        cv.text(v, x + 14, y + 42, 18, C.blueHi, { font: 'bold', literal: true });
-        chevron(cv, x + w - 18, y + h / 2, C.dim);
-        cv.target(x, y, w, h, () => { this.picker = { key, title: name, fmt: (v) => this.layoutName(v) }; this.kick(); }, 'set:' + key, 14);
-    }
-
-    /** HUD: a card per layout with its picture and the drive modes that show it, in two rows. */
-    lookCards(cv, bottom) {
-        const shown = this.shownName();
-        label(cv, CX, 70, this.yieldNote() || this.cfg.look.name + ' · tap a drive mode to give it that layout');
-        const looks = this.looks(), cols = Math.max(5, Math.ceil(looks.length / 2)), gap = 12, y0 = 84;
-        const cw = (CW - gap * (cols - 1)) / cols, ch = (bottom - y0 - 56 - 12 - gap) / 2;
-        looks.forEach((v, i) => {
-            const x = CX + (i % cols) * (cw + gap), y = y0 + Math.floor(i / cols) * (ch + gap), sel = v === shown;
-            glass(cv, x, y, cw, ch, sel);
-            const ih = Math.min(ch - 82, (cw - 20) * 0.624), iw = ih / 0.624;
-            this.picture(cv, v, 'big', x + (cw - iw) / 2, y + 10, iw, ih);
-            const ty = y + 10 + ih + 22;
-            cv.text(v === 'off' ? 'Off' : this.layoutName(v), x + 12, ty, 17, '#ffffff', { font: 'bold', literal: true });
-            cv.text(this.tag(v), x + cw - 12, ty, 12, C.dim, { align: 'right', literal: true });
-            if (v === 'off') {
-                // the off switch: BMW's own HUD in every drive mode
-                cv.target(x, y, cw, ch, () => { this.set('byMode', false); this.chooseLayout('hudLayout', 'off'); }, 'look:off', 16);
-                cv.text(sel ? 'HUD is off' : 'Tap to turn the HUD off', x + 12, ty + 30, 14, sel ? C.blueHi : C.dim, { literal: true });
-                return;
-            }
-            cv.target(x, y, cw, ih + 20, () => this.chooseLayout(this.lookKey(), v), 'look:' + v, 16);
-            let cx = x + 12;
-            MODES.forEach((m) => {
-                const lit = this.get(m[0]) === v;
-                cx += miniChip(cv, cx, ty + 12, m[1], lit, () => this.chooseLayout(m[0], lit ? 'off' : v), 'mode:' + v + ':' + m[0]) + 6;
-            });
-        });
-        // under the cards: switching with the drive mode, and what shows when it doesn't
-        const by = y0 + 2 * ch + gap + 12;
-        const half = (CW - 20) / 2;
-        this.toggleRow(cv, CX, by, half, 'Change with the drive mode', 'byMode', 50);
-        this.pickRow(cv, CX + half + 20, by, half, this.get('byMode') ? 'Otherwise' : 'Layout', 'hudLayout', (v) => this.layoutName(v), 50);
-    }
-
-    tag(v) { return v === 'off' ? 'stock ' + this.cfg.what : (this.cfg.look.tags || {})[v] || ''; }
 
     /**
-     * A theme's picture (black when there is none: BMW's own, or a build without previews). On a HUD of another size than
-     * the design one (an F-series 480x240): its picture for that size first (<name>@WxH), else the design one, either
-     * letterboxed in its own aspect, and a small "fitted" tag on a layout that has no version of its own for this size.
+     * A display's card: its name and switch, the arrows round the picture, the theme's name and what it is.
+     * wide: the other display failed (this card takes the whole width; the other one's line goes in its corner).
      */
-    picture(cv, name, size, x, y, w, h) {
+    card(cv, e, x, y, w, h, wide) {
+        const gpu = this.gpu, hud = e.hud, isHud = e.id === 'hud';
+        glass(cv, x, y, w, h, false);
+        this.tx(cv, isHud ? L('HUD') : L('CLUSTER'), x + 24, y + 42, SZ.head, '#ffffff', { font: 'bold', maxW: w - 220, spacing: 1 });
+        if (!hud) {
+            this.tx(cv, isHud ? L('HUD did not start') : L('Cluster did not start'), x + w / 2, y + 160, SZ.name, C.amber, { font: 'bold', align: 'center', maxW: w - 40 });
+            this.tx(cv, L('Details: More › Checks'), x + w / 2, y + 196, SZ.note, C.dim, { align: 'center', maxW: w - 40 });
+            return;
+        }
+        const on = this.get(e, 'on') !== false;
+        // the switch (a plain word on the picture path)
+        const sw = { x: x + w - 24 - 150, y: y + 8, w: 150, h: 48 };
+        if (gpu) {
+            switchBig(cv, sw.x, sw.y, sw.w, sw.h, on, on ? L('On') : L('Off'), this);
+            cv.target(sw.x, sw.y, sw.w, sw.h + 8, () => this.setOn(e, !on), 'on:' + e.id, 24);
+        } else this.tx(cv, on ? L('On') : L('Off'), sw.x + sw.w, y + 40, SZ.note, on ? C.blueHi : C.dim, { align: 'right', font: 'bold', maxW: 150 });
+        // the picture between the arrows
+        const pw = isHud ? 512 : 507, ph = 190, py = y + 64, px = x + (w - pw) / 2;
+        const v = this.chosen(e), shownOff = !on || v === 'off' || v === 'same' || v == null;
+        const arrows = gpu && on;
+        if (arrows) {
+            arrowBtn(cv, x + 12, py, 80, ph, -1);
+            cv.target(x + 12, py, 80, ph, () => this.step(e, -1), 'prev:' + e.id, 14);
+        }
+        if (!on) {
+            this.picture(cv, e, v && v !== 'same' && v !== 'off' ? v : 'off', 'big', px, py, pw, ph, 0.35);
+        } else this.picture(cv, e, shownOff ? 'off' : v, 'big', px, py, pw, ph);
+        if (gpu) cv.target(px, py, pw, ph, () => this.open({ v: 'gallery', eng: e.id, key: this.lookKey(e), from: 'main' }), 'gallery:' + e.id, 10);
+        if (arrows) {
+            arrowBtn(cv, x + w - 92, py, 80, ph, 1);
+            cv.target(x + w - 92, py, 80, ph, () => this.step(e, 1), 'next:' + e.id, 14);
+        }
+        // the name and the line under it
+        const nx = wide ? x + 24 : x + w / 2, al = wide ? 'left' : 'center', nw = wide ? w / 2 - 40 : w - 40;
+        let name, line, col = C.dim;
+        const key = this.lookKey(e), mode = key !== 'hudLayout' ? this.modeName(key) : '';
+        if (!on) { name = PT.themeName(e.id, 'off'); line = isHud ? L('Turn on to show a layout') : L('Turn on to show a theme'); }
+        else if (shownOff) { name = PT.themeName(e.id, 'off'); line = mode ? L('in {0} mode, as set in Themes by mode', mode) : PT.themeTag(e.id, 'off'); }
+        else {
+            name = this.themeName(e, v);
+            line = PT.themeTag(e.id, v);
+            if (mode && this.byModeDiffers(e)) line = (line ? line + ' ' : '') + L('· for {0} mode', mode);
+        }
+        if (hud.screen && hud.screen.yielded) {
+            line = isHud ? L('The cluster has the screen: press an arrow or the picture to take it back') : L('The HUD has the screen: press an arrow or the picture to take it back');
+            col = C.amber;
+        }
+        this.tx(cv, name, nx, y + 286, SZ.name, '#ffffff', { font: 'bold', align: al, maxW: nw });
+        if (line) this.tx(cv, line, nx, y + 312, SZ.note, col, { align: al, maxW: nw });
+        if (wide) {
+            const dead = wide, dh = dead.id === 'hud';
+            this.tx(cv, (dh ? L('HUD did not start') : L('Cluster did not start')) + ' · ' + L('Details: More › Checks'), x + w - 24, y + 312, SZ.note, C.amber, { align: 'right', maxW: w / 2 - 40 });
+        }
+    }
+
+    /** The map in the theme: the switch (c_mapInTheme) and what the map does now. */
+    mapButton(cv, x, y, w, h) {
+        const e = this.E.cluster, on = this.get(e, 'mapInTheme') === true;
+        glass(cv, x, y, w, h, false);
+        this.tx(cv, L('Map in the theme'), x + 24, y + 34, SZ.head, '#ffffff', { font: 'bold', maxW: w - 160 });
+        const m = this.mapInfo();
+        const col = !m.ok ? C.amber : m.up ? C.live : C.dim;
+        this.tx(cv, on ? m.text : PT.wazeText('off'), x + 24, y + 64, SZ.note, on ? col : C.dim, { maxW: w - 160 });
+        switchSmall(cv, x + w - 24 - 96, y + (h - 48) / 2, 96, 48, on);
+        cv.target(x, y, w, h, () => this.set(e, 'mapInTheme', !on), 'map', 16);
+    }
+
+    /** More: the one door to everything else; an amber dot while Checks has something waiting. */
+    moreButton(cv, x, y, w, h) {
+        cv.card(x, y, w, h, 16, [[0, A(C.blue, 0.95)], [1, A(C.blueDeep, 0.95)]]);
+        this.tx(cv, L('More'), x + 28, y + h / 2 + 10, SZ.name, '#ffffff', { font: 'bold', maxW: w - 120 });
+        chevron(cv, x + w - 34, y + h / 2, '#ffffff', 11);
+        if (this.status.pending()) { cv.circle(x + w - 70, y + h / 2, 9, C.amber); }
+        cv.target(x, y, w, h, () => this.open({ v: 'more' }), 'more', 16);
+    }
+
+    /**
+     * A theme's picture, letterboxed in its own aspect (black when there is none: BMW's own, or a build without
+     * previews). On a HUD of another size than the design one (an F-series 480x240): its picture for that size first
+     * (<name>@WxH), else the design one, and a "fitted" tag on a layout with no version of its own for this size.
+     * dim: drawn at that opacity (a display turned off).
+     */
+    picture(cv, e, name, size, x, y, w, h, dim) {
         cv.roundRect(x, y, w, h, 10, '#000000');
-        const hud = this.hud, sz = hud.size, ds = hud.design;
-        const other = !!(sz && ds && (sz[0] !== ds[0] || sz[1] !== ds[1])) && name !== 'off';
-        const p = name !== 'off' && ((other && previews.get(name + '@' + sz[0] + 'x' + sz[1], size, hud.target)) || previews.get(name, size, hud.target));
+        const hud = e.hud, sz = hud && hud.size, ds = hud && hud.design;
+        const other = !!(sz && ds && (sz[0] !== ds[0] || sz[1] !== ds[1])) && name !== 'off' && name !== 'same';
+        const target = hud ? hud.target : e.id === 'cluster' ? 'panel' : 'hud';
+        const p = name !== 'off' && name !== 'same' && ((other && previews.get(name + '@' + sz[0] + 'x' + sz[1], size, target)) || previews.get(name, size, target));
         if (p) {
-            // letterboxed in its own aspect (a picture of the box's own aspect fills it, as before)
             const a = p.w / p.h, b = w / h;
             if (Math.abs(a - b) / b < 0.01) cv.image(p.id, x, y, w, h);
             else if (a > b) cv.image(p.id, x, y + (h - w / a) / 2, w, w / a);
             else cv.image(p.id, x + (w - h * a) / 2, y, h * a, h);
-        } else cv.text(name === 'off' ? "BMW's own " + this.cfg.what : this.layoutName(name), x + w / 2, y + h / 2 + 7, 18, C.dim, { align: 'center', literal: true });
+        } else if (name === 'off' || name === 'same') {
+            this.tx(cv, 'BMW', x + w / 2, y + h / 2 + 8, Math.min(SZ.row, Math.max(20, h / 4)), C.dim, { align: 'center', font: 'bold', maxW: w - 16 });
+        } else this.tx(cv, this.themeName(e, name), x + w / 2, y + h / 2 + 8, SZ.row, C.dim, { align: 'center', maxW: w - 16 });
+        // a display turned off: its picture at about a third
+        if (dim) cv.roundRect(x, y, w, h, 10, A('#000000', 1 - dim));
         if (other && hud.layouts && hud.layouts.sizedFile && !hud.layouts.sizedFile(name, sz)) {
-            const tw = cv.textWidth ? cv.textWidth('fitted', 12, { font: 'bold', literal: true }) + 16 : 56;
-            cv.roundRect(x + w - tw - 8, y + 8, tw, 22, 11, '#000000b0');
-            cv.text('fitted', x + w - tw / 2 - 8, y + 23, 12, C.dim, { align: 'center', font: 'bold', literal: true });
+            const t = L('fitted'), tw = cv.textWidth(t, SZ.tag, { font: 'bold', literal: true }) + 20;
+            cv.roundRect(x + w - tw - 6, y + 6, tw, 28, 14, '#000000c0');
+            this.tx(cv, t, x + w - tw / 2 - 6, y + 27, SZ.tag, C.dim, { align: 'center', font: 'bold' });
         }
-        cv.strokeRoundRect(x, y, w, h, 10, 1, '#ffffff10');
+        cv.strokeRoundRect(x, y, w, h, 10, 1, '#ffffff14');
     }
 
-    /* ---------- Readouts ---------- */
-    /** the layouts that have readout slots */
-    slotLayouts() { return this.looks().filter((v) => v !== 'off' && this.hud.slotsOf(v).length); }
-    /** the layout the Readouts tab edits: the one picked there, else the one showing, else the first with slots */
-    editLayout() {
-        const ls = this.slotLayouts();
-        if (this.slotLayout && ls.indexOf(this.slotLayout) >= 0) return this.slotLayout;
-        const shown = this.shownName();
-        return ls.indexOf(shown) >= 0 ? shown : ls[0] || null;
-    }
-    sensorText(sn) {
-        if (!sn) return '--';
-        const u = this.hud.sensorUnit(sn), v = this.hud.sensorValue(sn);
-        return v + (sn.suffix && u.charAt(0) === '°' ? u : u ? ' ' + u.toLowerCase().replace(/^°/, '°') : '');
-    }
-
-    /** Numbered slots of a layout with what each shows (live) on the left; the sensors to pick from on the right. */
-    readoutsTab(cv, bottom) {
-        const lay = this.editLayout();
-        if (!lay) { label(cv, CX, 70, 'Readouts'); note(cv, CX, 110, ['None of these ' + this.cfg.look.name.toLowerCase() + ' has readout slots.']); return; }
-        const slots = this.hud.slotsOf(lay);
-        if (!slots.some((x) => x.id === this.slot)) this.slot = slots[0].id;
-        // which layout: chips; Reset on the right
-        label(cv, CX, 70, this.layoutName(lay) + ' · readout slots');
-        let cx = CX;
-        this.slotLayouts().forEach((v) => { cx += chip(cv, cx, 82, this.layoutName(v), v === lay, () => { this.slotLayout = v; this.kick(); }, 'slots:' + v) + 8; });
-        const rw = cv.textWidth('Reset slots', 16, { font: 'bold', literal: true }) + 30;
-        chip(cv, CX + 700 - rw, 82, 'Reset slots', false, () => { slots.forEach((x) => this.hud.setSlot(lay, x.id, null)); this.kick(); }, 'slots:reset');
-        // the slots
-        // more than 8 slots (Dyno's 13): two columns of compact rows, the name and value only
-        const lw = 700, two = slots.length > 8, per = two ? Math.ceil(slots.length / 2) : slots.length;
-        const sw = two ? (lw - 8) / 2 : lw, rh = Math.min(56, Math.floor((bottom - 132) / per) - 6);
-        slots.forEach((sl, i) => {
-            const x = CX + (two && i >= per ? sw + 8 : 0), y = 130 + (i % per) * (rh + 6);
-            const sel = sl.id === this.slot, sn = this.hud.slotSensor(lay, sl.id, slots);
-            glass(cv, x, y, sw, rh, sel);
-            cv.circle(x + 26, y + rh / 2, 14, sel ? C.blue : A(C.blue, 0.75));
-            cv.text(String(i + 1), x + 26, y + rh / 2 + 6, 15, '#ffffff', { align: 'center', font: 'bold', literal: true });
-            if (two) {
-                cv.text(sn ? sn.head : '--', x + 50, y + rh / 2 - 1, 17, '#ffffff', { font: 'bold', literal: true });
-                cv.text(sl.where || '', x + 50, y + rh / 2 + 16, 13, C.dim, { literal: true });
-                cv.text(this.sensorText(sn), x + sw - 32, y + rh / 2 + 6, 17, C.live, { align: 'right', font: 'bold', literal: true });
-            } else {
-                cv.text(sn ? sn.name : '--', x + 60, y + rh / 2 - 1, 19, '#ffffff', { font: 'bold', literal: true });
-                cv.text(sl.where || '', x + 60, y + rh / 2 + 18, 14, C.dim, { literal: true });
-                cv.text(this.sensorText(sn), x + sw - 40, y + rh / 2 + 7, 20, C.live, { align: 'right', font: 'bold', literal: true });
-            }
-            chevron(cv, x + sw - 18, y + rh / 2, C.dim);
-            cv.target(x, y, sw, rh, () => { this.slot = sl.id; if (sn) this.cat = sn.cat; this.kick(); }, 'slot:' + sl.id, 14);
-        });
-        // the sensors for the picked slot
-        const px = CX + lw + 24, pw = CR - px, py = 82, ph = bottom - py - 4;
-        cv.card(px, py, pw, ph, 16, [[0, '#ffffff0b'], [1, '#ffffff03']]);
-        cv.strokeRoundRect(px, py, pw, ph, 16, 1, C.line);
-        const n = slots.findIndex((x) => x.id === this.slot) + 1, cur = this.hud.slotSensor(lay, this.slot, slots);
-        label(cv, px + 20, py + 32, 'Slot ' + n + ' · pick a sensor');
-        let kx = px + 20;
-        sensors.CATS.forEach((c) => { kx += chip(cv, kx, py + 46, c, c === this.cat, () => { this.cat = c; this.kick(); }, 'cat:' + c) + 6; });
-        const list = sensors.LIST.filter((x) => x.cat === this.cat), lh = Math.min(48, Math.floor((ph - 100) / list.length));
-        list.forEach((sn, i) => {
-            const y = py + 94 + i * lh, sel = cur && cur.id === sn.id;
-            if (sel) cv.roundRect(px + 10, y, pw - 20, lh - 4, 10, A(C.blue, 0.35));
-            else if (i) cv.fillRect(px + 20, y - 2, pw - 40, 1, C.line);
-            cv.text(sn.name, px + 24, y + lh / 2 + 4, 18, sel ? '#ffffff' : C.text, { font: sel ? 'bold' : 'label', literal: true });
-            cv.text(this.sensorText(sn), px + pw - 24, y + lh / 2 + 4, 17, sel ? '#ffffff' : C.dim, { align: 'right', literal: true });
-            cv.target(px + 10, y, pw - 20, lh - 4, () => { this.hud.setSlot(lay, this.slot, sn.id); this.kick(); }, 'sensor:' + sn.id, 10);
+    /* ---------- the gallery (ui_spec 3.3): 5 x 3 cards, over the main screen or Themes by mode ---------- */
+    galleryView(cv, v, bottom) {
+        const e = this.E[v.eng];
+        if (!e || !e.hud) { this.stack.pop(); return; }
+        this.backBtn(cv, 16, 50, 200, 52);
+        // "for SPORT mode" from Themes by mode, or from the main screen while the modes have themes of their own
+        const isHud = e.id === 'hud', mode = v.key !== 'hudLayout' && (v.from === 'modes' || this.byModeDiffers(e)) ? this.modeName(v.key) : '';
+        const title = isHud ? (mode ? L('HUD LAYOUT: FOR {0} MODE', mode) : L('HUD LAYOUT')) : (mode ? L('CLUSTER THEME: FOR {0} MODE', mode) : L('CLUSTER THEME'));
+        this.tx(cv, title, 240, 86, SZ.head, '#ffffff', { font: 'bold', maxW: X1 - 240, spacing: 1 });
+        let list = this.looks(e);
+        if (v.from === 'modes') list = (v.key === 'inHybrid' || v.key === 'inElectric' ? ['same', 'off'] : ['off']).concat(list);
+        const cur = this.get(e, v.key), x0 = 16 + (1568 - (5 * 316 - 16)) / 2;
+        list.slice(0, 15).forEach((name, i) => {
+            const x = x0 + (i % 5) * 316, y = 110 + Math.floor(i / 5) * 138, cw = 300, ch = 128, sel = name === cur;
+            glass(cv, x, y, cw, ch, sel);
+            if (sel) cv.strokeRoundRect(x, y, cw, ch, 16, 3, C.blue);
+            this.picture(cv, e, name, 'small', x + (cw - 224) / 2, y + 8, 224, 84);
+            const label = name === 'off' ? L('Stock BMW') : name === 'same' ? L('Same as the drive mode') : this.themeName(e, name);
+            this.tx(cv, label, x + cw / 2, y + 120, 22, sel ? '#ffffff' : C.text, { align: 'center', font: 'bold', maxW: cw - (sel ? 56 : 20) });
+            if (sel) check(cv, x + cw - 22, y + 110, C.blueHi);
+            cv.target(x, y, cw, ch, () => {
+                // back where it was opened first: the question an older cluster-render needs goes over that
+                this.back();
+                this.chooseLayout(e, v.key, name);
+            }, 'look:' + name, 16);
         });
     }
 
-    /* ---------- Position (HUD) ---------- */
+    /* ---------- More (ui_spec 3.4): 11 tiles ---------- */
+    moreView(cv, v, bottom) {
+        this.backBtn(cv, 16, 50, 200, 52);
+        this.tx(cv, L('More'), 240, 90, 32, '#ffffff', { font: 'bold', maxW: 800 });
+        const tiles = views.tiles(this).concat(checks.tiles(this));
+        tiles.forEach((t, i) => {
+            const x = 16 + (i % 4) * 396, y = [110, 244, 378][Math.floor(i / 4)] || 378, w = 380, h = 120;
+            glass(cv, x, y, w, h, false);
+            icon(cv, t.icon, x + w - 38, y + 36, C.blueHi);
+            this.tx(cv, t.title, x + 22, y + 44, SZ.head, '#ffffff', { font: 'bold', maxW: w - 84 });
+            const lines = this.wrap(cv, t.value || '', SZ.note, w - 44).slice(0, 2);
+            lines.forEach((s, k) => this.tx(cv, s, x + 22, y + 78 + k * 27, SZ.note, t.warn ? C.amber : C.dim, { maxW: w - 44 }));
+            cv.target(x, y, w, h, () => t.run(), 'tile:' + t.id, 16);
+        });
+    }
+
+    /** A sub-page's left column: "‹ Back", the title, a hint in grey. */
+    subFrame(cv, title, hint) {
+        this.backBtn(cv, 16, 56, 252, 64);
+        let y = 160;
+        this.wrap(cv, title, SZ.name, 252, 'bold').slice(0, 3).forEach((s) => { this.tx(cv, s, 16, y, SZ.name, '#ffffff', { font: 'bold', maxW: 252 }); y += 34; });
+        if (hint) this.note(cv, 16, y + 10, hint, 252, { lines: 8 });
+    }
+
+    /* ---------------- pieces the views use ---------------- */
     /**
-     * The whole HUD on black, the part seen through the windshield dashed, the layout where it sits now; move pad and
-     * size. The frame is the HUD's real size from cluster-render's hello (an F-series HUD: 480x240, its window and BMW's
-     * own items over ours estimated until a photo), fitted into the same box as the 800x480 one.
+     * Text (y: the baseline), in the page's words as given; o: { font, align, maxW, min, spacing }. Too wide for maxW:
+     * smaller, down to min (20, or size if smaller), then cut with "…" (counted in this.cuts).
      */
-    positionTab(cv, bottom) {
-        const shown = this.shownName(), p = this.hud.placeInfo();
-        label(cv, CX, 70, (shown === 'off' ? 'HUD' : this.layoutName(shown)) + ' · where it sits on the glass');
-        const size = p.size || [800, 480], design = p.design || [800, 480], W = size[0], H = size[1];
-        const other = W !== design[0] || H !== design[1], key = W + 'x' + H;
-        const k0 = Math.min(0.9, (bottom - 96) / 480), k = Math.min(800 * k0 / W, 480 * k0 / H);
-        const bw = W * k, bh = H * k, bx = CX, by = 84;
-        cv.card(bx - 10, by - 10, bw + 20, bh + 20, 18, [[0, '#ffffff0b'], [1, '#ffffff03']]);
-        cv.roundRect(bx, by, bw, bh, 10, '#000000');
-        // the layout's box centre (target px), its scale and the move applied: a target point P shows at c + s (P - c) + t
-        const b = p.box, cx = b.w ? b.x + b.w / 2 : W / 2, cy = b.h ? b.y + b.h / 2 : H / 2, s = p.scale;
-        const sized = shown !== 'off' && other && previews.get(shown + '@' + key, 'full', this.hud.target);
-        const pic = sized || (shown !== 'off' && (!other || p.source === 'fit') && previews.get(shown, 'full', this.hud.target));
-        const plan = other && !sized && p.source === 'fit' && this.hud.fitPlan;
-        if (pic) {
-            // the picture is the whole HUD (the design one for a fitted layout, mapped through the fit: P = o + k u),
-            // the layout unmoved: move it, and scale it about the layout's centre
-            const fk = plan ? plan.k : 1, ox = plan ? plan.ox : 0, oy = plan ? plan.oy : 0, pw = plan ? design[0] : W, ph = plan ? design[1] : H;
-            cv.clip(bx, by, bw, bh);
-            cv.image(pic.id, bx + (cx + s * (ox - cx) + p.x) * k, by + (cy + s * (oy - cy) + p.y) * k, pw * fk * k * s, ph * fk * k * s);
-            cv.noclip();
-        } else if (shown !== 'off' && other && this.hud.placed && this.hud.placed.length) {
-            // a hand-made layout before its picture exists: the outlines of its layers where they sit
-            cv.clip(bx, by, bw, bh);
-            this.hud.placed.forEach((l) => {
-                const x = cx + s * (l.x - cx) + p.x, y = cy + s * (l.y - cy) + p.y;
-                cv.strokeRoundRect(bx + x * k, by + y * k, Math.max(2, l.w * s * k), Math.max(2, l.h * s * k), 3, 1, A(C.text, 0.55));
+    tx(cv, s, x, y, size, color, o) {
+        o = o || {};
+        let str = s == null ? '' : String(s);
+        const opt = { font: o.font || 'label', literal: true, spacing: o.spacing || 0, align: o.align };
+        let sz = size;
+        if (o.maxW > 0 && str) {
+            const min = o.min != null ? o.min : Math.min(size, Math.max(20, size - 4));
+            while (sz > min && cv.textWidth(str, sz, opt) > o.maxW) sz -= 1;
+            if (cv.textWidth(str, sz, opt) > o.maxW) {
+                this.cuts++;
+                if (this.cutList.length < 40) this.cutList.push(str);
+                while (str.length > 1 && cv.textWidth(str + '…', sz, opt) > o.maxW) str = str.slice(0, -1);
+                str = str.replace(/\s+$/, '') + '…';
+            }
+        }
+        cv.text(str, x, y, sz, color, opt);
+        return cv.textWidth(str, sz, opt);
+    }
+    /** Words in lines no wider than w. */
+    wrap(cv, s, size, w, font) {
+        const opt = { font: font || 'label', literal: true };
+        const out = [];
+        String(s == null ? '' : s).split('\n').forEach((para) => {
+            let line = '';
+            // a number's thousands ("7 000") stay on one line
+            const words = [];
+            para.split(' ').forEach((w) => { if (words.length && /\d$/.test(words[words.length - 1]) && /^\d{3}(\D|$)/.test(w)) words[words.length - 1] += ' ' + w; else words.push(w); });
+            words.forEach((word) => {
+                const t = line ? line + ' ' + word : word;
+                if (!line || cv.textWidth(t, size, opt) <= w) line = t;
+                else { out.push(line); line = word; }
             });
-            cv.noclip();
-        } else cv.text(shown === 'off' ? "BMW's own HUD" : 'no picture', bx + bw / 2, by + bh / 2 + 7, 18, C.dim, { align: 'center', literal: true });
-        // BMW's own items drawn over ours (the F-series HUD's gear letter, speed-limit sign and speed): dim grey boxes
-        if (other) {
-            (p.bmw || []).forEach((it) => {
-                const q = it.box;
-                cv.fillRect(bx + q[0] * k, by + q[1] * k, (q[2] - q[0]) * k, (q[3] - q[1]) * k, '#8a8f9840');
-                cv.strokeRoundRect(bx + q[0] * k, by + q[1] * k, (q[2] - q[0]) * k, (q[3] - q[1]) * k, 3, 1, '#8a8f98a0');
-            });
-            const col = p.column;
-            if (col && (p.bmw || []).length) cv.text('BMW', bx + (col[0] + col[2]) / 2 * k, by + col[3] * k + 18, 13, C.dim, { align: 'center', font: 'bold', literal: true });
-        }
-        const v = p.window || visible.HUD_WINDOW;
-        dashed(cv, bx + v.x * k, by + v.y * k, v.w * k, v.h * k, A(C.blueHi, 0.9));
-        cv.strokeRoundRect(bx, by, bw, bh, 10, 1, '#ffffff14');
-        // the pad (where it is beside the 800x480 frame, whatever the HUD's size)
-        const rx = bx + 800 * k0 + 60, pad = 84, gap = 10, mx = rx + pad + gap, my = by + 40;
-        label(cv, rx, my - 14, 'Move');
-        const step = (dx, dy) => () => {
-            if (dx) this.set('hudX', clampStep(this.item('hudX'), (this.get('hudX') || 0) + dx));
-            if (dy) this.set('hudY', clampStep(this.item('hudY'), (this.get('hudY') || 0) + dy));
-        };
-        padBtn(cv, mx, my, pad, 'up', step(0, -10), 'move:up');
-        padBtn(cv, rx, my + pad + gap, pad, 'left', step(-10, 0), 'move:left');
-        padBtn(cv, mx, my + pad + gap, pad, 'centre', () => { this.set('hudX', 0); this.set('hudY', 0); }, 'move:centre');
-        padBtn(cv, mx + pad + gap, my + pad + gap, pad, 'right', step(10, 0), 'move:right');
-        padBtn(cv, mx, my + 2 * (pad + gap), pad, 'down', step(0, 10), 'move:down');
-        const sy = my + 3 * (pad + gap) + 16, w = CR - rx;
-        this.stepRow(cv, rx, sy, w, 'Size', 'hudScale', (val) => val + ' %');
-        if (!other) {
-            cv.text('x ' + p.x + '  y ' + p.y, rx, sy + 92, 16, C.dim, { literal: true });
-            note(cv, rx, sy + 122, ['The dashed frame is the part of the HUD you can see.', 'Every tap moves the real HUD right away.']);
-        } else {
-            // the settings are in 800x480 px; what they move on this HUD
-            cv.text('x ' + p.setX + '  y ' + p.setY, rx, sy + 92, 16, C.dim, { literal: true });
-            cv.text('(' + p.x + ', ' + p.y + ' px on the ' + W + ' x ' + H + ' HUD)', rx, sy + 114, 14, C.dim, { literal: true });
-            note(cv, rx, sy + 144, [p.estimated ? 'Dashed: the part you can see (approximate on this HUD).' : 'Dashed: the part you can see.',
-                'Grey: BMW\'s own items, drawn over the HUD.', 'Every tap moves the real HUD right away.']);
-        }
-    }
-
-    /* ---------- Map (cluster) ---------- */
-    mapTab(cv, bottom) {
-        label(cv, CX, 70, 'Navigation map on the cluster');
-        let y = 84;
-        const w = CW * 0.6;
-        y = this.toggleRow(cv, CX, y, w, 'Show Waze map inside the theme', 'mapInTheme');
-        // live state from waze.js: the map showing, waiting, the Waze app busy, Waze on Cluster missing
-        const info = this.hud.waze ? this.hud.waze.info() : { text: 'Not available in this app', up: false, ok: false };
-        let text = info.text;
-        if (this.get('mapInTheme') && !this.hud.mapLayout && this.hud.activeName !== 'off') text = 'This theme has no map version (GT3, Sport, M, M view and Vector do)';
-        glass(cv, CX, y, w, 46, false);
-        cv.circle(CX + 26, y + 23, 7, info.up ? C.live : info.ok ? C.dim : '#e0a340');
-        cv.text(text, CX + 46, y + 30, 18, info.up ? C.live : C.text, { literal: true });
-        y += 54;
-        note(cv, CX, y + 26, [
-            'On: the theme opens a window in the middle and the map of robertnisipeanu\'s Maps on cluster shows in it',
-            '(waze-on-cluster 0.14.5+, cluster-render 0.8.2+). Off gives the map its usual place back.',
-        ]);
-        if (this.eng.id === 'cluster') this.mirrorSection(cv, CX, y + 70, w, bottom || 512);
-    }
-
-    /** The CarPlay mirror helper (Store tool cat-clusters-mirror, root, probe build): its results for a photo, and a
-     *  button to run its stream test (mirror_probe.js). The cluster's section only (it mirrors onto the panel). */
-    mirrorSection(cv, x, y, w, bottom) {
-        let mp = null;
-        try { mp = require('./mirror_probe'); } catch (e) { return; }
-        label(cv, x, y, 'CarPlay map mirror (probe)');
-        y += 14;
-        const busy = mp.busy();
-        this.rowBox(cv, x, y, w, 'Test the centre-screen grabber (3 min)', 56);
-        const bt = busy ? 'Running' : 'Run test', bw = cv.textWidth(bt, 16, { font: 'bold', literal: true }) + 40;
-        cv.roundRect(x + w - bw - 14, y + 10, bw, 36, 18, busy ? '#ffffff12' : C.blue);
-        cv.text(bt, x + w - 14 - bw / 2, y + 34, 16, busy ? C.dim : '#ffffff', { align: 'center', font: 'bold', literal: true });
-        if (!busy) {
-            cv.target(x, y, w, 56, () => {
-                this.mirrorMsg = 'asking the helper...'; this.mirrorMsgAt = Date.now();
-                mp.request({ op: 'probe' }, (e) => { this.mirrorMsg = e ? 'helper: ' + e.message : 'test started: keep CarPlay\'s map on the centre screen'; this.mirrorMsgAt = Date.now(); this.kick(); });
-                this.kick();
-            }, 'test:mirror', 14);
-        }
-        y += 64;
-        // the button's answer for a minute, then the helper's own lines; as many as the page has room for
-        const msg = this.mirrorMsg && Date.now() - (this.mirrorMsgAt || 0) < 60000 ? [this.mirrorMsg] : [];
-        const lines = msg.concat(mp.lines());
-        lines.forEach((t, i) => {
-            if (y + 18 + 20 * i > bottom - 4) return;
-            while (t.length > 8 && cv.textWidth(t, 15, { literal: true }) > CW) t = t.slice(0, -1);
-            cv.text(t, x, y + 18 + 20 * i, 15, C.label, { literal: true });
+            if (line || !out.length) out.push(line);
         });
-        if (busy && !this.mirrorTimer) this.mirrorTimer = setTimeout(() => { this.mirrorTimer = null; this.kick(); }, 1000);   // the page redraws while the test runs
+        return out;
     }
-
-    /* ---------- Badge (cluster) ---------- */
-    /** The series as chips, that series' models to tap, BMW lettering, and what the cluster shows. */
-    badgeTab(cv, bottom) {
-        const model = this.get('badge'), lw = 760;
-        const series = this.series || badges.seriesOf(model) || 'X';
-        label(cv, CX, 70, 'Series');
-        let cx = CX;
-        badges.SERIES.forEach((s) => { cx += chip(cv, cx, 82, s[0], s[0] === series, () => { this.series = s[0]; this.kick(); }, 'series:' + s[0]) + 6; });
-        label(cv, CX, 150, 'Model');
-        const list = (badges.SERIES.find((s) => s[0] === series) || [null, []])[1];
-        const cw = (lw - 12) / 2, rh = Math.min(52, Math.floor((bottom - 162) / Math.ceil(list.length / 2)) - 6);
-        list.forEach((m, i) => {
-            const x = CX + (i % 2) * (cw + 12), y = 162 + Math.floor(i / 2) * (rh + 6), sel = m === model;
-            glass(cv, x, y, cw, rh, sel);
-            cv.text(m, x + 18, y + rh / 2 + 7, 19, sel ? '#ffffff' : C.text, { font: sel ? 'bold' : 'label', literal: true });
-            if (sel) check(cv, x + cw - 30, y + rh / 2, '#ffffff');
-            cv.target(x, y, cw, rh, () => this.set('badge', m), 'badge:' + m, 14);
-        });
-        // right: what shows, the lettering, none
-        const rx = CX + lw + 30, rw = CR - rx, shown = badges.text(model, this.get('badgeBMW') === true);
-        label(cv, rx, 70, 'On the cluster');
-        cv.card(rx, 82, rw, 110, 16, [[0, '#000000'], [1, '#05070a']]);
-        cv.strokeRoundRect(rx, 82, rw, 110, 16, 1, C.line);
-        cv.text(shown || 'No badge', rx + rw / 2, 148, shown ? 34 : 22, shown ? '#ffffff' : C.dim, { align: 'center', font: 'bold', literal: true });
-        let y = 204;
-        y = this.toggleRow(cv, rx, y, rw, 'BMW lettering', 'badgeBMW');
-        glass(cv, rx, y, rw, 56, model === 'none');
-        cv.text('No badge', rx + 18, y + 35, 19, C.text, { literal: true });
-        cv.target(rx, y, rw, 56, () => this.set('badge', 'none'), 'badge:none', 14);
-        note(cv, rx, y + 92, ['Drawn as text in the theme\'s own font.', 'GT3: top left. Sport and M: bottom centre.']);
+    /** A section's name: small, bold, spaced (the text comes upper case from page_text.js). */
+    label(cv, x, y, s, w) { this.tx(cv, s, x, y, SZ.label, C.label, { font: 'bold', spacing: 2, maxW: w || 1200, min: 20 }); }
+    /** Grey notes, wrapped to w; returns the next line's baseline. o: { lines, color, size } */
+    note(cv, x, y, s, w, o) {
+        o = o || {};
+        const size = o.size || SZ.note;
+        const lines = this.wrap(cv, s, size, w).slice(0, o.lines || 6);
+        lines.forEach((t, i) => this.tx(cv, t, x, y + i * (size + 6), size, o.color || C.dim, { maxW: w }));
+        return y + lines.length * (size + 6);
     }
-
-    /* ---------- Alerts (both) ---------- */
-    /** Warning limits (the readout flashes red over one) and the shift-light test. */
-    alertsTab(cv) {
-        label(cv, CX, 70, 'Warnings · the readout flashes red over its limit');
-        let y = 84;
-        const w = CW * 0.62;
-        WARN_KEYS.forEach((k) => { if (this.item(k)) y = this.stepRow(cv, CX, y, w, this.labelOf(k).replace(/ warning$/, ''), k); });
-        y += 24;
-        label(cv, CX, y, 'Shift lights');
-        y += 14;
-        const testing = this.hud.shiftTesting && this.hud.shiftTesting();
-        const moving = !!(this.hud._moving && this.hud._moving());
-        this.rowBox(cv, CX, y, w, 'Test the shift lights', 56);
-        const bt = testing ? 'Running' : moving ? 'Stop the car first' : 'Run test', bw = cv.textWidth(bt, 16, { font: 'bold', literal: true }) + 40;
-        cv.roundRect(CX + w - bw - 14, y + 10, bw, 36, 18, testing || moving ? '#ffffff12' : C.blue);
-        cv.text(bt, CX + w - 14 - bw / 2, y + 34, 16, testing || moving ? C.dim : '#ffffff', { align: 'center', font: 'bold', literal: true });
-        if (!testing && !moving) {
-            cv.target(CX, y, w, 56, () => {
-                if (this.hud.testShift()) { this.kick(); setTimeout(() => this.kick(), 4000); }
-            }, 'test:shift', 14);
-        }
-        note(cv, CX, y + 92, [
-            'Runs the rpm up to the shift point for about 4 seconds: the lights fill, go red and flash.',
-            'Only while the car stands. Set a limit to 0 (Off) to turn that warning off.',
-        ]);
-        this.cueColumn(cv, CX + w + 24, CW - w - 24);
+    glass(cv, x, y, w, h, sel) { glass(cv, x, y, w, h, sel); }
+    /** "‹ Back": every view's first place. */
+    backBtn(cv, x, y, w, h) {
+        cv.roundRect(x, y, w, h, h / 2, '#ffffff14');
+        cv.strokeRoundRect(x, y, w, h, h / 2, 1, '#ffffff24');
+        chevron(cv, x + 26, y + h / 2, C.text, 9, true);
+        this.tx(cv, L('Back'), x + 50, y + h / 2 + 8, SZ.row, C.text, { font: 'bold', maxW: w - 64 });
+        cv.target(x, y, w, h, () => this.back(), 'back', h / 2);
     }
-    /** Alerts, right column: how the shift lights work (shift_cue.js), temperatures only when they matter (smart_temps.js)
-     *  and, in the HUD's section, the turn-by-turn directions ("navDirections"; the nav widget, hud.js). */
-    cueColumn(cv, x, w) {
-        let y = 84;
-        if (this.item('shiftCue')) {
-            label(cv, x, 70, 'Shift lights');
-            y = this.pickRow(cv, x, y, w, 'Shift lights', 'shiftCue', (v) => (v === 'rpm' ? 'Rpm band' : 'Count-in'));
-            note(cv, x, y + 22, this.get('shiftCue') === 'rpm' ? ['From a fixed rpm up to the shift point.'] : ['Fill over the last second, flash early', 'by your reaction time.']);
-            y += 84;
-        }
-        if (this.item('smartTemps')) {
-            label(cv, x, y, 'Temperatures');
-            y = this.toggleRow(cv, x, y + 14, w, 'Only when they matter', 'smartTemps');
-            note(cv, x, y + 22, ['Oil and coolant show only while cold,', 'warming up or hot. Outside: blue at ' + (sensors.imperial((x) => this.get(x), 'temp') ? '37 °F.' : '3 °C.')]);
-            y += 84;
-        }
-        if (this.item('navDirections')) {
-            label(cv, x, y, 'Directions');
-            y = this.pickRow(cv, x, y + 14, w, this.labelOf('navDirections'), 'navDirections');
-            note(cv, x, y + 22, ['The next turn, its distance and the lanes.', 'CarPlay with Apple Maps. Waze sends no turns.']);
-        }
-    }
-
-    /* ---------- G-meter (both) ---------- */
-    /** The range, the trail, which way it draws, the bests with a reset, and a live copy of the meter. */
-    gmeterTab(cv, bottom) {
-        const lw = 840, g = this.hud.gState ? this.hud.gState() : null;
-        label(cv, CX, 70, 'G-meter');
-        let y = 84;
-        y = this.chipRow(cv, CX, y, lw, 'Range', 'gRange');
-        y = this.chipRow(cv, CX, y, lw, 'Trail', 'gTrail');
-        const hw = (lw - 12) / 2;
-        this.toggleRow(cv, CX, y, hw, 'Swap left / right', 'gFlipLat');
-        y = this.toggleRow(cv, CX + hw + 12, y, hw, 'Brake on top', 'gFlipLong');
-        // the bests this drive (the car's left / right: gFlipLat turns its sign round)
-        glass(cv, CX, y, lw, 104, false);
-        cv.text('BEST THIS DRIVE, IN G', CX + 18, y + 26, 13, C.label, { font: 'bold', spacing: 2, literal: true });
-        const b = g ? g.best : null, sw = this.get('gFlipLat') === true;
-        const cols = [['Left', b && (sw ? b.right : b.left)], ['Right', b && (sw ? b.left : b.right)], ['Accel', b && b.accel], ['Brake', b && b.brake], ['Peak', b && b.total]];
-        cols.forEach((c, i) => {
-            const x = CX + 18 + i * 118;
-            cv.text(c[1] > 0 ? c[1].toFixed(2) : '--', x, y + 66, 28, i === 4 ? '#ffffff' : C.text, { font: 'bold', literal: true });
-            cv.text(c[0], x, y + 90, 15, C.dim, { literal: true });
-        });
-        const bw = 150, bx = CX + lw - bw - 18, by = y + 34;
-        cv.roundRect(bx, by, bw, 40, 20, '#ffffff14');
-        cv.text('Reset', bx + bw / 2, by + 26, 17, C.text, { align: 'center', font: 'bold', literal: true });
-        cv.target(bx, by, bw, 40, () => { if (this.hud.resetG) this.hud.resetG(); this.kick(); }, 'g:reset', 20);
-        y += 112;
-        note(cv, CX, y + 22, [
-            'From the car\'s own acceleration sensor. Parked on level ground it reads 0.00; hills add a little.',
-            'The outline is the most g this drive in every direction; Reset clears it with the bests.',
-        ]);
-        // right: the meter as the layout draws it, live
-        const rx = CX + lw + 30, rw = CR - rx, r = Math.min(rw / 2 - 30, (bottom - 120) / 2), cx = rx + rw / 2, cy = 84 + 18 + r;
-        label(cv, rx, 70, 'Live');
-        if (g) this.gPreview(cv, cx, cy, r, g);
-        const now = g && g.live ? (Math.sqrt(g.x * g.x + g.y * g.y)).toFixed(2) + ' g' : 'no g reading';
-        cv.text(now, cx, cy + r + 34, 20, g && g.live ? C.text : C.dim, { align: 'center', font: 'bold', literal: true });
-    }
-    /** The page's copy of the G-meter shader (shaders.js gmeter): bezel, rings, envelope, trail, dot. */
-    gPreview(cv, cx, cy, r, g) {
-        const max = g.max, step = max > 1.2 ? 0.5 : 0.25, k = (r - 6) / max;
-        const ring = (rr, w, c) => cv.arc(cx, cy, Math.max(0, rr - w / 2), rr + w / 2, 0, 360, c);
-        ring(r - 1, 2.5, '#c3cad6');
-        for (let v = step; v < max - 0.01; v += step) ring(v * k, 1, Math.abs(v / 0.5 - Math.round(v / 0.5)) < 0.01 ? '#ffffff55' : '#ffffff26');
-        cv.line(cx - r + 8, cy, cx + r - 8, cy, 1, '#ffffff30');
-        cv.line(cx, cy - r + 8, cx, cy + r - 8, 1, '#ffffff30');
-        cv.text(max.toFixed(1) + ' g', cx + r * 0.72 + 4, cy - r * 0.72 - 2, 14, C.dim, { literal: true });
-        const flipL = this.get('gFlipLong') === true;
-        cv.text(flipL ? 'BRAKE' : 'ACCEL', cx, cy - r + 26, 13, C.label, { align: 'center', font: 'bold', spacing: 1.5, literal: true });
-        cv.text(flipL ? 'ACCEL' : 'BRAKE', cx, cy + r - 14, 13, C.label, { align: 'center', font: 'bold', spacing: 1.5, literal: true });
-        cv.text('L', cx - r + 16, cy - 6, 13, C.label, { align: 'center', font: 'bold', literal: true });
-        cv.text('R', cx + r - 16, cy - 6, 13, C.label, { align: 'center', font: 'bold', literal: true });
-        const P = (x, y) => { const m = Math.sqrt(x * x + y * y), s = m > max ? max / m : 1; return [cx + x * s * k, cy + y * s * k]; };
-        // the envelope: drawn sector m at m * 7.5 degrees, + y up
-        const n = g.env.length;
-        for (let m = 0; m < n; m++) {
-            const a = g.env[m], b = g.env[(m + 1) % n];
-            if (!(a > 0.04 || b > 0.04)) continue;
-            const t0 = m * 2 * Math.PI / n, t1 = (m + 1) * 2 * Math.PI / n;
-            const p0 = P(Math.cos(t0) * a, -Math.sin(t0) * a), p1 = P(Math.cos(t1) * b, -Math.sin(t1) * b);
-            cv.line(p0[0], p0[1], p1[0], p1[1], 2, '#eef2f8cc');
-        }
-        if (!g.live) return;
-        const heat = (v) => (v >= 0.8 ? '#ff4b3e' : v >= 0.5 ? '#ffb028' : '#ffffff');
-        const pts = [[g.x, g.y]].concat(g.trail);
-        for (let i = 0; i + 1 < pts.length; i++) {
-            const a = P(pts[i][0], pts[i][1]), b = P(pts[i + 1][0], pts[i + 1][1]), f = i / 15;
-            cv.line(a[0], a[1], b[0], b[1], 4 - 3 * f, A(heat(Math.sqrt(g.x * g.x + g.y * g.y)), 0.85 - 0.75 * f));
-        }
-        const d = P(g.x, g.y), c = heat(Math.sqrt(g.x * g.x + g.y * g.y));
-        cv.circle(d[0], d[1], 18, A(c, 0.25));
-        cv.circle(d[0], d[1], 10, c);
-    }
-
-    /* ---------- Colours (HUD) ---------- */
-    coloursTab(cv) {
-        label(cv, CX, 70, 'Colours on the glass');
-        let y = 84;
-        y = this.chipRow(cv, CX, y, CW, 'Theme', 'hudTheme');
-        if (this.get('hudTheme') === 'auto') y = this.chipRow(cv, CX, y, CW, 'In daylight', 'dayTheme');
-        note(cv, CX, y + 26, ['Auto switches to Night after sunset. The HUD is a projector: bright, solid colours read best.']);
-    }
-
-    /* ---------- Settings ---------- */
-    settingsTab(cv, bottom) {
-        label(cv, CX, 70, 'Settings');
-        const keys = this.cfg.settings.filter((k) => this.item(k));
-        const colW = (CW - 24) / 2, half = Math.ceil(keys.length / 2);
-        // issue #8: the drive mode check (raw signal values, only the signals this app listens to: cfg.modeCheck)
-        // under the right column while "Change with the drive mode" is on
-        // the checks to photograph on the car first (they fit even when the drive mode check's lines don't)
-        const diag = (this.hud.alertsDiagLine && this.hud.alertsDiagLine() ? [this.hud.alertsDiagLine()] : [])
-            .concat(this.hud.mediaDiagLine && this.hud.mediaDiagLine() ? [this.hud.mediaDiagLine()] : [])
-            .concat(this.hud.modeDiagLines ? this.hud.modeDiagLines(this.cfg.modeCheck || []) : []);
-        // the page's room depends on the screen (bottom 512 without extra room below it): compact rows (46 high,
-        // 52 apart) when the full ones, the drive mode check and the status line don't all fit, tight ones (40, 46)
-        // when even those don't, and last one more row on the left with the rows 44 apart, so the check has room
-        // under the right column; 17 rows and the check on the smallest screen need them 40 apart (the cluster's)
-        const fits = (h, pitch, per) => 84 + (per - 1) * pitch + h <= bottom - 24 &&
-            84 + (keys.length - per) * pitch + 10 + 20 * diag.length <= bottom - 24;
-        const tiers = [[56, 64, half], [46, 52, half], [40, 46, half], [40, 44, half], [40, 44, half + 1], [38, 40, half + 1]];
-        const [h, pitch, per] = tiers.find((t) => fits(t[0], t[1], t[2])) || tiers[tiers.length - 1];
-        keys.forEach((k, i) => {
-            const x = CX + (i < per ? 0 : colW + 24), y = 84 + (i % per) * pitch;
-            if (y + h > bottom) return;
-            const s = this.item(k), name = this.labelOf(k);
-            if (s.type === 'bool') this.toggleRow(cv, x, y, colW, name, k, h);
-            else if (s.type === 'number') this.stepRow(cv, x, y, colW, name, k, null, h);
-            else this.pickRow(cv, x, y, colW, name, k, null, h);
-        });
-        // what the engine says it is doing (layers, pixel memory, why nothing shows): for checking on the car
-        cv.text(this.hud.lastStatus || '', CX, bottom - 6, 15, C.label, { literal: true });
-        const dy = 84 + (keys.length - per) * pitch + 10;
-        diag.forEach((t, i) => {
-            if (dy + 20 * i > bottom - 24) return;
-            // cut to the column (a long value would run off the screen)
-            while (t.length > 8 && cv.textWidth(t, 15, { literal: true }) > colW) t = t.slice(0, -1);
-            cv.text(t, CX + colW + 24, dy + 20 * i, 15, C.label, { literal: true });
-        });
-    }
-
-    /* ---------- rows ---------- */
-    /** A row's card (h: 56, or 46 / 40 for the compact and tight ones); returns its text baseline. */
-    rowBox(cv, x, y, w, name, h) {
+    /** A row with a switch; the whole row is the place. */
+    toggleRow(cv, x, y, w, text, on, run, key, h) {
+        h = h || 64;
         glass(cv, x, y, w, h, false);
-        const base = y + h / 2 + 7;
-        cv.text(name, x + 18, base, 19, C.text, { literal: true });
-        return base;
+        this.tx(cv, text, x + 20, y + h / 2 + 8, SZ.row, C.text, { maxW: w - 140 });
+        switchSmall(cv, x + w - 20 - 84, y + (h - 42) / 2, 84, 42, on);
+        cv.target(x, y, w, h, run, key, 14);
+        return y + h + 8;
     }
-    toggleRow(cv, x, y, w, name, key, h) {
-        h = h || 56;
-        this.rowBox(cv, x, y, w, name, h);
-        const on = this.get(key) === true, tx = x + w - 84, ty = y + h / 2 - 16;
-        cv.roundRect(tx, ty, 66, 32, 16, on ? C.blue : '#ffffff1f');
-        cv.circle(on ? tx + 50 : tx + 16, ty + 16, 12, on ? '#ffffff' : '#c9d1dc');
-        cv.target(x, y, w, h, () => this.set(key, !on), 'set:' + key, 14);
-        return y + h + (h < 56 ? 6 : 8);
+    /** A row with its value and a chevron: a list of choices, or another view. */
+    pickRow(cv, x, y, w, text, value, run, key, h, o) {
+        h = h || 64; o = o || {};
+        glass(cv, x, y, w, h, false);
+        const vw = value ? Math.min(w * 0.5, cv.textWidth(String(value), SZ.value, { font: 'bold', literal: true })) : 0;
+        this.tx(cv, text, x + 20, y + h / 2 + 8, SZ.row, C.text, { maxW: w - 76 - vw - 16 });
+        if (value) this.tx(cv, value, x + w - 46, y + h / 2 + 8, SZ.value, o.color || C.blueHi, { align: 'right', font: 'bold', maxW: w * 0.5 });
+        chevron(cv, x + w - 24, y + h / 2, C.dim, 8);
+        if (run) cv.target(x, y, w, h, run, key, 14);
+        return y + h + 8;
     }
-    pickRow(cv, x, y, w, name, key, fmt, h) {
-        h = h || 56;
-        const base = this.rowBox(cv, x, y, w, name, h);
-        const v = this.get(key), text = fmt ? fmt(v) : this.valueText(key);
-        cv.text(text, x + w - 40, base, 19, C.blueHi, { align: 'right', font: 'bold', literal: true });
-        chevron(cv, x + w - 24, y + h / 2, C.dim);
-        cv.target(x, y, w, h, () => { this.picker = { key, title: name, fmt }; this.kick(); }, 'set:' + key, 14);
-        return y + h + (h < 56 ? 6 : 8);
+    /** A row with a value between - and + (64 x 56 each); down / up null: that way is the end. */
+    stepRow(cv, x, y, w, text, value, down, up, key, h) {
+        h = h || 64;
+        glass(cv, x, y, w, h, false);
+        const vw = 150, bx = x + w - 12 - 64, ax = bx - vw - 64, by = y + (h - 56) / 2;
+        this.tx(cv, text, x + 20, y + h / 2 + 8, SZ.row, C.text, { maxW: ax - x - 32 });
+        stepBtn(cv, ax, by, '-', !!down);
+        if (down) cv.target(ax, by, 64, 56, down, 'dn:' + key, 12);
+        this.tx(cv, value, ax + 64 + vw / 2, y + h / 2 + 8, SZ.value, C.blueHi, { align: 'center', font: 'bold', maxW: vw - 8 });
+        stepBtn(cv, bx, by, '+', !!up);
+        if (up) cv.target(bx, by, 64, 56, up, 'up:' + key, 12);
+        return y + h + 8;
     }
-    stepRow(cv, x, y, w, name, key, fmt, h) {
-        h = h || 56;
-        const base = this.rowBox(cv, x, y, w, name, h);
-        const s = this.item(key), steps = s.steps || [], i = steps.indexOf(this.get(key));
-        const bx = x + w - 66, ax = bx - 236, by = y + (h - 38) / 2;
-        stepBtn(cv, ax, by, '-', i > 0, () => this.set(key, steps[i - 1]), 'dn:' + key);
-        cv.text(fmt ? fmt(this.get(key)) : this.valueText(key), ax + 140, base, 19, C.blueHi, { align: 'center', font: 'bold', literal: true });
-        stepBtn(cv, bx, by, '+', i < steps.length - 1, () => this.set(key, steps[i + 1]), 'up:' + key);
-        return y + h + (h < 56 ? 6 : 8);
-    }
-    chipRow(cv, x, y, w, name, key) {
-        glass(cv, x, y, w, 64, false);
-        cv.text(name, x + 18, y + 39, 19, C.text, { literal: true });
-        const s = this.item(key), v = this.get(key);
-        let cx = x + 220;
-        (s.options || []).forEach((o) => { cx += chip(cv, cx, y + 14, o[1], o[0] === v, () => this.set(key, o[0]), 'opt:' + key + ':' + o[0]) + 10; });
-        return y + 72;
-    }
-
-    /** A list of a setting's choices over the page; a tap on one sets it, a tap beside it closes. */
-    drawPicker(cv, bottom) {
-        const p = this.picker, s = this.item(p.key), opts = s.type === 'number' ? (s.steps || []).map((v) => [v, null]) : s.options || [];
-        cv.fillRect(0, 36, W, bottom + 20, '#000000b0');
-        const w = 620, rh = 58, h = 76 + opts.length * rh, x = (W - w) / 2, y = Math.max(52, (bottom + 44 - h) / 2);
-        cv.card(x, y, w, h, 18, [[0, '#18233a'], [1, '#0c111b']]);
-        cv.strokeRoundRect(x, y, w, h, 18, 1, A(C.blueHi, 0.3));
-        cv.text(p.title.toUpperCase(), x + 26, y + 42, 15, C.label, { font: 'bold', spacing: 2.4, literal: true });
-        const v = this.get(p.key);
-        opts.forEach((o, i) => {
-            const ry = y + 60 + i * rh, sel = o[0] === v;
-            if (sel) cv.roundRect(x + 12, ry, w - 24, rh - 6, 12, A(C.blue, 0.35));
-            const text = p.fmt ? p.fmt(o[0]) : o[1] !== null ? o[1] : fmtInt(o[0]) + ' rpm';
-            cv.text(text, x + 30, ry + 34, 20, sel ? '#ffffff' : C.text, { font: sel ? 'bold' : 'label', literal: true });
-            if (sel) check(cv, x + w - 50, ry + 26, '#ffffff');
-            cv.target(x + 12, ry, w - 24, rh - 6, () => {
-                this.picker = null;
-                if (LOOK_KEYS.indexOf(p.key) >= 0) this.chooseLayout(p.key, o[0]); else this.set(p.key, o[0]);
-            }, 'pick:' + p.key + ':' + o[0], 12);
+    /** Chips side by side (52 high); items [{ text, on, run, key }]; o { gap, minW, size, pad }; returns the x after the last. */
+    chips(cv, x, y, items, o) {
+        o = o || {};
+        const size = o.size || 22, pad = o.pad || 36;
+        let cx = x;
+        items.forEach((it) => {
+            const tw = cv.textWidth(String(it.text), size, { font: 'bold', literal: true });
+            const w = Math.max(o.minW || 0, tw + pad), h = 52;
+            cv.roundRect(cx, y, w, h, h / 2, it.on ? C.blue : '#ffffff14');
+            if (!it.on) cv.strokeRoundRect(cx, y, w, h, h / 2, 1, '#ffffff1c');
+            this.tx(cv, it.text, cx + w / 2, y + 33 + (size - 22) / 3, size, it.on ? '#ffffff' : C.off, { align: 'center', font: 'bold', maxW: w - 12 });
+            if (it.run) cv.target(cx, y, w, h, it.run, it.key, h / 2);
+            cx += w + (o.gap || 10);
         });
-        cv.target(0, 36, W, bottom, () => { this.picker = null; this.kick(); }, 'pick:close');
+        return cx;
+    }
+    /** A button: o { primary, disabled, icon: 'play' | 'stop', size, color } */
+    button(cv, x, y, w, h, text, run, key, o) {
+        o = o || {};
+        const off = !!o.disabled;
+        cv.roundRect(x, y, w, h, Math.min(h / 2, 18), off ? '#ffffff0a' : o.primary ? (o.color || C.blue) : '#ffffff17');
+        if (!o.primary || off) cv.strokeRoundRect(x, y, w, h, Math.min(h / 2, 18), 1, off ? '#ffffff12' : '#ffffff26');
+        const col = off ? '#ffffff40' : '#ffffff';
+        let tx = x + w / 2;
+        if (o.icon) {
+            const ix = x + 30, iy = y + h / 2;
+            if (o.icon === 'play') cv.quad([[ix - 8, iy - 12], [ix + 12, iy], [ix + 12, iy], [ix - 8, iy + 12]], col);
+            else if (o.icon === 'stop') cv.fillRect(ix - 10, iy - 10, 20, 20, col);
+            tx = x + 30 + (w - 30) / 2;
+        }
+        this.tx(cv, text, tx, y + h / 2 + 8, o.size || SZ.row, col, { align: 'center', font: 'bold', maxW: w - (o.icon ? 64 : 24) });
+        if (run && !off) cv.target(x, y, w, h, run, key, Math.min(h / 2, 18));
     }
 
-    /** The question chooseLayout asks, over the page: the answer button, Cancel, a tap beside it cancels. */
-    drawConfirm(cv, bottom) {
-        const q = this.confirm, close = () => { this.confirm = null; this.kick(); };
-        cv.fillRect(0, 36, W, bottom + 20, '#000000b0');
-        const w = 720, h = 96 + q.lines.length * 30 + 84, x = (W - w) / 2, y = Math.max(52, (bottom + 44 - h) / 2);
+    /* ---------------- over the view ---------------- */
+    /** A list of choices over the view (up to 8): a press on one sets it, a press beside it closes. */
+    drawPicker(cv, bottom) {
+        const p = this.picker, opts = p.options || [];
+        cv.fillRect(0, 36, W, bottom + 20, '#000000b8');
+        const w = 720, rh = 60, h = 84 + opts.length * rh, x = (W - w) / 2, y = Math.max(44, (bottom + 40 - h) / 2);
         cv.card(x, y, w, h, 18, [[0, '#18233a'], [1, '#0c111b']]);
         cv.strokeRoundRect(x, y, w, h, 18, 1, A(C.blueHi, 0.3));
-        cv.text(q.title, x + 32, y + 56, 28, '#ffffff', { font: 'bold', literal: true });
-        q.lines.forEach((s, i) => cv.text(s, x + 32, y + 98 + i * 30, 19, C.text, { literal: true }));
-        const bh = 52, by = y + h - bh - 24;
-        const yw = cv.textWidth(q.yes, 18, { font: 'bold', literal: true }) + 56, yx = x + w - 32 - yw;
-        cv.roundRect(yx, by, yw, bh, bh / 2, C.blue);
-        cv.text(q.yes, yx + yw / 2, by + 33, 18, '#ffffff', { align: 'center', font: 'bold', literal: true });
-        cv.target(yx, by, yw, bh, () => { this.confirm = null; q.run(); this.kick(); }, 'confirm:yes', bh / 2);
-        const nw = 150, nx = yx - 16 - nw;
-        cv.roundRect(nx, by, nw, bh, bh / 2, '#ffffff14');
-        cv.text('Cancel', nx + nw / 2, by + 33, 18, C.text, { align: 'center', font: 'bold', literal: true });
-        cv.target(nx, by, nw, bh, close, 'confirm:no', bh / 2);
-        cv.target(0, 36, W, bottom, close, 'confirm:close');
+        this.tx(cv, p.title, x + 28, y + 44, 22, C.label, { font: 'bold', spacing: 1, maxW: w - 56 });
+        opts.forEach((o, i) => {
+            const ry = y + 62 + i * rh, sel = o[0] === p.value;
+            if (sel) cv.roundRect(x + 12, ry, w - 24, rh - 4, 12, A(C.blue, 0.35));
+            this.tx(cv, o[1], x + 30, ry + 38, SZ.row, sel ? '#ffffff' : C.text, { font: sel ? 'bold' : 'label', maxW: w - 110 });
+            if (sel) check(cv, x + w - 46, ry + 28, '#ffffff');
+            cv.target(x + 12, ry, w - 24, rh - 4, () => { this.picker = null; p.set(o[0]); this.kick(); }, 'pick:' + o[0], 12);
+        });
+        cv.target(0, 36, W, bottom - 36, () => { this.picker = null; this.kick(); }, 'pick:close');
+    }
+
+    /** A question over the view: the answer button, the other one; a press beside it cancels. */
+    drawConfirm(cv, bottom) {
+        const q = this.confirm, close = () => { this.confirm = null; if (q.onCancel) q.onCancel(); this.kick(); };
+        cv.fillRect(0, 36, W, bottom + 20, '#000000b8');
+        const w = 760, lines = [];
+        (q.lines || []).forEach((s) => this.wrap(cv, s, SZ.row, w - 64).forEach((t) => lines.push(t)));
+        const h = 100 + lines.length * 32 + 100, x = (W - w) / 2, y = Math.max(44, (bottom + 40 - h) / 2);
+        cv.card(x, y, w, h, 18, [[0, '#18233a'], [1, '#0c111b']]);
+        cv.strokeRoundRect(x, y, w, h, 18, 1, A(C.blueHi, 0.3));
+        this.tx(cv, q.title, x + 32, y + 58, SZ.name, '#ffffff', { font: 'bold', maxW: w - 64 });
+        lines.forEach((s, i) => this.tx(cv, s, x + 32, y + 104 + i * 32, SZ.row, C.text, { maxW: w - 64 }));
+        const bh = 64, by = y + h - bh - 22;
+        const yw = Math.max(200, cv.textWidth(q.yes, SZ.row, { font: 'bold', literal: true }) + 60), yx = x + w - 32 - yw;
+        this.button(cv, yx, by, yw, bh, q.yes, () => { this.confirm = null; q.run(); this.kick(); }, 'confirm:yes', { primary: true });
+        const no = q.no || L('Cancel'), nw = Math.max(180, cv.textWidth(no, SZ.row, { font: 'bold', literal: true }) + 60), nx = yx - 16 - nw;
+        this.button(cv, nx, by, nw, bh, no, () => { this.confirm = null; if (q.onNo) q.onNo(); this.kick(); }, 'confirm:no');
+        cv.target(0, 36, W, bottom - 36, close, 'confirm:close');
     }
 }
 
-/* ---------- small pieces ---------- */
-const LOOK_KEYS = ['hudLayout', 'inComfort', 'inSport', 'inEco', 'inHybrid', 'inElectric'];
-const WARN_KEYS = ['warnOil', 'warnCoolant', 'warnBoost'];
-/** A warning limit as the page shows it, in the display units: "266 °F", "1.2 bar", "Off". */
-function warnText(k, v, us) {
-    if (!(v > 0)) return 'Off';
-    if (k === 'warnBoost') return us ? Math.round(v * 14.5038) + ' psi' : v.toFixed(1) + ' bar';
-    return us ? Math.round(v * 9 / 5 + 32) + ' °F' : v + ' °C';
-}
-/** a "timeZone" setting value as the row shows it (shared/tz.js) */
-function tzText(v) { return tz.name(v); }
-/** an engine as the page's sentences name it: 'cluster' or 'HUD' */
-function whatOf(e) { return e.id === 'cluster' ? 'cluster' : 'HUD'; }
-function fmtInt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
-function label(cv, x, y, s) { cv.text(s.toUpperCase(), x, y, 14, C.label, { font: 'bold', spacing: 2.4, literal: true }); }
-function note(cv, x, y, lines) { lines.forEach((s, i) => cv.text(s, x, y + i * 26, 17, C.dim, { literal: true })); }
+/* ---------------- small pieces ---------------- */
 function glass(cv, x, y, w, h, sel) {
     if (sel) {
-        cv.card(x, y, w, h, 16, [[0, A(C.blue, 0.16)], [1, A(C.blueDeep, 0.05)]]);
+        cv.card(x, y, w, h, 16, [[0, A(C.blue, 0.18)], [1, A(C.blueDeep, 0.06)]]);
         cv.strokeRoundRect(x, y, w, h, 16, 2, C.blue);
     } else {
-        cv.card(x, y, w, h, 16, [[0, '#ffffff0b'], [1, '#ffffff04']]);
+        cv.card(x, y, w, h, 16, [[0, '#ffffff0c'], [1, '#ffffff05']]);
         cv.strokeRoundRect(x, y, w, h, 16, 1, C.line);
     }
 }
-function chip(cv, x, y, text, on, run, key) {
-    const w = cv.textWidth(text, 16, { font: 'bold', literal: true }) + 30, h = 36;
-    cv.roundRect(x, y, w, h, h / 2, on ? C.blue : '#ffffff12');
-    cv.text(text, x + w / 2, y + 24, 16, on ? '#ffffff' : C.off, { align: 'center', font: 'bold', literal: true });
-    cv.target(x, y, w, h, run, key, h / 2);
-    return w;
+/** ‹ or › drawn as two strokes (the atlases have no such glyphs); left: ‹. */
+function chevron(cv, x, y, c, s, left) {
+    s = s || 8;
+    const d = left ? -1 : 1, lw = Math.max(2.5, s / 3);
+    cv.line(x - d * s * 0.5, y - s, x + d * s * 0.5, y, lw, c);
+    cv.line(x + d * s * 0.5, y, x - d * s * 0.5, y + s, lw, c);
 }
-/** A small chip (the HUD cards' drive modes). */
-function miniChip(cv, x, y, text, on, run, key) {
-    const w = cv.textWidth(text, 13, { font: 'bold', literal: true }) + 18, h = 28;
-    cv.roundRect(x, y, w, h, h / 2, on ? C.blue : '#ffffff12');
-    cv.text(text, x + w / 2, y + 19, 13, on ? '#ffffff' : C.off, { align: 'center', font: 'bold', literal: true });
-    cv.target(x, y, w, h, run, key, h / 2);
-    return w;
+function check(cv, x, y, c) { cv.line(x - 10, y, x - 3, y + 7, 3.5, c); cv.line(x - 3, y + 7, x + 10, y - 8, 3.5, c); }
+/** The card's arrows: a tall button with a big chevron. */
+function arrowBtn(cv, x, y, w, h, d) {
+    cv.roundRect(x, y, w, h, 14, '#ffffff10');
+    cv.strokeRoundRect(x, y, w, h, 14, 1, '#ffffff1a');
+    chevron(cv, x + w / 2, y + h / 2, '#ffffff', 18, d < 0);
 }
-function stepBtn(cv, x, y, sign, live, run, key) {
-    cv.roundRect(x, y, 48, 38, 10, live ? '#ffffff14' : '#ffffff07');
+/** The card's on / off switch, 150 x 48, with its word. */
+function switchBig(cv, x, y, w, h, on, word, page) {
+    cv.roundRect(x, y, w, h, h / 2, on ? C.blue : '#ffffff1f');
+    const r = h / 2 - 5;
+    cv.circle(on ? x + w - h / 2 : x + h / 2, y + h / 2, r, on ? '#ffffff' : '#c9d1dc');
+    const tx = on ? x + (w - h) / 2 + 4 : x + h + (w - h) / 2 - 4;
+    page.tx(cv, word, tx, y + h / 2 + 8, 22, on ? '#ffffff' : C.off, { align: 'center', font: 'bold', maxW: w - h - 12 });
+}
+function switchSmall(cv, x, y, w, h, on) {
+    cv.roundRect(x, y, w, h, h / 2, on ? C.blue : '#ffffff1f');
+    cv.circle(on ? x + w - h / 2 : x + h / 2, y + h / 2, h / 2 - 5, on ? '#ffffff' : '#c9d1dc');
+}
+function stepBtn(cv, x, y, sign, live) {
+    cv.roundRect(x, y, 64, 56, 12, live ? '#ffffff17' : '#ffffff08');
     const c = live ? C.text : '#ffffff30';
-    cv.fillRect(x + 15, y + 18, 18, 2.5, c);
-    if (sign === '+') cv.fillRect(x + 22.75, y + 10, 2.5, 18, c);
-    if (live) cv.target(x, y, 48, 38, run, key, 10);
+    cv.fillRect(x + 20, y + 26.5, 24, 3, c);
+    if (sign === '+') cv.fillRect(x + 30.5, y + 16, 3, 24, c);
 }
-function clampStep(s, v) {
-    const st = (s && s.steps) || [v];
-    return st.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a), st[0]);
-}
-function dashed(cv, x, y, w, h, c) {
-    const d = 10, g = 7;
-    for (let t = 0; t < w; t += d + g) { const l = Math.min(d, w - t); cv.fillRect(x + t, y, l, 2, c); cv.fillRect(x + t, y + h - 2, l, 2, c); }
-    for (let t = 0; t < h; t += d + g) { const l = Math.min(d, h - t); cv.fillRect(x, y + t, 2, l, c); cv.fillRect(x + w - 2, y + t, 2, l, c); }
-}
-function padBtn(cv, x, y, s, what, run, key) {
-    cv.card(x, y, s, s, 16, [[0, '#ffffff12'], [1, '#ffffff06']]);
-    cv.strokeRoundRect(x, y, s, s, 16, 1, C.line);
-    const cx = x + s / 2, cy = y + s / 2, a = 13, c = '#ffffff';
-    if (what === 'up') cv.quad([[cx, cy - a], [cx + a, cy + a * 0.7], [cx, cy + a * 0.7], [cx - a, cy + a * 0.7]], c);
-    else if (what === 'down') cv.quad([[cx, cy + a], [cx - a, cy - a * 0.7], [cx, cy - a * 0.7], [cx + a, cy - a * 0.7]], c);
-    else if (what === 'left') cv.quad([[cx - a, cy], [cx + a * 0.7, cy - a], [cx + a * 0.7, cy], [cx + a * 0.7, cy + a]], c);
-    else if (what === 'right') cv.quad([[cx + a, cy], [cx - a * 0.7, cy + a], [cx - a * 0.7, cy], [cx - a * 0.7, cy - a]], c);
-    else cv.text('Centre', cx, cy + 6, 17, C.blueHi, { align: 'center', font: 'bold', literal: true });
-    cv.target(x, y, s, s, run, key, 16);
-}
-function chevron(cv, x, y, c) { cv.line(x - 4, y - 7, x + 3, y, 2.5, c); cv.line(x + 3, y, x - 4, y + 7, 2.5, c); }
-function check(cv, x, y, c) { cv.line(x - 9, y, x - 3, y + 6, 3, c); cv.line(x - 3, y + 6, x + 9, y - 7, 3, c); }
 
-/** Line icons for the rail, about 26 px, centred on (x, y). */
+/** Line icons for More's tiles, about 30 px, centred on (x, y). */
 function icon(cv, name, x, y, c) {
-    const lw = 2.2;
+    const lw = 2.4;
     if (name === 'screen') {
-        cv.strokeRoundRect(x - 13, y - 10, 26, 17, 3, lw, c);
-        cv.line(x - 6, y + 12, x + 6, y + 12, lw, c);
+        cv.strokeRoundRect(x - 15, y - 11, 30, 20, 3, lw, c);
+        cv.line(x - 7, y + 14, x + 7, y + 14, lw, c);
+    } else if (name === 'modes') {
+        cv.arc(x, y + 4, 12, 14.4, -100, 100, c);
+        cv.line(x, y + 4, x + 7, y - 6, lw, c);
+        cv.circle(x, y + 4, 2.5, c);
     } else if (name === 'map') {
-        cv.polyline([[x - 13, y - 8], [x - 5, y - 11], [x + 5, y - 7], [x + 13, y - 10], [x + 13, y + 9], [x + 5, y + 12], [x - 5, y + 8], [x - 13, y + 11], [x - 13, y - 8]], lw, c);
-        cv.line(x - 5, y - 11, x - 5, y + 8, lw, c); cv.line(x + 5, y - 7, x + 5, y + 12, lw, c);
+        cv.polyline([[x - 14, y - 9], [x - 5, y - 12], [x + 5, y - 8], [x + 14, y - 11], [x + 14, y + 10], [x + 5, y + 13], [x - 5, y + 9], [x - 14, y + 12], [x - 14, y - 9]], lw, c);
     } else if (name === 'colour') {
-        cv.arc(x, y, 9.5, 12, 0, 360, c);
-        cv.arc(x, y, 0, 10, 180, 360, c);
+        cv.arc(x, y, 10.5, 13, 0, 360, c);
+        cv.arc(x, y, 0, 11, 180, 360, c);
     } else if (name === 'lines') {
-        [-8, 0, 8].forEach((d) => { cv.circle(x - 10, y + d, 2.2, c); cv.line(x - 4, y + d, x + 13, y + d, lw, c); });
+        [-9, 0, 9].forEach((d) => { cv.circle(x - 11, y + d, 2.4, c); cv.line(x - 5, y + d, x + 14, y + d, lw, c); });
     } else if (name === 'move') {
-        cv.line(x - 13, y, x + 13, y, lw, c); cv.line(x, y - 13, x, y + 13, lw, c);
-        [[0, -13, -4, -9, 4, -9], [0, 13, -4, 9, 4, 9], [-13, 0, -9, -4, -9, 4], [13, 0, 9, -4, 9, 4]].forEach((t) => {
+        cv.line(x - 14, y, x + 14, y, lw, c); cv.line(x, y - 14, x, y + 14, lw, c);
+        [[0, -14, -4, -10, 4, -10], [0, 14, -4, 10, 4, 10], [-14, 0, -10, -4, -10, 4], [14, 0, 10, -4, 10, 4]].forEach((t) => {
             cv.line(x + t[0], y + t[1], x + t[2], y + t[3], lw, c); cv.line(x + t[0], y + t[1], x + t[4], y + t[5], lw, c);
         });
-    } else if (name === 'badge') {
-        cv.strokeRoundRect(x - 14, y - 9, 28, 18, 5, lw, c);
-        cv.line(x - 7, y, x + 7, y, lw, c);
     } else if (name === 'alert') {
-        cv.polyline([[x, y - 12], [x + 13, y + 10], [x - 13, y + 10], [x, y - 12]], lw, c);
+        cv.polyline([[x, y - 13], [x + 14, y + 11], [x - 14, y + 11], [x, y - 13]], lw, c);
         cv.line(x, y - 4, x, y + 3, lw, c);
-        cv.circle(x, y + 6.5, 1.4, c);
+        cv.circle(x, y + 7, 1.5, c);
     } else if (name === 'gmeter') {
-        cv.arc(x, y, 11, 13.2, 0, 360, c);
-        cv.line(x - 8, y, x + 8, y, 1.4, c); cv.line(x, y - 8, x, y + 8, 1.4, c);
-        cv.circle(x + 4.5, y - 4, 3.2, c);
+        cv.arc(x, y, 12, 14.4, 0, 360, c);
+        cv.line(x - 9, y, x + 9, y, 1.5, c); cv.line(x, y - 9, x, y + 9, 1.5, c);
+        cv.circle(x + 5, y - 4.5, 3.4, c);
+    } else if (name === 'car') {
+        cv.polyline([[x - 15, y + 6], [x - 15, y - 1], [x - 9, y - 3], [x - 5, y - 10], [x + 6, y - 10], [x + 10, y - 3], [x + 15, y - 1], [x + 15, y + 6], [x - 15, y + 6]], lw, c);
+        cv.circle(x - 8, y + 7, 3.4, c); cv.circle(x + 8, y + 7, 3.4, c);
+    } else if (name === 'play') {
+        cv.arc(x, y, 12.5, 14.9, 0, 360, c);
+        cv.quad([[x - 4, y - 7], [x + 7, y], [x + 7, y], [x - 4, y + 7]], c);
+    } else if (name === 'tick') {
+        cv.strokeRoundRect(x - 13, y - 13, 26, 26, 5, lw, c);
+        cv.line(x - 7, y, x - 2, y + 6, lw + 0.6, c); cv.line(x - 2, y + 6, x + 8, y - 6, lw + 0.6, c);
+    } else if (name === 'list') {
+        [-9, 0, 9].forEach((d) => cv.line(x - 14, y + d, x + 14, y + d, lw, c));
     } else if (name === 'cog') {
-        cv.arc(x, y, 6.5, 9, 0, 360, c);
+        cv.arc(x, y, 7, 9.6, 0, 360, c);
         for (let i = 0; i < 8; i++) {
             const a = i * Math.PI / 4;
-            cv.line(x + Math.sin(a) * 9, y - Math.cos(a) * 9, x + Math.sin(a) * 13, y - Math.cos(a) * 13, 3, c);
+            cv.line(x + Math.sin(a) * 9.6, y - Math.cos(a) * 9.6, x + Math.sin(a) * 14, y - Math.cos(a) * 14, 3.2, c);
         }
     }
 }
 
+Page.C = C;
+Page.SZ = SZ;
+Page.BODY = BODY;
+Page.MODES = MODES;
+Page.chevron = chevron;
+Page.check = check;
 module.exports = Page;

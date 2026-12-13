@@ -40,9 +40,10 @@ until a calibration photo**: the code marks it `estimated: true`, and every scre
   bench/.data (including `bench/.data/cat_clusters/hud/hud_size.json`; restore settings.json if changed).
 - Need a change in a file you don't own: write it under "requests" in your final report.
 - Code that uses another agent's new API feature-detects it until integration (e.g. `visible.hudGeometry ? ... : old`).
-- Language: code, comments, docs, logs and the car page (page.js, all `literal: true` today) in English; Studio texts
-  in Russian; HUD layout texts stay English upper case (the HUD fonts have no Cyrillic). No new kit locale entries are
-  needed; if ENGINE adds a string that goes through the kit's `t()`, it adds the Russian line to ru.tsv and ru.json.
+- Language: code, comments, docs and logs in English; Studio texts in Russian; HUD layout texts stay English upper
+  case (the HUD fonts have no Cyrillic). The car page (since 0.26.0) draws its words through `page_text.L()` (an
+  English key, Russian from its `RU` when the page speaks Russian), `literal: true`, never through the kit's `t()`;
+  if ENGINE adds a string that goes through the kit's `t()`, it adds the Russian line to ru.tsv and ru.json.
 
 ## 2. Geometry (shared/visible.js, ENGINE)
 
@@ -257,10 +258,13 @@ HUD rule of 20; `node tools/shader_budget.js` passes. SDASH's own `vec3 u_k` (pa
   picture mapped through the fit (target point `P = (ox + k*u, oy + k*v)`, then `c + s*(P - c) + t` with `c` the box
   centre, `s` the scale, `t = (p.x, p.y)`; at k 1, o 0 this is today's formula) when the layout is fitted; else (a
   hand-made one before its picture exists) the outlines of the layout's layers (`this.hud.placed`). Under the pad: `x <setX>  y <setY>` and `(<p.x>, <p.y> px on the 480 x 240 HUD)`.
+  (0.26.0: the tab is the view «HUD: положение» of More, `shared/page_views.js` `position`, with the same geometry;
+  the pad reads «Сдвиг: 3 вправо, 2 вверх» in 10 px steps of the setting, and the pixel line moved to «Подробности
+  для разработчика».)
 - Galleries (`picture()`): at a non-design size use `previews.get(name + '@' + key, size, target)` first, else the
   design picture; draw any picture letterboxed in its own aspect. A theme without an @ file shows a small "fitted"
   tag on its card (`this.hud.layouts.sizedFile(name, this.hud.size)` is null).
-- page.js strings stay English (`literal: true`), as all of page.js today.
+- The page's strings go through `page_text.L()`, `literal: true` (0.26.0; before, page.js was English only).
 
 ## 10. Hand-made 480x240 layouts (LAYOUTS-A, LAYOUTS-B)
 

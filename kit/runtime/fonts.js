@@ -24,11 +24,21 @@ function family(name) {
     return fam;
 }
 
+/** The family's every size has Cyrillic (kit/tools/add_glyphs.py adds it to label and bold): its text stays in it. */
+const cyrillicIn = Object.create(null);
+function hasCyrillic(name) {
+    if (cyrillicIn[name] === undefined) {
+        const fam = family(name);
+        cyrillicIn[name] = !!(fam && fam.length && fam.every((f) => f.glyphs[0x430]));
+    }
+    return cyrillicIn[name];
+}
+
 /** Smallest baked size >= requested (downscaling looks better), else largest. */
 function get(name, size, text) {
     // Shared supplemental atlases avoid duplicating glyphs in every numeric size.
     if (text && /[\u3000-\u9fff\uff00-\uffef]/.test(text)) name = 'cjk';
-    else if (text && /[\u0400-\u04ff]/.test(text)) name = 'cyrillic';
+    else if (text && /[\u0400-\u04ff]/.test(text) && !hasCyrillic(name)) name = 'cyrillic';
     const fam = family(name) || family('label');
     if (!fam) return null;
     let best = null;

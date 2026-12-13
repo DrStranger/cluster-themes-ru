@@ -4,6 +4,73 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 13 2026
 
+- **Cat Clusters 0.26.0: a simple page in Russian.** The centre-screen page was two sections of seven tabs each, with
+  small text in English and diagnostics on every tab. Now it is one main screen for both displays and one door,
+  «Ещё» (More), for everything else, in Russian on a Russian iDrive:
+  - **The main screen:** a line saying how things are (green «Всё работает», blue while it waits for the car or
+    cluster-render, amber for a fault or a task); a card for the cluster («ПРИБОРЫ») and one for the HUD, each with
+    its theme's picture between two tall arrows that change the theme at once, round the 13 themes or 12 layouts
+    (no Off, no calibrations), the picture opening a 5 x 3 gallery, and an On / Off switch (new settings `c_on` and
+    `h_on`: off shows BMW's own and keeps the theme picked); «Карта в теме» with what the map does now; «Ещё». Ten
+    places for the controller (eleven with a task), text 20 px and up (24-32 here), targets 56 px high.
+  - **«Ещё»:** eleven tiles, each setting once (no Cluster / HUD doubles): Темы по режимам (a cell per drive mode,
+    COMFORT / SPORT / ECO PRO, HYBRID / ELECTRIC on a plug-in hybrid), Датчики в темах, Вид приборов (badge, map,
+    night, boost, BMW's warnings, strip, camera, holidays), Вид HUD (one Colours list for the two old keys, what
+    shows, directions), HUD: положение (the 0.25.0 picture; the pixel line moved to the details), Предупреждения и
+    лампы, G-метр, Машина и единицы (tank and time zone as the kit's scrolling list, Russian zones first in
+    Russian), Демо, Проверки, Все настройки списком (the kit's own list). Every view has «‹ Назад» first; pushing
+    the controller left closes the top layer (a list or question, the gallery, the view, More) and on the main
+    screen leaves the app, as BMW's screens do.
+  - **Tasks:** while something waits for the driver, the line is amber and opens it: the CarPlay mirror check (T1),
+    the HUD experiment (T2), "check where the HUD is" after the 480x240 reset put it back (T3), and "Is this a BMW
+    M135i (F40)?" on a 480x240 HUD with the factory tank (T4: yes sets the tank to 50 L and the badge M135i if there
+    is none; the redline is left alone). Each goes once done, or with «Не напоминать».
+  - **Проверки:** the CarPlay mirror test (moved from the Map tab, the same logic; «Запустить ещё раз» once one has
+    finished, and the helper's «status unreadable» line when its file cannot be read), the **HUD slot experiment** (new:
+    with DrStranger/idrive7-cluster's `hud_probe` the HUD is shown for 15 s in another of the car's HUD slots, or with
+    another scene id, to find a place above BMW's speed; the app draws a full-HUD mark, 4 s green with a white frame,
+    4 s black, then the frame only, with the step's number; 9 steps: the mark in the HUD's own slot, slots 0x371,
+    0x351, 0x352, 0x372, 0x350 and any other the slot table lists, then the own slot with scene ids 0x010004f1,
+    0x010004f0 and 0x010004f8, the last left out where the cluster fell back from it; only in P and standing still for
+    2 s, a step ends at once when either changes or the view closes, Stop always works, the driver is asked once that
+    the cluster and HUD may restart for a few seconds; "too soon" refusals are asked again for up to 90 s, saying what
+    they wait for (BMW's route or message in the way: close it, the step starts by itself); a step stopped, cut short
+    by driving off or a pop-up, or refused because the cluster's theme or Maps on cluster holds its scene (the line
+    says which to turn off) is asked again by «Повторить шаг» or left by «Пропустить шаг», and after the last step
+    «К шагу N» goes back to it; «Все шаги пройдены» and T2 gone only once every step came to an answer; the run stops
+    at the first `display_gone`; without `hud_probe` in the hello «Нужно обновить Cluster renderer», with
+    `hud_probe` 0 «Опыты выключены в Cluster renderer — до его перезапуска», «Подключаюсь к Cluster renderer…» while
+    the HUD's connection is not up), Калибровка (the grids and window pictures, out of the theme lists; turning one on
+    keeps the theme keys and «Убрать калибровку» puts them back; leaving it with the arrows, the gallery or the switch
+    puts them back too, «Менять тему с режимом езды» included, so nothing chosen later is undone) and Подробности для
+    разработчика (status lines, hellos, the HUD's pixels, the language, the version, 18 px, Latin).
+  - **Russian as in iDrive:** the Store's English package follows the head unit's display language (SOME/IP
+    `HMIContext`, from the upstream kit's d54fb2c) and switches on the fly; the log says `HMI display language
+    RUSSISCH -> ru`. A new setting «Язык страницы» (`uiLanguage`: As in iDrive, Русский, English) fixes it should the
+    car not answer. The kit's label and bold atlases got Cyrillic, «», №, − and › (`kit/tools/add_glyphs.py`, from Ubuntu
+    Sans, UFL 1.0; the Latin glyphs stay byte for byte), bold Russian stays bold (`fonts.js`), the page has its own
+    words (`shared/page_text.js`: exact English keys, Russian plurals, «1,2» and «7 000», every cell place of every
+    layout, theme descriptions; theme names stay Latin), and the kit's catalog has an exact line for every setting
+    and choice (BMW's settings list and «Все настройки списком»: «Приборы: тема», Units «Единицы», Layout
+    «Раскладка», no more «Redline» → «Обороты»). The build fails when a catalog needs a glyph the atlases lack, or one
+    they hold as an empty box (their arrows, ✕ and │ are the font's .notdef). The Store's build gets
+    `kit/localization` (mgu-repo.json `build.shared`), where the head unit's languages are described; without it the
+    build stops, and the Store builds again from the whole repository.
+  - **Where the kit doesn't run the screen** (no mgu-render, a picture to the HMI): the main screen only, without the
+    arrows, switches and More, and «Изменить: кнопка «Все настройки» под экраном». The bar button Show HUD / Show
+    cluster is gone (both displays are on one screen).
+  - **Settings:** every key and value stays as it was; the new `c_on`, `h_on` (on) and `uiLanguage` (As in iDrive) are
+    in BMW's list too. Once, `byMode` off with the theme Off becomes the switch off and the theme back to its default
+    (Track / Daily), noted in `data/panel/checks.json` with the tasks' state.
+  - **Kit** (behind hooks, nothing changes for other apps): `ctx.hideButton('BTN_SETTINGS')` hides the Settings tab,
+    `ctx.onBack(fn)`, `ctx.openSettings()`, `i18n.forceLanguage()` / `languageInfo()`, `ui.refreshLanguage()`; the
+    emulator's stub head unit answers `HMIContext` from `EMU_HMI_LANGUAGE`.
+  - **Checks:** `node tools/page_check.js` (every view in English and Russian, G and F40 HUDs, both drawing paths, the
+    main states: no text under 20 px, no missing glyph, no Latin outside the names, nothing cut, targets, Back, the
+    arrows and switches, the probe panel's gate, the migration), `kit/tools/test_hmi_language.js`,
+    `kit/tools/test_kit_hooks.js`.
+  Not yet tested on a car: photos of the main screen, the gallery, More, Checks and HUD position on the Russian iDrive,
+  and the log line above, are the next step.
 - **Cat Clusters 0.25.0: the HUD fits the F40's 480x240 HUD.** F-series cars with BMW's HUD Mid 1.5 (the F40 M135i)
   have a 480x240 HUD: cluster-render moves it to slot 0x373 about 10 s after it starts and says `hud:480x240` in its
   hello. The app drew the 800x480 layout 1:1 into it, so most of it was cut off. Now:

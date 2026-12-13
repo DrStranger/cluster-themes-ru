@@ -1024,6 +1024,7 @@ class HudApp {
             this._statusSoon();
         });
         c.on('refused', (op, ref, reason) => {
+            if (op === 'hud_probe') return;     // the page's HUD slot probe (hud_probe.js) answers its own
             const w = this._widgetOf(ci, ref);
             this.log.warn('refused ' + op + ' on ' + ref + tag + (w ? ' (' + w + ')' : '') + ': ' + reason);
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
@@ -1433,6 +1434,7 @@ class HudApp {
     }
     /** The layout the driver picked for now, before anything that makes us step aside. */
     _chosenName() {
+        if (this.setting('on') === false) return 'off';     // the page's on / off switch (c_on / h_on), the choice kept
         if (this.setting('byMode') === true && this.drivePhev) {
             const v = this.setting(PHEV_KEY[this.drivePhev]);
             if (v && v !== 'same') return v;
@@ -1727,7 +1729,7 @@ class HudApp {
     demoLeft() { return this.demo.left(); }
     /** With "Change with the drive mode" on: Comfort then Sport, leaving out one whose layout is off (it would show nothing). */
     _demoModes() {
-        if (this.setting('byMode') !== true) return [];
+        if (this.setting('byMode') !== true || this.setting('on') === false) return [];
         return ['comfort', 'sport'].filter((m) => { const v = this.setting(MODE_KEY[m]); return v && v !== 'off'; });
     }
     /** The show's hooks (demo_script.js): the drive's own shift grade, G-meter and peak boost are put aside while it plays. */

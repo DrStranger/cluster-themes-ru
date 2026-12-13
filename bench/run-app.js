@@ -127,7 +127,7 @@ function hiddenNow(eng) {
 /** The report's fields that change without a rebuild (the drive mode, the settings' choice): a change sends it again. */
 function modeSig(eng) {
     return JSON.stringify([eng.driveMode || null, eng.setting('byMode') === true, lookKey(eng), eng._chosenName(), force[eng.target],
-        eng.setting('hudLayout'), eng.setting('inComfort'), eng.setting('inSport'), eng.setting('inEco')]);
+        eng.setting('hudLayout'), eng.setting('inComfort'), eng.setting('inSport'), eng.setting('inEco'), eng.setting('on') !== false]);
 }
 
 /** What the engine drew, from its own state, after a rebuild (bench/studio/API.md §8). */
@@ -159,6 +159,7 @@ function reportOf(eng, ms) {
         problem: eng.problem || eng.__threw || null, refused: eng.refused || null,
         theme: eng.themeName || null, layoutTheme: eng.layoutTheme || null, night: !!(eng.nightOn || eng.themeName === 'night'),
         driveMode: eng.driveMode || null, byMode: eng.setting('byMode') === true, lookKey: lookKey(eng),
+        on: eng.setting('on') !== false,      // the page's on / off switch (c_on / h_on, 0.26.0): off draws BMW's own
         hudLayout: eng.setting('hudLayout'),
         modes: { comfort: eng.setting('inComfort'), sport: eng.setting('inSport'), eco: eng.setting('inEco') },
         slots: drawn ? (eng.layoutSlots || []) : [],
@@ -569,6 +570,10 @@ function onLook(m) {
         return reply(m, { ok: false, error: name + ' is not a choice of ' + (full || key) });
     }
     press(full, name);
+    // a theme picked turns the display on, as on the car's page (page.js chooseLayout): the switch c_on / h_on off makes
+    // the engine draw nothing (hud.js _chosenName) whatever the theme
+    const onFull = S._toStore('on');
+    if (eng.setting('on') === false && onFull && S.item('on')) press(onFull, true);
     // pressing the value that is already set changes nothing: rebuild when the theme shown is not the one chosen
     setImmediate(() => { if (eng._layoutName() !== eng.activeName) eng._rebuild(); });
     reply(m, { ok: true, how: 'setting', key: full });

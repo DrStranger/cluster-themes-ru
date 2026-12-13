@@ -2,7 +2,7 @@
 
 <img src="icon.png" width="72" align="left" alt="Cat Clusters icon">
 
-Redraws the whole instrument cluster in a theme of your choice and puts your own readouts on the windshield HUD, from one app. Open **Cat Clusters** from the apps menu on the center screen: its page has a **Cluster** and a **HUD** section, each with its themes or layouts and their pictures, the readouts, warnings and settings.
+Redraws the whole instrument cluster in a theme of your choice and puts your own readouts on the windshield HUD, from one app. Open **Cat Clusters** from the apps menu on the center screen: its main screen shows both displays, each with its theme's picture, arrows to change it and an On / Off switch, and **More** («Ещё») holds everything else. The page speaks Russian on a Russian iDrive.
 
 Cat Clusters replaces our two apps **Cluster Themes RU** and **HUD Widgets RU**: the same themes, layouts and engine, now one app with one page and one process. Remove the old apps before installing it (see [Moving from the two old apps](#moving-from-the-two-old-apps)).
 
@@ -18,23 +18,50 @@ Cat Clusters replaces our two apps **Cluster Themes RU** and **HUD Widgets RU**:
 
 ## The page
 
-The page has two sections, **Cluster** and **HUD**. Switch between them with the tabs at the top of the page (touch, or the controller: the tabs come first when you turn it), or with the bar button **Show HUD** / **Show cluster** where the page can't be touched. Each section keeps its own tabs and goes back to the one you left:
+One main screen for both displays, and one door, **More** («Ещё»), for everything else. On a Russian iDrive the page is in Russian, otherwise in English (below, the Russian words as the page shows them, the English in brackets). Theme names (Track, GT3, M view...), the drive modes as on the console (COMFORT, SPORT, ECO PRO), HUD, BMW and CarPlay stay Latin.
 
-- **Cluster:** Themes, Readouts, Badge, Map, Alerts, G-meter, Settings.
-- **HUD:** Layouts, Readouts, Position, Colours, Alerts, G-meter, Settings.
+<p align="center"><img src="../../docs/images/page-main-ru.png" width="900" alt="The main screen on a Russian iDrive"></p>
 
-The header shows whether each display is drawing (CLUSTER ON or OFF, HUD ON or OFF) and DEMO while a demo plays. If one of the two fails to start, the page shows the other one without the switch, and the other display keeps drawing.
+**The main screen**, top to bottom:
 
-Some settings belong to one display, some to both:
+- **A line saying how things are:** green «Всё работает» (Everything works) with the themes shown; blue while it waits («Подключаюсь к приборам…», «Машина выключена — темы вернутся сами», «HUD занят приложением Redline — вернётся сам»); amber for a fault («Не найден Cluster renderer — поставьте его в Store и перезапустите iDrive») or for the map. While something waits for you it is an amber **task** you can press, and «Ещё» gets an amber dot:
+  - «Нужна одна проверка: карта CarPlay, 3 минуты на стоянке» opens the CarPlay mirror check;
+  - «Опыт с HUD ждёт вас: только на стоянке, рычаг в P» opens the HUD slot experiment (only with a cluster-render that has it);
+  - «Проверьте, где HUD на стекле: его вернули в центр» opens HUD position, after the one-time reset of 0.25.0;
+  - «Это BMW M135i (F40)? Подставить бак 50 л и шильдик» (on a 480x240 HUD with the factory 65 L tank and no badge): yes sets the tank to 50 L and the badge to M135i; the redline is left alone, check it against BMW's own rev counter.
+  A task goes when it is done, answered, or turned off with «Не напоминать» (Do not remind me).
+- **Two cards, «ПРИБОРЫ» (the cluster) and «HUD»:** the theme's picture between two tall arrows ‹ › that change the theme at once, round the 13 cluster themes or the 12 HUD layouts (Off and the calibration pictures are not in the round). Pressing the picture opens a **gallery**, 5 x 3 cards with pictures (the current one ticked; on a 480x240 HUD a layout without a picture of its own says «подогнано», fitted): a press picks it and closes the gallery. The theme's name and what it is ("tyres and temperatures") are under the picture. With the theme following the drive mode, the arrows and the gallery change the current mode's theme. The switch at the top right turns the display off («Выкл.»: BMW's own cluster or HUD, the picture dimmed) and on again; the theme picked stays (`c_on`, `h_on`). Picking a theme with the arrows or the gallery turns the display on.
+- **«Карта в теме»** (Map in the theme): the Waze map inside the cluster theme on or off, and what the map does now (showing, waiting for the phone, «в теме Minimal нет окна для карты», update Maps on cluster...).
+- **«Ещё»** (More).
 
-- **Each display's own:** the theme or layout, following the drive mode and one per mode, Show boost, and on the cluster the badge, the Waze map, BMW's warnings, night colours, the driver camera room and BMW's bottom strip; on the HUD its theme, position, size, directions and which readouts show. Changing one redraws only that display.
-- **Shared by both:** units (and temperature, pressure and power on their own), clock, time zone, fuel tank size, redline, shift point, cold-engine guard, shift lights, temperatures only when they matter, warnings, G-meter, holiday editions, demo data and Start with the car. Changing one redraws both.
+The controller goes through the main screen in ten places (eleven with a task): the task, each card's switch, ‹, picture, ›, then the map and More. Every other view starts with «‹ Назад» (Back). Pushing the controller left with nothing to the left of it closes the top layer: a list or a question, the gallery, the view, More; on the main screen it leaves the app, as BMW's screens do. (The HMI's own back arrow in the left column always closes the app.)
 
-In the kit's **All settings** list and on BMW's own settings screen, every setting is listed once: first the cluster's (marked **Cluster:**), then the HUD's (**HUD:**), then the shared ones.
+<p align="center"><img src="../../docs/images/page-more.png" width="900" alt="More"></p>
 
-<p align="center"><img src="../../docs/images/page-cluster-themes.png" width="900" alt="The Cluster section of the page"></p>
+**«Ещё» (More)**, eleven tiles, each with what it is set to now; every setting is in one place only:
 
-<p align="center"><img src="../../docs/images/page-hud-layouts.png" width="900" alt="The HUD section of the page"></p>
+- **«Темы по режимам»** (Themes by mode): for the cluster and for the HUD, «Менять тему с режимом езды» (change with the drive mode) and a cell per mode, COMFORT, SPORT, ECO PRO (HYBRID and ELECTRIC on a plug-in hybrid, «Как в обычном режиме» = same as the drive mode), each opening the gallery for that mode with «Штатные BMW» (BMW's own) first; off, one cell «Всегда» (Always). SPORT+ counts as SPORT.
+- **«Датчики в темах»** (Readouts in themes): the themes with cells (GT3, M, Track, Drag, Rally, Retro 80s, Dyno and the HUD's), each cell with its place ("справа, вверху"), its sensor and the live value; pick a cell, then a sensor by group (engine, temperatures, chassis, fuel, tyres, drive; the tyres as pressure or temperature for the four wheels). Dyno's 13 cells are in two columns and take the sensor from a list. «Вернуть как было» (Put back as it was) asks first. The picks are kept per display.
+- **«Вид приборов»** (Cluster look): the badge (its own view: series, model, «Буквы BMW перед моделью», «Без шильдика»), the map in the theme with the themes that have a window for it, night dimming, Show boost, BMW's warnings inside the theme, BMW's bottom strip, room for the driver camera (hidden with a 480x240 HUD) and the holiday editions.
+- **«Вид HUD»** (HUD look): one Colours list («Авто: днём классические, ночью ночные», «Авто: днём цвета M, ночью ночные», «Всегда классические», «Всегда цвета M», «Всегда ночные»), what shows on the HUD (clock, oil, coolant, boost) and the turn directions.
+- **«HUD: положение»** (HUD position): the HUD's real picture with BMW's items in grey and the dashed visible part, a cross of arrows (each press moves the HUD at once, «Центр» puts it back) and the size, 80-120 %. The pixel numbers are in the developer details.
+- **«Предупреждения и лампы»** (Warnings and lights): flash red over oil, coolant and boost limits; temperatures only when they matter; how the shift lights come on (early by your reaction, or a band by rpm), the redline, how much earlier; the cold-engine guard; «Проверить лампы · 4 с» (only standing).
+- **«G-метр»**: the scale, the trail, swap left and right, braking on top, this drive's bests with «Сбросить», and the meter live.
+- **«Машина и единицы»** (Car and units): the F40 question while it is open, the tank (a list, 30-110 L), Start with the car, «Язык страницы» (Page language: «Как в iDrive», «Русский», «English»), speed, temperature, pressure and power units, the clock, the time zone (a list: «Как в iDrive» first, then on a Russian page the Russian zones).
+- **«Демо»**: «Показать демо» (about a minute on both displays, only standing) and demo data.
+- **«Проверки»** (Checks): one-off experiments and data for the developer (below).
+- **«Все настройки списком»** (All settings as a list): the kit's own list of every setting, as BMW's settings screen has them, in Russian on a Russian iDrive.
+
+**«Проверки» (Checks):**
+
+- **«Зеркало карты CarPlay · один раз»:** open the map in CarPlay on the centre screen, press «Запустить» and touch nothing for 3 minutes, then take a photo of the screen: the helper's own lines show under the answer (see [CarPlay mirror probe](#carplay-mirror-probe)). Once a test has finished the button reads «Запустить ещё раз» (a spoilt run, or a new helper).
+- **«Место на HUD над скоростью · опыт»** (the HUD slot experiment): with DrStranger/idrive7-cluster's `hud_probe` (cluster-render's hello says it; without it the panel reads «Нужно обновить Cluster renderer»), each step shows the HUD for 15 s in another of the car's HUD slots, or with another scene id, so you can see whether BMW's speed is then under our picture. The app puts a mark over the whole HUD: 4 s green with a white frame, 4 s black, then the frame only, with the step's number. Nine steps: the mark in the HUD's own slot first, then slots 0x371, 0x351, 0x352, 0x372, 0x350 (and any other one the car lists), then the own slot with scene ids 0x010004f1, 0x010004f0 and 0x010004f8. Only in P and standing still: in D or rolling the steps are grey and a running one ends at once; «Стоп» always works, and leaving the view stops it too. The first step asks once whether the cluster and the HUD may restart for a few seconds. If they blink, press Stop: everything comes back by itself; the run stops by itself when the car's display service goes away. Take a photo of the HUD at each step. Before you start: no route in BMW's navigation, «Карты на приборах» closed. A step that did not come to an answer (stopped, the car moved, BMW's message in the way, no link) is asked again by «Повторить шаг» or left for later by «Пропустить шаг»; the steps with scene ids may say that the cluster's theme holds the scene (turn it off with the switch on the main screen, then «Повторить шаг») or that «Карты на приборах» do. After the last step «К шагу N» goes back to one left; «Все шаги пройдены — спасибо!» comes once every step came to an answer. With cluster-render's probes off (`hud_probe` 0) the panel says «Опыты выключены в Cluster renderer — до его перезапуска».
+- **«Калибровка»** (Calibration): «Сетка на приборах», «Окно карты на приборах», «Сетка на HUD», «Окно HUD» (the grids and window pictures for photos on the car) and «Убрать калибровку», which puts the themes back. Leaving a calibration with the arrows, the gallery or the switch on the main screen puts that display's theme back too («Менять тему с режимом езды» included).
+- **«Подробности для разработчика»** (Developer details): each display's status line (layers, pixel memory), cluster-render's hellos, the drive mode and now-playing checks, BMW's warnings, the map, the HUD's place in pixels, the page's language (`UI language: ru (HMI RUSSISCH)`) and the version.
+
+**Without mgu-render** (the HMI gets a picture and the page can't be touched) the page shows the main screen only, without arrows, switches and More, and «Изменить: кнопка «Все настройки» под экраном»: the bar's **All settings** button opens the settings list.
+
+**Settings in BMW's list:** every setting is listed once: first the cluster's (**Приборы:** / **Cluster:**), then the HUD's (**HUD:**), then the shared ones (units, clock, time zone, tank, redline, shift lights, warnings, G-meter, holidays, demo data, Start with the car, Page language). A cluster or HUD setting redraws only that display. Upgrading from 0.25.0 keeps every value; a display whose plain theme was Off with the drive modes off shows its switch off instead, with the default theme picked.
 
 ## Cluster themes
 
@@ -58,7 +85,7 @@ A race dash.
 A current M8's cluster, traced off a photo of it and drawn on black.
 
 - **Middle:** two bowed glass rev blades either side of the gear and speed, reading 0 to 7000 rpm like the M40i's own cluster. A red marker rides each blade at the rpm, the blade glows below it, and orange and red marks sit before and past your redline. The gear shows with its shifter programme: P, D3, S3 or M3, and the drive mode sits under the speed.
-- **Left:** a black card with a grey rim and four readouts where the M8 has its tyre block: boost, coolant, oil and intake air out of the box, each one changeable on the Readouts tab. The fuel dial sits over the card's lower corner, drawn like the M8's: a thin glass bracket inside a hatched chrome bezel, lit from the bottom up to the level, with a thin red line at the level.
+- **Left:** a black card with a grey rim and four readouts where the M8 has its tyre block: boost, coolant, oil and intake air out of the box, each one changeable in More › «Датчики в темах». The fuel dial sits over the card's lower corner, drawn like the M8's: a thin glass bracket inside a hatched chrome bezel, lit from the bottom up to the level, with a thin red line at the level.
 - **Right:** what the engine, chassis, steering and gearbox are set to, as four rows with a step bar, and the oil temperature dial, the same glass bracket. The rows follow the drive mode buttons: Eco Pro, Comfort, Sport, Sport Plus and Sport Individual. The car only reports that an Individual setup is on, not what each part is set to, so those rows read INDIVIDUAL.
 - **Bottom:** the clock, range and outside temperature, with BMW's own gear letter.
 - **With the Waze map:** the blades keep their shape and numbers and move out to the sides, the map fills the middle between them, and the gear, speed and drive mode sit in a row under it.
@@ -138,7 +165,7 @@ Calm and quiet for the highway: the speed in soft white, the gear beside it, and
 
 ### Dyno
 
-A safety dash for hard pulls, in BMW M colours: twelve tiles in a grid (rpm, speed, boost, oil, coolant, intake air, cornering g, braking or accelerating g, the gear, fuel, your shift point and your last shift) and tall Power and Torque tiles on the right, each with a bar that runs light blue, dark blue, then red. A tile's number flashes red while its oil, coolant or boost reading is over your warning limit. A rev bar runs across the top. Every tile but the gear can show another sensor (Readouts tab).
+A safety dash for hard pulls, in BMW M colours: twelve tiles in a grid (rpm, speed, boost, oil, coolant, intake air, cornering g, braking or accelerating g, the gear, fuel, your shift point and your last shift) and tall Power and Torque tiles on the right, each with a bar that runs light blue, dark blue, then red. A tile's number flashes red while its oil, coolant or boost reading is over your warning limit. A rev bar runs across the top. Every tile but the gear can show another sensor (More › «Датчики в темах»).
 
 <p align="center"><img src="../../docs/images/cluster-dyno.png" width="900" alt="Dyno theme"></p>
 
@@ -146,7 +173,7 @@ A safety dash for hard pulls, in BMW M colours: twelve tiles in a grid (rpm, spe
 
 Calm and premium. One ribbon of light runs along under the top edge of the cluster and fills with the revs, cool white warming to amber, then red near the redline, with a dot and a number at every thousand (the last two in red). The speed sits in the middle in big thin numbers with the gear in a small frame above it. Oil, coolant and boost are on the left, and fuel and your average speed this drive on the right.
 
-**Holiday editions:** Christmas (the ribbon becomes a string of coloured bulbs that light up with the revs, with falling snow), Thanksgiving (falling maple leaves), New Year (bubbles and gold confetti) and the Fourth of July (fireworks), each with its own colours and a greeting under the speed. The decorations stay clear of the numbers. Set by **Holiday editions** in Settings.
+**Holiday editions:** Christmas (the ribbon becomes a string of coloured bulbs that light up with the revs, with falling snow), Thanksgiving (falling maple leaves), New Year (bubbles and gold confetti) and the Fourth of July (fireworks), each with its own colours and a greeting under the speed. The decorations stay clear of the numbers. Set by **Holiday editions** in More › «Вид приборов».
 
 <p align="center"><img src="../../docs/images/cluster-ribbon.png" width="900" alt="Ribbon theme"></p>
 <p align="center"><img src="../../docs/images/cluster-ribbon-christmas.png" width="900" alt="Ribbon theme, Christmas edition"></p>
@@ -225,7 +252,7 @@ BMW's HUD already shows the speed, so these layouts leave it out.
 - **Retro:** an 80s digital look in amber: a segmented rev bar, the gear in seven-segment digits, and boost, oil and water as figures with bar graphs.
 - **M view:** goes with the M view cluster theme: the rev bar, a big gear with the drive mode under it, the speed in the other unit next to BMW's own (km/h when the car shows mph), and one readout.
 - **Vector:** goes with the Vector cluster theme: shift lights, oil, coolant and boost as rings, and the song that is playing with its time (experimental), or range and outside temperature when nothing plays.
-- The clock, oil, coolant and shift point readouts can each show another sensor instead (Readouts tab of the HUD section).
+- The clock, oil, coolant and shift point readouts can each show another sensor instead (More › «Датчики в темах», HUD).
 
 **HUD themes:** Classic, M and Night, plus Auto, which switches to Night at sunset. You choose which theme Auto uses in daytime. Cruise and Retro always keep their own colours (soft white and teal, amber and green).
 
@@ -242,15 +269,15 @@ BMW's HUD already shows the speed, so these layouts leave it out.
   </tr>
 </table>
 
-**Directions:** while a route runs, the next turn shows in a corner of the HUD layout: an arrow, its distance, and the street or the lanes under it, with a "then" arrow when the next turn comes close behind. Roundabouts show their exit. Set on the HUD's Alerts tab: **While a route runs** (the default), **Near turns** (under 1 km, or whenever there are lanes) or **Off**. Ported from Redline in [cauliflowermossgrape/idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps) (MIT). It reads the car's own guidance service and never shows a turn older than 3 seconds. Proven there with CarPlay and Apple Maps; **Waze over CarPlay sends the car no turns**, so it shows none. BMW's own navigation and Android Auto are not checked yet.
+**Directions:** while a route runs, the next turn shows in a corner of the HUD layout: an arrow, its distance, and the street or the lanes under it, with a "then" arrow when the next turn comes close behind. Roundabouts show their exit. Set in More › «Вид HUD» › «Подсказки поворотов»: **While a route runs** (the default), **Near turns** (under 1 km, or whenever there are lanes) or **Off**. Ported from Redline in [cauliflowermossgrape/idrive7-apps](https://github.com/cauliflowermossgrape/idrive7-apps) (MIT). It reads the car's own guidance service and never shows a turn older than 3 seconds. Proven there with CarPlay and Apple Maps; **Waze over CarPlay sends the car no turns**, so it shows none. BMW's own navigation and Android Auto are not checked yet.
 
 ### The visible window
 
-The HUD is an 800x480 screen, but only part of it comes through the windshield. When you change the HUD height in iDrive, BMW shows corner brackets around the picture; measured on a photo of them on a 2020 X3 (Nov 2026), the visible window is **x 120, y 100, 560 x 280**, and every layout sits inside it. Move or resize the picture on the HUD's **Position** tab.
+The HUD is an 800x480 screen, but only part of it comes through the windshield. When you change the HUD height in iDrive, BMW shows corner brackets around the picture; measured on a photo of them on a 2020 X3 (Nov 2026), the visible window is **x 120, y 100, 560 x 280**, and every layout sits inside it. Move or resize the picture in More › **«HUD: положение»**.
 
 BMW keeps drawing its own HUD content over ours, bottom left: the speed and speed-limit sign in every mode, and in Sport also its segmented rev band above them. Every layout keeps **x 120..350, y 235..380** free for it.
 
-**Window calibration** (a 50 px grid over the whole HUD with a frame where the visible window is assumed to be) and **Calibration grid** (lines every 50 px with labels) are layouts for checking on a photo which part of the HUD shows; take a new one if the HUD height or the seat changes a lot.
+**Window calibration** («Окно HUD»: a 50 px grid over the whole HUD with a frame where the visible window is assumed to be) and **Calibration grid** («Сетка на HUD»: lines every 50 px with labels) are pictures for checking on a photo which part of the HUD shows, in More › «Проверки» › «Калибровка»; take a new one if the HUD height or the seat changes a lot.
 
 **F-series HUD (the F40's HUD Mid 1.5, 480x240).** cluster-render's hello says the HUD's size, and on these cars it is
 a 480x240 picture. Its visible part is estimated at **x 22, y 54, 424 x 145** (from upstream issue #85 and a photo,
@@ -271,10 +298,10 @@ in the repo's [README](../../README.md#f-series-hud-f40-and-similar). The Positi
 
 ## Off and drive modes
 
-- **Off:** pick Off as the cluster's theme (BMW's own cluster) or the HUD's layout (BMW's own HUD, the first card on the Layouts tab) and that display draws nothing in any drive mode, so BMW's own comes back. The other display carries on.
+- **Off:** turn the card's switch off on the main screen and that display draws nothing in any drive mode, so BMW's own comes back; the theme picked stays for when it is on again. The other display carries on. «Штатные BMW» (BMW's own) in a drive mode's gallery (More › «Темы по режимам») gives that mode alone back to BMW.
 - **Change with SPORT / COMFORT / ECO PRO:** a display follows the drive mode buttons, with a theme or layout for each mode. Each display has its own switch. Out of the box the cluster follows the drive mode with Track in every mode, and the HUD shows Daily all the time (turned on, it gives Comfort Daily and hands Sport and Eco Pro back to BMW's own HUD). In Sport, BMW's own HUD adds its rev band bottom left, next to its speed; every HUD layout leaves that corner empty, so any layout can be used in Sport too. Until the car reports a mode, the plain theme or layout setting is used.
 - **M cars:** Efficient, Sport and Sport+ from M Setup switch the theme and the layout.
-- **Plug-in hybrids:** Sport and Sport Plus switch to your Sport theme or layout; Hybrid, Electric and Battery Control count as Comfort, and Hybrid Eco Pro as Eco Pro. The cluster can also give Hybrid and Electric themes of their own (In Hybrid, In Electric on the Themes tab, once the car has sent a plug-in hybrid mode); Battery Control counts as Hybrid there.
+- **Plug-in hybrids:** Sport and Sport Plus switch to your Sport theme or layout; Hybrid, Electric and Battery Control count as Comfort, and Hybrid Eco Pro as Eco Pro. The cluster can also give Hybrid and Electric themes of their own (HYBRID and ELECTRIC in More › «Темы по режимам», once the car has sent a plug-in hybrid mode); Battery Control counts as Hybrid there.
 - **Cluster and HUD together:** cluster-render gives the cluster and the HUD screen slots of their own, so a theme and a layout show at the same time. If cluster-render ever falls back to one slot for both (after its loss guard took the cluster back), they take turns: picking a theme while the HUD is on asks whether to turn the HUD off, and the other way round.
 - **With Redline:** while Redline holds the HUD, the HUD draws nothing and its status line says so. It comes back by itself when Redline lets go, and Redline hands the HUD back when the car is switched off.
 
@@ -285,8 +312,8 @@ in the repo's [README](../../README.md#f-series-hud-f40-and-similar). The Positi
 - **Badge** (cluster): the model name, like "BMW X3 M40i", as text in the theme's font (GT3 top left, Sport, M and Minimal top centre, where BMW puts its own). Off by default.
 - **BMW warnings as theme notifications** (cluster): BMW's Check Control messages and collision and assistant warnings, which the theme would otherwise cover, shown by Track as its own notifications. On by default.
 - **Warnings:** oil, coolant and boost limits. A readout over its limit flashes red on both displays (oil 130°C and coolant 115°C by default, boost off).
-- **Test the shift lights:** runs the rpm up to the shift point for about 4 seconds while the car stands, on the display whose section is open.
-- **Play demo:** the button at the top of the page plays a 60-second show on both displays while the car stands (a pull through the gears with graded shifts, the limiter, braking, corners, boost, the oil warning once), with a DEMO tag. It stops at the end, on Stop, or as soon as the car moves faster than 5 km/h, and nothing from it is kept (no best times, no G-meter bests, no shift learning).
+- **Test the shift lights** («Проверить лампы · 4 с» in More › «Предупреждения и лампы»): runs the rpm up to the shift point for about 4 seconds while the car stands.
+- **Play demo** («Показать демо» in More › «Демо»): a 60-second show on both displays while the car stands (a pull through the gears with graded shifts, the limiter, braking, corners, boost, the oil warning once), with a DEMO tag. It stops at the end, on Stop, or as soon as the car moves faster than 5 km/h, and nothing from it is kept (no best times, no G-meter bests, no shift learning).
 - **Shift lights:** Count in (the default) fills the lights over about the last second before the shift point and flashes early by your reaction time, learned from your own upshifts (or taken from Redline when it runs); Fixed rpm band works as before. Ported from Redline (MIT).
 - **Temperatures only when they matter:** oil and coolant turn blue while cold, yellow while warming, red over their limit (the HUD shows them only then); the outside temperature turns blue at 3°C (37°F) and under.
 - **Night colours** (cluster): after sunset the theme's whites and greys dim to 60% (Auto, the default), or Off. The HUD has its Night theme for that.
@@ -302,9 +329,9 @@ in the repo's [README](../../README.md#f-series-hud-f40-and-similar). The Positi
 - **Leave BMW's bottom strip clear** (cluster, off by default): for cars where BMW draws black boxes over the theme even with its gear letter uncovered (M cars, the G22 4 Series). The theme ends just above BMW's bottom strip and BMW's own clock, range and outside temperature show there instead of the theme's. Nothing is squeezed.
 - **Start with the car** (on by default): the theme and the HUD layout come up by themselves when the car starts. Turned off, nothing is drawn until you open the app.
 - **Holiday editions** (off by default): a string of glowing holiday lights along the top of every theme and the HUD, and Ribbon's own holiday edition. Auto puts them on by the date: Thanksgiving in its week (Monday to Sunday), Christmas from December 1 to 26, New Year from December 27 to January 2, and the Fourth of July from July 1 to 5, then takes them off again. Or pick one holiday to keep it on. On the HUD the lights twinkle only while you're stopped. The date follows the Time zone (clock) setting.
-- **G-meter** (its own tab in each section): the range (0.8, 1.0, 1.2, 1.5 or 2.0 g at the edge; 1.2 by default), the trail (off, 1, 2 or 4 seconds), **Swap left / right** (if the dot goes the wrong way in a turn) and **Brake on top**, the best left, right, accelerating, braking and overall g of the drive with a Reset button, and a live copy of the meter. The g comes from the car's own acceleration sensor: parked on level ground it reads 0.00, and a hill adds a little.
+- **G-meter** (More › «G-метр»): the range (0.8, 1.0, 1.2, 1.5 or 2.0 g at the edge; 1.2 by default), the trail (off, 1, 2 or 4 seconds), **Swap left / right** (if the dot goes the wrong way in a turn) and **Brake on top**, the best left, right, accelerating, braking and overall g of the drive with a Reset button, and a live copy of the meter. The g comes from the car's own acceleration sensor: parked on level ground it reads 0.00, and a hill adds a little.
 - **Demo data** (off by default): fake driving data for trying it out parked. It switches back to the car's own data as soon as the car moves faster than 5 km/h.
-- **Calibration grid** (both) and **Map calibration** (cluster): layouts that draw a labelled grid, for checking on a photo where things land on the real screen; Map calibration leaves BMW's whole map window open with the grid through it.
+- **Calibration grid** (both) and **Map calibration** (cluster), in More › «Проверки» › «Калибровка»: pictures that draw a labelled grid, for checking on a photo where things land on the real screen; Map calibration leaves BMW's whole map window open with the grid through it. Turning one on keeps the display's theme settings, and «Убрать калибровку» puts them back.
 
 **Shift grades:** every upshift is graded on its peak rpm. EARLY means more than 250 rpm under the shift point, LATE more than 200 over it, COLD REV the same while the cold guard is on, LIMITER within 25 rpm of the redline, and anything in between is SPOT ON. Only shifts aimed at the shift point are graded: one more than 1500 rpm under it (an everyday shift) or one the gearbox made itself in D or S is left out, and the last grade stays on screen. When Redline 2.0.28 or newer is running, the shift point and the grade come from Redline, which learns a shift point for each gear.
 
@@ -312,11 +339,11 @@ in the repo's [README](../../README.md#f-series-hud-f40-and-similar). The Positi
 
 **Switching off:** the app puts nothing new on either display while the car is switching on or off, and takes its layers down at switch-off, so cluster-render never counts it against the cluster or the HUD.
 
-The last line of each section's Settings tab says what that display is doing, the drive mode it sees, and why anything is not drawn. Both displays write one log, `data/cat_clusters.log`, each line tagged `[cluster]` or `[hud]`.
+The line at the top of the main screen says how things are; More › «Проверки» › «Подробности для разработчика» has each display's status line: what it is doing, the drive mode it sees, and why anything is not drawn. Both displays write one log, `data/cat_clusters.log`, each line tagged `[cluster]` or `[hud]`.
 
 ## CarPlay mirror probe
 
-**Cat Clusters CarPlay mirror** (`cat-clusters-mirror`, [tools/carplay-mirror](../../tools/carplay-mirror/README.md)) is a root helper for the coming CarPlay map mirror in the theme's map window. This probe build mirrors nothing: it checks BMW's centre-screen grabber and CarPlay's screen state and shows the results on the cluster's **Map** tab. The Store installs it with Cat Clusters (the app requires it) and offers to remove it with the app; it starts after the next head unit restart.
+**Cat Clusters CarPlay mirror** (`cat-clusters-mirror`, [tools/carplay-mirror](../../tools/carplay-mirror/README.md)) is a root helper for the coming CarPlay map mirror in the theme's map window. This probe build mirrors nothing: it checks BMW's centre-screen grabber and CarPlay's screen state and shows the results in More › **«Проверки»** (its 3-minute test, and the main screen's task until it has run once). The Store installs it with Cat Clusters (the app requires it) and offers to remove it with the app; it starts after the next head unit restart.
 
 ## Requirements
 
@@ -327,14 +354,16 @@ The last line of each section's Settings tab says what that display is doing, th
 
 Cluster Themes RU and HUD Widgets RU were tested on a 2020 X3 M40i: GT3 and Dyno draw complete, the Waze map shows inside GT3 and Sport, a theme and a HUD layout show together, the HUD rpm is smooth at idle, and Redline and Warm-up were checked on the glass in Sport. Cat Clusters itself is not yet tested on a car. Still to be checked:
 
-- both displays drawing from one app (cluster-render's status names `cat_clusters` on the panel and `cat_clusters_hud` on the HUD), the Cluster / HUD switch, and no loss-guard strikes at switch-off;
+- both displays drawing from one app (cluster-render's status names `cat_clusters` on the panel and `cat_clusters_hud` on the HUD), and no loss-guard strikes at switch-off;
+- the page (0.26.0) on a Russian iDrive: all in Russian, no "?" in place of a letter, the log line `HMI display language RUSSISCH -> ru` (if the car doesn't answer, «Язык страницы» = «Русский» fixes it); the controller round the main screen, the gallery, More, Checks and HUD position;
+- the HUD slot experiment (needs DrStranger/idrive7-cluster with `hud_probe`), with a photo of the HUD at each step;
 - the engine-unit boost on the HUD while only the cluster asks for it;
 - the other themes and layouts on the real screens, including M since its 0.10.0 rework, and the HUD's colours in sunlight;
 - whether BMW's warning lights still show over the dash (start the car with a seat belt off and look);
 - the clock with a named time zone, the fuel % from the engine unit, and the Hybrid battery readout on a plug-in hybrid;
 - directions, Play demo, the count-in shift lights and the switch-off guard.
 
-If something looks wrong on your car, the last line of the Settings tab says what the app is doing and why anything is not drawn. Please open an issue with it and the log.
+If something looks wrong on your car, More › «Проверки» › «Подробности для разработчика» says what the app is doing and why anything is not drawn. Please open an issue with a photo of it and the log.
 
 See [Use at your own risk](../../README.md#use-at-your-own-risk) before installing.
 

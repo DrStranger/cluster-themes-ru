@@ -213,8 +213,17 @@ class Display {
         const g = this.gpu;
         return !!(g && g.ready && g.native && g.touch && this.layout() === 'full' && g.screen.w === HMI.screen.w && g.screen.h === HMI.screen.h);
     }
-    /** Settings is the header's last tab where the kit runs the screen (the app has a Settings button). */
-    hasSettings() { return !!(this.screen && (this.screen.buttons || []).some((b) => b[0] === 'BTN_SETTINGS')); }
+    /**
+     * Settings is the header's last tab where the kit runs the screen (the app has a Settings button), unless the app
+     * left it out there (ctx.hideButton('BTN_SETTINGS'): its page opens them itself, ctx.openSettings()). The HMI's
+     * bar keeps the button on the other paths.
+     */
+    hasSettings() { return !!(this.screen && !this.ownHidden.has('BTN_SETTINGS') && (this.screen.buttons || []).some((b) => b[0] === 'BTN_SETTINGS')); }
+    /** ctx.openSettings(): what the Settings tab or button does (nothing while the settings are open already). */
+    openSettings() {
+        if (this.sheet && this.sheet.settings) return;
+        this._click('BTN_SETTINGS');
+    }
     /** The header's tabs: the app's, then Settings. { tabs, sel, badges, settings: index or -1 } */
     _tabList() {
         const base = this.tabInfo || { tabs: [], sel: -1, badges: [] };
@@ -244,6 +253,21 @@ class Display {
         const top = this.pageScroll && this.pageScroll.y != null ? this.pageScroll.y : -Infinity;
         const over = tgts.filter((p) => p.tgt.y + p.tgt.h <= top);
         return tabs.concat(over, scroll, tgts.filter((p) => over.indexOf(p) < 0), this.buttons().map((b) => ({ k: 'bar:' + b.id, bar: b.id })));
+    }
+    /**
+     * The controller pushed left with no place left of it: the app's own layer closes first (ctx.onBack: fn() returns
+     * true when it closed one; the page is drawn again, the controller starts over on it), else the app's screen.
+     */
+    _pushedBack() {
+        let closed = false;
+        if (this.onBack) {
+            try { closed = this.onBack() === true; } catch (e) { this.log.error('back', e); }
+        }
+        if (!closed) { this._back(); return; }
+        this._focus(null);
+        this.lastWords = null;
+        this._repaint();
+        this.tickHandlers.forEach((fn) => fn());         // the app draws its next frame
     }
     /** HMI back (the controller pushed left): the app's screen closes as with the HMI's back arrow. */
     _back() {
@@ -341,7 +365,7 @@ class Display {
         // pushed up / down / left / right: the nearest place that way; left with nothing there goes back (leaves the app)
         if (tilt) {
             const to = this._toward(tilt, here);
-            if (to) { this._focus(to); this._repaint(); } else if (tilt === 'W') this._back();
+            if (to) { this._focus(to); this._repaint(); } else if (tilt === 'W') this._pushedBack();
             return;
         }
         // one row of places for the knob: the header's tabs, the page's buttons and rows, the bar
@@ -823,6 +847,20 @@ class Display {
         if (hx > 0) c.clip(0, 0, hx, HMI.colEnd - pl.y).clear(0).noclip();
         drawCredit(c, W - 18, FULL.headH + 17);
         r.xf(1, 0, 0).append(c).xf();
+    }
+
+    /**
+     * The language changed (kit/runtime/hmi-language.js, Ui.refreshLanguage): the bar's widths, the header and a sheet
+     * over the page are drawn again, and the app hears it as a layout change (ctx.onLayout), to draw its page again.
+     */
+    refreshLanguage() {
+        this._btns = null;
+        this.lastWords = null;
+        if (!this.screen) return;
+        this._scroll();
+        if (this.sheet) this._paintSheet(); else this._repaint();
+        this._layoutChanged();
+        this.tickHandlers.forEach((fn) => fn());
     }
 
     /** A bar button's text changed (ui.text): its width, and so the bar's layout, follow. */
