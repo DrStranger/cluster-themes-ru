@@ -1,11 +1,11 @@
 'use strict';
 // SPDX-License-Identifier: MIT
 /**
- * probe.js - Cluster Themes RU's CarPlay mirror helper, probe build (Store tool cluster-themes-ru-mirror, root).
+ * probe.js - Cat Clusters' CarPlay mirror helper, probe build (Store tool cat-clusters-mirror, root; the app requires it).
  *
  * The mirror will copy CarPlay's map from the centre screen into the theme's map window (the phone's own cluster
  * map, Maps on cluster, under it whenever the centre screen shows something else). This build mirrors nothing: it
- * checks on the car what the mirror needs and shows the results on the theme's Map tab:
+ * checks on the car what the mirror needs and shows the results on the Map tab of the app's Cluster section:
  *  - grab: BMW's winston-grabber under this unit (a JPEG, a raw frame, does --geometry scale), and on request from the
  *    theme a 60 s + 30 s raw stream: frames/s, CPU of the grabber, node and winston, temperature (grab.js);
  *  - carplay: CarPlayManager's screen state (PROJECTED / NATIVE) and route guidance over SOME/IP, and HMIContext's
@@ -22,8 +22,8 @@ const path = require('path');
 const cp = require('child_process');
 const grab = require('./grab');
 
-const ID = 'cluster-themes-ru-mirror';
-const VERSION = '0.1.0';
+const ID = 'cat-clusters-mirror';
+const VERSION = '0.2.0';
 const RUN = process.env.MIRROR_RUN || '/run/' + ID;
 const VAR = process.env.MIRROR_VAR || '/var/opt/' + ID;
 const STATUS = path.join(RUN, 'status.json');
@@ -169,7 +169,7 @@ setInterval(() => {
 
 /* ---------------- the theme's requests ---------------- */
 
-/** The theme's group: the gid of its app folder (oap_<uid>, whose source/package.json names cluster_themes_ru), else tm_oap_app. */
+/** The app's group: the gid of its app folder (oap_<uid>, whose source/package.json names cat_clusters), else tm_oap_app. */
 function themeGid() {
     try {
         for (const d of fs.readdirSync(OAP)) {
@@ -177,7 +177,7 @@ function themeGid() {
             const pj = readSafe(path.join(OAP, d, 'source', 'package.json'), 65536);
             let name = null;
             try { name = JSON.parse(pj).name; } catch (e) { name = null; }
-            if (name === 'cluster_themes_ru') return { gid: fs.lstatSync(path.join(OAP, d)).gid, from: d };   // exactly our app
+            if (name === 'cat_clusters') return { gid: fs.lstatSync(path.join(OAP, d)).gid, from: d };   // exactly our app
         }
     } catch (e) { /* no apps folder */ }
     const g = /^tm_oap_app:[^:]*:(\d+):/m.exec(readText('/etc/group', 65536) || '');

@@ -4,14 +4,17 @@
 
 ```
 apps/<id>/        one folder per app: app.json, main.js (entry), NOTICE, README
-                  subfolders (hud/: fonts, layouts) are packed into <folder>.pack by the build
-shared/           the cluster-render drawing engine both apps use; an app lists the files it needs
-                  in app.json "shared" and the build copies them in
+                  subfolders are packed into <folder>.pack by the build: cat_clusters has one per
+                  target, panel/ (the cluster) and hud/ (the HUD), each with fonts, layouts, previews
+shared/           the cluster-render drawing engine (cat_clusters runs two of it, one per target); an app
+                  lists the files it needs in app.json "shared" and the build copies them in
 kit/              cauliflowermossgrape's MGU App Kit (MIT, kit/LICENSE): runtime/ ships inside each app,
                   tools/ builds it. One change from upstream: kit/tools/build.py copies the app.json
                   "shared" files (marked "bimmer-lab addition")
 bench/            Mac test bench (fake cluster-render + the kit's stub head unit), see bench/README.md
-tools/            bake_fonts.py re-bakes each app's fonts from tools/fonts-src (needs Pillow)
+tools/            bake_fonts.py re-bakes each target's fonts from tools/fonts-src (needs Pillow),
+                  previews.py shoots the centre screen's layout pictures on the bench,
+                  shader_budget.js checks every built-in layout's effect shaders
 scripts/          deploy.sh pushes layout files to the car over SSH
 docs/images/      the screenshots and GIFs in the READMEs, taken from the bench
 mgu-repo.json     tells the Store how to build the apps
@@ -24,15 +27,14 @@ mgu-repo.json     tells the Store how to build the apps
 ## Test on the Mac
 
 ```sh
-node bench/server.js                   # HUD Widgets, then open http://localhost:8078
-node bench/server.js cluster_themes_ru # Cluster Themes
+node bench/server.js cat_clusters      # then open http://localhost:8078 (?view=panel, ?view=hud or ?view=both)
 ```
 
-The page has buttons for the drive mode (COMFORT, SPORT, SPORT+, ECO PRO), fed in as the car's FES signal. It builds the app with the kit and runs the build in the kit's stub head unit on Node 8.16.2 (the car's version), against a fake cluster-render. The page shows the HUD or the cluster with the app's real pixels and shaders, the center-screen status and settings, and signal sliders. Details in `bench/README.md`.
+Both engines run and draw at once: the cluster on target `panel`, the HUD on target `hud`. The header's view control (or `?view=`) picks which the stage shows. The page has buttons for the drive mode (COMFORT, SPORT, SPORT+, ECO PRO), fed in as the car's FES signal. It builds the app with the kit and runs the build in the kit's stub head unit on Node 8.16.2 (the car's version), against a fake cluster-render. The page shows the cluster, the HUD or both with the app's real pixels and shaders, the center-screen status and settings, and signal sliders. Details in `bench/README.md`.
 
 ## Layouts
 
-Each app's layouts are `apps/<id>/hud/layouts/<name>.json` (`schemaVersion: 2`). Widget types, tokens and options are documented in the header of `shared/hud.js`. `shared/layouts.js` checks every layout and refuses a bad one with the reason, which also shows on the app's status row.
+The layouts are `apps/cat_clusters/<target>/layouts/<name>.json` (`schemaVersion: 2`): `panel/` for the cluster, `hud/` for the HUD. The two folders may hold layouts of the same name (track, sport, ...); each engine reads only its own. Widget types, tokens and options are documented in the header of `shared/hud.js`. `shared/layouts.js` checks every layout and refuses a bad one with the reason, which also shows on the app's status row.
 
 - **HUD (800x480):** `text`, `scale`, `stripe`, `shiftbar`, `arc`, `revbar`, `lights`, `badge`. Colours are theme roles (`fg`, `dim`, `arc`), so a layout works in every theme.
 - **`atext` (both):** text drawn by the GPU: an effect layer that reads a glyph atlas of the font, uploaded once per connection as an R8 asset (one byte a pixel, not a layer, shared by every `atext` on that font). A value change is one uniform message of glyph codes, no pixels. Equal cells across the widget (`cells`, up to 32; the glyphs keep their shape at `w` = cells x the font's widest advance + 2 and `h` = its cell height, which the log states), `align` left, right or center, only the characters the font has. The calibration grids carry one as a probe (0.7.3 / 0.5.3), and the car drew it on both the cluster and the HUD (Nov 6 2026), so the plan is to move every readout onto this path (see `research/findings.md`, "Cost levers").
@@ -40,11 +42,11 @@ Each app's layouts are `apps/<id>/hud/layouts/<name>.json` (`schemaVersion: 2`).
 - **Sport theme:** `sdash` draws the whole theme (brackets, fills, the map cut-out or a black middle, fuel and oil bars, bottom strip) in one shader. Text `near: ["speed" | "rpm", i]` lights up the scale label nearest the value.
 - **GT3 theme:** `boxes` draws the background, the map cut-out and every framed box in one shader (array uniforms, up to 12 boxes); the labels are text widgets on top.
 - **M theme pieces:** `mdash` (the whole backdrop: cards, the tyre block's car glyph, side gauges and the four setup bars in one shader, nothing uploaded), `mtach` (the bowed glass rev blade with its red marker), `icon` (line icons drawn in `shared/icons.js`), and text `color2` (a chrome fade).
-- **Layout generators:** the GT3, Sport and M layouts are written by `design/gen_gt3.py`, `gen_sport.py` and `gen_m.py` (next to the repo, `python3 design/gen_m.py apps/cluster_themes_ru/hud/layouts/m.json`); edit the generator, not the JSON.
+- **Layout generators:** the GT3, Sport and M layouts are written by `design/gen_gt3.py`, `gen_sport.py` and `gen_m.py` (next to the repo, `python3 design/gen_m.py apps/cat_clusters/panel/layouts/m.json`); edit the generator, not the JSON.
 - **Calibration:** `grid` (lines every `step` px, brighter every `major` steps) and `gridlabels` (x/y labels every `step` px). Each app ships a `grid.json` layout.
-- **Off:** the layout name `off` draws nothing and releases the screen. With `byMode` on, the `inComfort` / `inSport` / `inEco` settings pick the layout from the car's drive mode (FES `statusFESVehicleDynamicSwitchHMI`).
+- **Off:** the layout name `off` draws nothing and releases the screen. With `byMode` on, the `inComfort` / `inSport` / `inEco` settings pick the layout from the car's drive mode (FES `statusFESVehicleDynamicSwitchHMI`). Each engine has its own set, stored with a prefix in the app's one settings file: `c_byMode`, `c_inSport`, ... for the cluster, `h_byMode`, `h_inSport`, ... for the HUD (`shared/settings_view.js`).
 - **Effect shaders:** cluster-render's `v_uv` has (0,0) at the top-left. The bench draws the same way.
-- **Layer packing:** cluster-render allows 8 layers per client connection (32 across all clients, `CompositorLimits` in its source; confirmed on the car: Nov 5 2026 one connection drew 8, Nov 6 2026 the grid's L1..L16 probe drew all sixteen over three connections on both the cluster and the HUD), so the engine packs every image widget (text, scale, icon, ...) into a few image "sheets" (one layer each, grouped by class and z, split where widgets overlap or a sheet would grow past a quarter of the target) and keeps effects one layer each; it aims for 8 layers per layout and warns in the log when a layout needs more. Put effect widgets first in a layout's file order and text after, so the text lands in as few sheets as possible. `"own": true` keeps an image widget on its own layer (the calibration probes). The limit is per connection, so `"conn": 1..3` on a widget puts its layer (or its sheet) on a second, third or fourth connection to cluster-render, each with its own 8 layers (32 service-wide); DukeAPenguin's idrive7-EVAHUD saw 28 layers shown over four sockets on his car, and the calibration grids probe it here. The service also has 16 MiB of pixel memory for every app's images together and counts each image twice, so an image layer costs w*h*8 bytes and the layout is refused past that ("the service's pixel memory is full"). The status row shows the layer count, the connections and the pixel memory; the rebuild log line says how many sheets, how many bytes the whole-sheet writes cost and the pixel memory. Text and badge widgets send only the rectangle around the pixels that changed since their last paint.
+- **Layer packing:** cluster-render before 0.4.2 allowed 8 layers per client connection (32 across all clients, `CompositorLimits` in its source; confirmed on the car: Nov 5 2026 one connection drew 8, Nov 6 2026 the grid's L1..L16 probe drew all sixteen over three connections on both the cluster and the HUD). Since 0.4.2 it allows 64 per connection and 96 across all clients, shared by both engines and every other app; the engine still keeps to the old budget, so it packs every image widget (text, scale, icon, ...) into a few image "sheets" (one layer each, grouped by class and z, split where widgets overlap or a sheet would grow past a quarter of the target) and keeps effects one layer each; it aims for 8 layers per layout and warns in the log when a layout needs more. Put effect widgets first in a layout's file order and text after, so the text lands in as few sheets as possible. `"own": true` keeps an image widget on its own layer (the calibration probes). The limit is per connection, so `"conn": 1..3` on a widget puts its layer (or its sheet) on a second, third or fourth connection to cluster-render, each with its own 8 layers in the engine's budget; DukeAPenguin's idrive7-EVAHUD saw 28 layers shown over four sockets on his car, and the calibration grids probe it here. The service also has 16 MiB of pixel memory for every app's images together and counts each image twice, so an image layer costs w*h*8 bytes and the layout is refused past that ("the service's pixel memory is full"). The status row shows the layer count, the connections and the pixel memory; the rebuild log line says how many sheets, how many bytes the whole-sheet writes cost and the pixel memory. Text and badge widgets send only the rectangle around the pixels that changed since their last paint.
 - **Any widget:** `toggle: "setting"` shows it only while that setting is on, and `"!setting"` only while it's off. `"setting=value"` shows it only while a choice setting has that value. `themes: [...]` limits it to certain themes.
 
 **Visibility check.** Not every pixel of a target reaches the driver's eye: on the cluster the hood hides the top corners (down to y 273 at the left edge and y 240 at the right, nothing at the center), BMW paints a solid black gear box over us at x 1406-1597 y 342-419 and its seat-belt light at x 587-626 y 663-700; on the HUD only x 120, y 100, 485x278 of the 800x480 target shows through the windshield (it moves with eye position). These numbers were measured from car photos on Nov 5 2026 (`design/photos/calibration-2026-11-05.json`, pictures next to it) and live in `shared/visible.js`. `layouts.js` runs its `check()` after validating a layout and logs one warning per widget that is under the hood, under the box or light, or outside the HUD window; it never refuses a layout for this. The bench draws the same geometry as its "car view" and flags the layers (see `bench/README.md`).
@@ -52,18 +54,18 @@ Each app's layouts are `apps/<id>/hud/layouts/<name>.json` (`schemaVersion: 2`).
 To try an edited layout on the car without reinstalling:
 
 ```sh
-./scripts/deploy.sh root@<car-ip-or-hostname> my-layout.json                    # HUD Widgets
-APP=cluster_themes_ru ./scripts/deploy.sh root@<car-ip-or-hostname> gt3.json        # Cluster Themes
+./scripts/deploy.sh root@<car-ip-or-hostname> gt3.json                    # the cluster (TARGET=panel, the default)
+TARGET=hud ./scripts/deploy.sh root@<car-ip-or-hostname> my-layout.json   # the HUD
 ```
 
-The file lands in the app's `data/layouts/` on the car, overrides the built-in layout of the same name, and the running app reloads it by itself.
+The file lands in the engine's `data/<target>/layouts/` on the car, overrides that engine's built-in layout of the same name, and the running engine reloads it by itself.
 
 ## Fonts
 
-Barlow, pre-baked into alpha atlases by `tools/bake_fonts.py` (the car never rasterizes fonts). Re-bake after changing sizes or characters:
+Barlow and the other faces in `tools/fonts-src/`, pre-baked into alpha atlases by `tools/bake_fonts.py` (the car never rasterizes fonts). Each target has its own set, written to `apps/cat_clusters/<target>/fonts/`. Re-bake after changing sizes or characters:
 
 ```sh
-uv run --no-project --with pillow python tools/bake_fonts.py [app_id]
+uv run --no-project --with pillow python tools/bake_fonts.py [panel] [hud]    # no argument: both
 ```
 
 ## Adding an app
@@ -74,4 +76,4 @@ uv run --no-project --with pillow python tools/bake_fonts.py [app_id]
 
 ## Crash safety
 
-The kit turns an uncaught exception into an app exit, and on the car a second unexpected exit uninstalls the app. Every timer, event and widget in the engine runs inside a guard that logs the error and carries on.
+The kit turns an uncaught exception into an app exit, and on the car a second unexpected exit uninstalls the app. Both engines run in one process, so such an exit takes the cluster and the HUD down together. Every timer, event and widget in the engine runs inside a guard that logs the error and carries on.

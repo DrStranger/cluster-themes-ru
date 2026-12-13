@@ -1,19 +1,23 @@
 'use strict';
 /**
- * screen.js - Cluster Themes and HUD Widgets share one screen (cluster-render shows the cluster panel and the HUD
- * under one scene, never both at once), so the two apps tell each other what they show.
+ * screen.js - the cluster and the HUD share one screen (cluster-render before 0.5.1 shows the cluster panel and the
+ * HUD under one scene, never both at once), so the two tell each other what they show. In Cat Clusters they are
+ * the two engines of one app (apps/cat_clusters/main.js), one Screen each. The files below are the ones the
+ * bimmer-lab apps that draw one of the two (Cluster Themes, HUD Widgets) use as well, so those must not run next to
+ * Cat Clusters: two apps writing one file overwrite each other, and the other side acts on claims not meant for it.
  *
- * Each app writes <dir>/<me>.json about every 2 s: { on, claim, at }. "on": it is drawing a theme or layout now.
+ * Each side writes <dir>/<me>.json about every 2 s: { on, claim, at }. "on": it is drawing a theme or layout now.
  * "claim": when the driver last took the screen for it on its page (Date.now(), 0 = never since it started).
- * Each app reads the other's file. A claim from the other app that is newer than our own makes us step aside:
+ * Each side reads the other's file. A claim from the other side that is newer than our own makes us step aside:
  * we draw nothing ("yielded") until the driver picks a theme or layout on our own page again (claim()). The
- * yield is saved in <dataDir>/screen.json, so it survives a restart of the unit (the files in /dev/shm don't).
+ * yield is saved in <dataDir>/screen.json (the engine's own data folder), so it survives a restart of the unit
+ * (the files in /dev/shm don't).
  * The page asks first (page.js, "Turn HUD off?"); otherOn() says whether there is anything to ask about.
  * cluster-render 0.5.1+ gives the panel its own scene id (0x10004f8; the HUD keeps 0x1000400), so both can show at
- * once: while either app sees that in cluster-render's status ("apart" in its file), neither steps aside (Nov 11 2026).
+ * once: while either side sees that in cluster-render's status ("apart" in its file), neither steps aside (Nov 11 2026).
  * A claim that was already there when we started is not acted on (it is old news).
  *
- *   dir: /dev/shm/bimmer-lab (0777: the two apps may run as different users); env SCREEN_DIR on the Mac bench.
+ *   dir: /dev/shm/bimmer-lab (0777: the two sides may run as different users); env SCREEN_DIR on the Mac bench.
  * Plain Node 8 (the car's 8.16.2).
  */
 const fs = require('fs');
@@ -21,14 +25,14 @@ const path = require('path');
 
 const DIR = '/dev/shm/bimmer-lab';
 const BEAT_MS = 2000;
-const FRESH_MS = 7000;           // the other app's file older than this: it isn't running
-const NAMES = { cluster: 'Cluster Themes', hud: 'HUD Widgets' };
+const FRESH_MS = 7000;           // the other side's file older than this: it isn't running
+const NAMES = { cluster: 'The cluster theme', hud: 'The HUD' };   // what the other side is called on the page and in the log
 
 class Screen {
     /**
-     * me: 'cluster' | 'hud'. isOn(): this app draws something now. onChange(): the yield changed (rebuild).
+     * me: 'cluster' | 'hud'. isOn(): this side draws something now. onChange(): the yield changed (rebuild).
      * apart(): true when cluster-render gives the panel and the HUD their own scenes (0.5.1+), so both show at once:
-     * then neither app steps aside (either app knowing is enough: it writes "apart" in its file).
+     * then neither side steps aside (either one knowing is enough: it writes "apart" in its file).
      */
     constructor(me, dataDir, log, isOn, onChange, apart) {
         this.me = me;
@@ -53,13 +57,13 @@ class Screen {
     }
     stop() { clearInterval(this.timer); this._write(false); }
 
-    /** Both screens show at once (this app or the other one says so): nothing to share. */
+    /** Both screens show at once (this side or the other one says so): nothing to share. */
     together() { return this.apart() === true || !!(this.peer && this.peer.apart); }
 
-    /** The other app is drawing on the shared screen now (never while both can show: nothing to ask about). */
+    /** The other side is drawing on the shared screen now (never while both can show: nothing to ask about). */
     otherOn() { return !this.together() && !!(this.peer && this.peer.on); }
 
-    /** The driver picked a theme or layout here: take the screen (the other app steps aside on its next read). */
+    /** The driver picked a theme or layout here: take the screen (the other side steps aside on its next read). */
     claim() {
         this.claimAt = Date.now();
         this._setYield(false);

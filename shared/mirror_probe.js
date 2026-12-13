@@ -1,17 +1,18 @@
 'use strict';
 /**
- * mirror_probe.js - the theme's side of the CarPlay mirror helper (Store tool cluster-themes-ru-mirror, root).
+ * mirror_probe.js - the app's side of the CarPlay mirror helper (Store tool cat-clusters-mirror, root; Cat Clusters
+ * requires it, so the Store installs it with the app).
  *
- * The tool writes its status to /run/cluster-themes-ru-mirror/status.json and takes one-line JSON requests on
- * ctl.sock there (tools/carplay-mirror/probe.js). The theme reads the status when its Map tab asks (at most once a
+ * The tool writes its status to /run/cat-clusters-mirror/status.json and takes one-line JSON requests on
+ * ctl.sock there (tools/carplay-mirror/probe.js). The app reads the status when the cluster's Map tab asks (at most once a
  * second, never in the background) and turns it into short lines for a photo; request() sends one request.
  * MIRROR_STATUS / MIRROR_CTL point elsewhere on the bench.
  */
 const fs = require('fs');
 const net = require('net');
 
-const STATUS = process.env.MIRROR_STATUS || '/run/cluster-themes-ru-mirror/status.json';
-const CTL = process.env.MIRROR_CTL || '/run/cluster-themes-ru-mirror/ctl.sock';
+const STATUS = process.env.MIRROR_STATUS || '/run/cat-clusters-mirror/status.json';
+const CTL = process.env.MIRROR_CTL || '/run/cat-clusters-mirror/ctl.sock';
 const STALE_MS = 15000;
 
 let cache = null, cacheAt = 0, cacheErr = null;
@@ -31,7 +32,7 @@ const kb = (b) => (typeof b === 'number' ? Math.round(b / 1024) + ' KB' : '-');
 /** The lines for the Map tab (Latin: the page's font may lack Cyrillic). */
 function lines() {
     const r = read(), s = r.s;
-    if (!s) return ['CarPlay mirror helper: ' + (r.err === 'ENOENT' ? 'not installed or not running (Store: CarPlay mirror probe, then restart)' : 'status unreadable (' + r.err + ')')];
+    if (!s) return ['CarPlay mirror helper: ' + (r.err === 'ENOENT' ? 'not installed or not running (Store: Cat Clusters CarPlay mirror, then restart)' : 'status unreadable (' + r.err + ')')];
     const out = [];
     const age = Date.now() - (s.at || 0);
     out.push('Helper ' + s.version + (age > STALE_MS ? ' (not answering for ' + Math.round(age / 1000) + ' s)' : '') +

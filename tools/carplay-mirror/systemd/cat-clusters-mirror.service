@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-# Cluster Themes RU: CarPlay mirror helper, probe build (Store tool cluster-themes-ru-mirror), installed by mgu-deploy.
+# Cat Clusters: CarPlay mirror helper, probe build (Store tool cat-clusters-mirror), installed by mgu-deploy.
 [Unit]
-Description=Cluster Themes RU: CarPlay mirror probe
+Description=Cat Clusters: CarPlay mirror probe
 RequiresMountsFor=/var/opt
 After=local-fs.target winston.service vsomeipd.service
 
@@ -9,11 +9,11 @@ After=local-fs.target winston.service vsomeipd.service
 # root: BMW's centre-screen grabber (/run/wayland is root:mgu_wayland 0770), SOME/IP CarPlayManager, /proc of any process
 User=root
 Environment=XDG_RUNTIME_DIR=/run/wayland WAYLAND_DISPLAY=wayland-0 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-# /run/cluster-themes-ru-mirror: status.json (0644) and ctl.sock for the theme; kept across restarts
-RuntimeDirectory=cluster-themes-ru-mirror
+# /run/cat-clusters-mirror: status.json (0644) and ctl.sock for the app; kept across restarts
+RuntimeDirectory=cat-clusters-mirror
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=restart
-ExecStart=/usr/bin/node /var/opt/cluster-themes-ru-mirror/current/probe.js
+ExecStart=/usr/bin/node /var/opt/cat-clusters-mirror/current/probe.js
 # Never exits by itself. mgu-deploy's drop-in adds LimitCORE=1 (the grabber child inherits it) and 20 starts per 10 min.
 Restart=always
 RestartSec=10

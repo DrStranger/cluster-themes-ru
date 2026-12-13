@@ -1,6 +1,6 @@
 'use strict';
 /**
- * page.js - the app's own centre-screen page (both apps), in place of BMW's plain settings list.
+ * page.js - Cat Clusters' own centre-screen page, in place of BMW's plain settings list.
  * Look: design/settings-mock-v2.png (approved Nov 7 2026): near-black with a soft blue glow, a rail of
  * tabs on the left (icon, name, current value), glass cards, BMW blue for what is on.
  *
@@ -8,12 +8,25 @@
  * up to 60 fps and every tap or controller press lands on a target (cv.target); without the renderer the
  * same drawing goes to the HMI as a picture. The kit's own Settings sheet (bar button) stays as the fallback.
  *
- *   new Page(ctx, hud, {
+ * One page for the app's two engines (two HudApp in one process, apps/cat_clusters/main.js), one section each:
+ *
+ *   new Page(ctx, [
+ *       { id: 'cluster', name: 'Cluster', hud, settings, cfg },   // hud: its HudApp (null: it failed to start)
+ *       { id: 'hud', name: 'HUD', hud, settings, cfg },           // settings: its SettingsView (settings_view.js)
+ *   ]).start();
+ *   cfg = {
  *       title, what: 'cluster' | 'HUD',
  *       look: { name: 'Themes', style: 'hero' | 'cards', tags: { gt3: 'race dash', ... } },
  *       tabs: ['look', 'readouts', 'badge', 'map', 'alerts', 'gmeter', 'settings'],
  *       settings: ['units', 'clock', ...],          // the Settings tab's rows, in order
- *   }).start();
+ *       modeCheck: ['HMI', 'MDrive', ...],          // the drive mode check's candidates (settingsTab)
+ *   }
+ *
+ * The section is picked with the header's tabs "Cluster" / "HUD" (G.frame; a tap or the controller calls
+ * ctx.onTab) and, where the HMI's own bar shows (standard layout, the picture path), with its BTN_PAGE ("Show
+ * HUD" / "Show cluster"). Each section reads and writes its settings through its engine's view, so the keys
+ * here are the engine's own ones ("hudLayout", not "c_hudLayout"). With one engine left there are no tabs and
+ * no BTN_PAGE: the page is that engine's alone, as before the merge.
  *
  * Theme pictures: previews.js (shot on the bench by tools/previews.py; the centre screen can't draw our
  * cluster-render themes live). Plain Node 8 (the car's 8.16.2).
@@ -36,7 +49,7 @@ const RAIL = { x: 16, y: 54, w: 252, h: 66, gap: 8 };
 const RAIL7 = { x: 16, y: 54, w: 252, h: 58, gap: 6 };     // seven tabs or more: a little shorter, so they fit
 const CX = 300, CR = 1584, CW = CR - CX;
 const MODES = [['inComfort', 'Comfort'], ['inSport', 'Sport'], ['inEco', 'Eco Pro']];
-// a plug-in hybrid's own (Cluster Themes; shown once the car has sent a plug-in hybrid mode, or one is set)
+// a plug-in hybrid's own (the cluster's; shown once the car has sent a plug-in hybrid mode, or one is set)
 const PHEV_MODES = [['inHybrid', 'Hybrid'], ['inElectric', 'Electric']];
 const PHEV_KEY = { hybrid: 'inHybrid', electric: 'inElectric' };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -51,44 +64,117 @@ const TAB = {
     colours: { name: 'Colours', icon: 'colour' },
     settings: { name: 'Settings', icon: 'cog' },
 };
+// what each section keeps while the other shows (Page.view): its rail tab, Readouts' layout, slot and sensor group, Badge's series
+const SECTION = ['tab', 'slotLayout', 'slot', 'cat', 'series'];
 
 // the kit's own chrome (header, bar, Settings sheet) in BMW blue, to match the page
 Object.assign(themes.THEMES.m_tricolour, { sel: C.blue, selText: '#ffffff', accent2: C.blueHi, bg: C.bg });
 
 class Page {
-    constructor(ctx, hud, cfg) {
-        this.ctx = ctx; this.hud = hud; this.cfg = cfg;
-        this.tab = cfg.tabs[0];
-        this.picker = null;              // { key, title } while a list of choices is open over the page
-        this.loop = null;
+    /**
+     * engines: the cluster's, then the HUD's (see the top). One whose hud is null failed to start: it is left out,
+     * and the page shows the other alone.
+     */
+    constructor(ctx, engines) {
+        this.ctx = ctx;
+        this.engines = (engines || []).filter((e) => e && e.hud).map((e) => ({
+            id: e.id, name: e.name || (e.id === 'cluster' ? 'Cluster' : 'HUD'), hud: e.hud,
+            // (the view main.js gave the engine itself: the page and the engine read the same keys)
+            settings: e.settings || e.hud.ctx.settings,
+            cfg: Object.assign({ what: e.id === 'cluster' ? 'cluster' : 'HUD', title: ctx.spec && ctx.spec.title }, e.cfg),
+        }));
+        this.sel = 0;                    // the section shown: its index in this.engines (and its header tab)
+        // each section's own place on the page (SECTION), kept while the other one shows (view)
+        this.st = this.engines.map((e) => ({ tab: e.cfg.tabs[0], slotLayout: null, slot: null, cat: sensors.CATS[0], series: null }));
+        this.tab = null;                 // the rail's tab shown
         this.slotLayout = null;          // Readouts: the layout whose slots are edited (null: the one showing)
         this.slot = null;                // Readouts: the slot picked (its id)
         this.cat = sensors.CATS[0];      // Readouts: the sensor group shown
         this.series = null;              // Badge: the series shown (null: the picked model's)
+        if (this.st.length) SECTION.forEach((k) => { this[k] = this.st[0][k]; });
+        this.picker = null;              // { key, title } while a list of choices is open over the page
         this.confirm = null;             // { title, lines, yes, run } while a question is open over the page
+        this.loop = null;
+        this.pageLabel = null;           // BTN_PAGE's text as last set
+        const screens = (ctx.spec && ctx.spec.screens) || [];
+        this.hasPageBtn = screens.some((s) => (s.buttons || []).some((b) => b[0] === 'BTN_PAGE'));
     }
+
+    /** The section shown: its engine entry, HudApp and page config. */
+    get eng() { return this.engines[this.sel]; }
+    get hud() { return this.eng.hud; }
+    get cfg() { return this.eng.cfg; }
 
     start() {
         const ctx = this.ctx;
+        if (!this.engines.length) { ctx.log.error('page: no engine to show'); return; }
         this.loop = ctx.loop('MAIN', 10, () => this.render());
+        // the kit's whole store: a change to either engine's keys, or to a shared one, redraws
         ctx.settings.onChange(() => this.kick());
-        ctx.onLayout(() => this.kick());
-        this.hud.onStatus(() => this.kick());
+        ctx.onLayout(() => { this.pageButton(); this.kick(); });
+        this.engines.forEach((e) => e.hud.onStatus(() => this.kick()));
+        // the header's tabs (one per engine; Settings after them is the kit's own)
+        ctx.onTab((i) => this.view(i));
+        if (this.hasPageBtn) {
+            if (this.engines.length > 1) ctx.ui.onClick('BTN_PAGE', () => this.view((this.sel + 1) % this.engines.length));
+            // (its text again too: an earlier one may not have reached the HMI, ui.text only logs that)
+            if (ctx.ui.onVisible) ctx.ui.onVisible((name, v) => { if (name === 'MAIN' && v) { this.pageLabel = null; this.pageButton(); } });
+            this.pageButton();
+        }
         this.render();
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
 
-    /* ---------- settings ---------- */
+    /**
+     * Show section i: its rail tab and picks as they were left. An open list or question closes: its key and its
+     * answer belong to the engine it was opened for (the same key names the other engine's own setting).
+     */
+    view(i) {
+        if (!(i >= 0 && i < this.engines.length)) return;
+        if (i !== this.sel) {
+            const was = this.st[this.sel], now = this.st[i];
+            SECTION.forEach((k) => { was[k] = this[k]; this[k] = now[k]; });
+            this.sel = i;
+            this.picker = null; this.confirm = null;
+            this.pageButton();
+        }
+        this.kick();
+    }
+
+    /**
+     * BTN_PAGE, in the HMI's own bar (standard layout, the picture path; where the kit runs the screen its bar
+     * leaves page buttons out and the header's tabs do this): it names the other section. With one engine it is
+     * hidden there. ctx.hideButton only touches the kit's own bar, which never shows BTN_PAGE anyway, so this sets
+     * the HMI's Visible; the kit makes every bar button visible again when it hands the bar back to the HMI
+     * (display.js _hmiBar, then a layout change), so it runs on each layout change and each time the screen opens.
+     */
+    pageButton() {
+        if (!this.hasPageBtn) return;
+        const ui = this.ctx.ui;
+        try {
+            if (this.engines.length < 2) { ui.visible('BTN_PAGE', false); return; }
+            const next = this.engines[(this.sel + 1) % this.engines.length];
+            const text = 'Show ' + (next.id === 'cluster' ? 'cluster' : next.name);
+            if (text !== this.pageLabel) { this.pageLabel = text; ui.text('BTN_PAGE', text); }
+        } catch (e) { this.ctx.log.warn('page button: ' + e); }
+    }
+
+    /* ---------- settings (the section's engine: its own keys and the shared ones) ---------- */
     get(k) { return this.hud.setting(k); }
-    set(k, v) { if (this.ctx.settings.get(k) !== v) this.ctx.settings.set(k, v); this.kick(); }
-    item(k) { return this.ctx.settings.item(k); }
+    set(k, v) { const s = this.eng.settings; if (s.get(k) !== v) s.set(k, v); this.kick(); }
+    item(k) { return this.eng.settings.item(k); }
+    /** A setting's name on a row: the view has taken "Cluster: " / "HUD: " off its label; the first letter up. */
+    labelOf(k) {
+        const s = this.item(k), l = String((s && s.label) || k);
+        return l.charAt(0).toUpperCase() + l.slice(1);
+    }
     optLabel(k, v) {
         const s = this.item(k), o = s && (s.options || []).find((x) => x[0] === v);
         return o ? o[1] : String(v);
     }
     /** a layout's short name: "Off (BMW's own cluster)" -> "BMW's own" */
     layoutName(v) { return v === 'off' ? "BMW's own" : v === 'same' ? 'Same' : this.optLabel('hudLayout', v); }
-    /** The drive mode cells: Comfort, Sport, Eco Pro, and Hybrid / Electric on a plug-in hybrid (Cluster Themes). */
+    /** The drive mode cells: Comfort, Sport, Eco Pro, and Hybrid / Electric on a plug-in hybrid (the cluster's). */
     modes() {
         const phev = this.item('inHybrid') && (this.hud.phevSeen || this.get('inHybrid') !== 'same' || this.get('inElectric') !== 'same');
         return phev ? MODES.concat(PHEV_MODES) : MODES;
@@ -113,9 +199,10 @@ class Page {
     /** the layouts a theme card can show (not the calibration ones) */
     looks() { return ((this.item('inSport') || {}).options || []).map((o) => o[0]); }
     /**
-     * A theme or layout picked on this page (key: hudLayout or a drive mode's). The cluster panel and the HUD
-     * share one screen (screen.js): when the other app is drawing, ask first whether to turn it off; yes takes
-     * the screen (the other app steps aside), Cancel changes nothing. Any pick here ends our own stepping aside.
+     * A theme or layout picked on this page (key: hudLayout or a drive mode's). Before cluster-render 0.5.1 the
+     * cluster panel and the HUD share one screen (screen.js; 0.5.1+ shows both and this never asks): when the other
+     * engine (or a bimmer-lab app) is drawing, ask first whether to turn it off; yes takes the screen (the other one
+     * steps aside), Cancel changes nothing. Any pick here ends our own stepping aside.
      */
     chooseLayout(key, v) {
         const scr = this.hud.screen;
@@ -124,11 +211,11 @@ class Page {
             this.set(key, v);
             return;
         }
-        const cluster = this.cfg.what === 'cluster';
+        const cluster = this.eng.id === 'cluster';
         this.confirm = {
             title: scr.otherName + ' is on',
             lines: cluster
-                ? ['A cluster theme and the HUD can\'t show at the same time.', 'Turn HUD Widgets off so ' + this.layoutName(v) + ' shows?']
+                ? ['A cluster theme and the HUD can\'t show at the same time.', 'Turn the HUD off so ' + this.layoutName(v) + ' shows?']
                 : ['The HUD and a cluster theme can\'t show at the same time.', 'Turn the cluster theme off so ' + this.layoutName(v) + ' shows?'],
             yes: cluster ? 'Turn HUD off' : 'Turn theme off',
             run: () => { scr.claim(); this.set(key, v); },
@@ -154,12 +241,18 @@ class Page {
         const h = bottom + 8;
         cv.clear(C.bg);
         cv.gradientRect(0, 0, W, h, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
-        const on = this.hud.activeName && this.hud.activeName !== 'off';
-        const dd = this.hud.car && this.hud.car.data(), demo = dd && dd.demo;
-        G.frame(cv, this.theme(), [], -1, [
-            demo ? { text: dd.demoShow ? 'DEMO' : 'DEMO DATA', color: '#ffb020' } : null,
-            { text: on ? 'ON THE ' + this.cfg.what.toUpperCase() : this.cfg.what.toUpperCase() + ' OFF', color: on ? '#3ddc84' : C.dim },
-        ]);
+        // each engine has its own Car (the same signals): DEMO while either shows demo data, then one badge per engine
+        // (the kit lays badges out from the right: the engines' go in backwards, so they read in the tabs' order)
+        const dd = this.engines.map((e) => e.hud.car && e.hud.car.data()).filter(Boolean);
+        const demo = dd.some((d) => d.demo), show = dd.some((d) => d.demo && d.demoShow);
+        const badges = [demo ? { text: show ? 'DEMO' : 'DEMO DATA', color: '#ffb020' } : null].concat(this.engines.map((e) => {
+            const on = !!e.hud.activeName && e.hud.activeName !== 'off';
+            return { text: e.name.toUpperCase() + (on ? ' ON' : ' OFF'), color: on ? '#3ddc84' : C.dim };
+        }).reverse());
+        // the sections as the header's tabs (full layout: in the HMI's title strip, Settings after them; else the
+        // 36 px strip along the top): a tap or the controller's press calls ctx.onTab (start)
+        const two = this.engines.length > 1;
+        G.frame(cv, this.theme(), two ? this.engines.map((e) => e.name) : [], two ? this.sel : -1, badges);
         // the page under an open list takes no taps: the list (and a tap beside it to close) does
         const target = cv.target;
         if (this.picker || this.confirm) cv.target = function () { return this; };
@@ -175,13 +268,18 @@ class Page {
     theme() { return this.ctx.theme(); }
 
     /**
-     * "Play demo", top right on every tab: about a minute of a scripted drive on the real HUD / cluster
-     * (hud.playDemo, demo_script.js), only while the car stands; "Stop demo" while it plays.
+     * "Play demo", top right on every tab: about a minute of a scripted drive on the real cluster and HUD
+     * (hud.playDemo, demo_script.js), only while the car stands; "Stop demo" while it plays. It plays on every
+     * engine that can now and stops them all, whichever section is shown; when none can, the line beside it says
+     * why for the section shown.
      */
     demoButton(cv) {
-        const hud = this.hud;
-        if (!hud.playDemo) return;
-        const playing = hud.demoPlaying(), why = playing ? null : hud.demoBlocked();
+        const all = this.engines.filter((e) => e.hud.playDemo);
+        if (!all.length) return;
+        const on = all.filter((e) => e.hud.demoPlaying());
+        const ready = on.length ? [] : all.filter((e) => e.hud.demoBlocked() === null);
+        const playing = on.length > 0;
+        const why = playing || ready.length ? null : (this.hud.playDemo && this.hud.demoBlocked()) || 'notready';
         const text = playing ? 'Stop demo' : 'Play demo', h = 36, y = 44;
         const w = cv.textWidth(text, 16, { font: 'bold', literal: true }) + 62, x = CR - w;
         cv.roundRect(x, y, w, h, h / 2, playing ? '#ffffff14' : why ? '#ffffff12' : C.blue);
@@ -190,12 +288,22 @@ class Page {
         if (playing) cv.fillRect(ix - 6, iy - 6, 12, 12, ic);
         else cv.quad([[ix - 5, iy - 8], [ix + 8, iy], [ix + 8, iy], [ix - 5, iy + 8]], ic);
         cv.text(text, x + 36 + (w - 36) / 2 - 10, y + 24, 16, why ? C.dim : '#ffffff', { align: 'center', font: 'bold', literal: true });
-        const what = this.cfg.what === 'cluster' ? 'cluster' : 'HUD';
-        const info = playing ? 'Playing on the ' + what + ' · ' + Math.ceil(hud.demoLeft() / 1000) + ' s'
+        const what = whatOf(this.eng), names = (list) => list.map((e) => 'the ' + whatOf(e)).join(' and ');
+        const left = playing ? Math.max.apply(null, on.map((e) => e.hud.demoLeft())) : 0;
+        const info = playing ? 'Playing on ' + names(on) + ' · ' + Math.ceil(left / 1000) + ' s'
             : why === 'moving' ? 'Stop the car to play the demo' : why === 'off' ? 'Pick a ' + (what === 'HUD' ? 'layout' : 'theme') + ' to play the demo'
-                : why ? 'The ' + what + ' is not drawing yet' : '';
+                : why ? 'The ' + what + ' is not drawing yet'
+                    : ready.length < all.length ? 'Plays on ' + names(ready) : '';
         if (info) cv.text(info, x - 16, y + 24, 15, playing ? C.blueHi : C.dim, { align: 'right', literal: true });
-        if (!why) cv.target(x, y, w, h, () => { if (hud.demoPlaying()) hud.stopDemo(); else hud.playDemo(); this.kick(); }, 'demo:play', h / 2);
+        if (!why) {
+            cv.target(x, y, w, h, () => {
+                // asked again at the tap: a demo may have ended, or an engine become ready, since this frame
+                const now = all.filter((e) => e.hud.demoPlaying());
+                if (now.length) now.forEach((e) => e.hud.stopDemo());
+                else all.forEach((e) => { if (e.hud.demoBlocked() === null) e.hud.playDemo(); });
+                this.kick();
+            }, 'demo:play', h / 2);
+        }
     }
 
     rail(cv, bottom) {
@@ -319,7 +427,7 @@ class Page {
     /** A theme's picture (black when there is none: BMW's own, or a build without previews). */
     picture(cv, name, size, x, y, w, h) {
         cv.roundRect(x, y, w, h, 10, '#000000');
-        const p = name !== 'off' && previews.get(name, size);
+        const p = name !== 'off' && previews.get(name, size, this.hud.target);
         if (p) cv.image(p.id, x, y, w, h);
         else cv.text(name === 'off' ? "BMW's own " + this.cfg.what : this.layoutName(name), x + w / 2, y + h / 2 + 7, 18, C.dim, { align: 'center', literal: true });
         cv.strokeRoundRect(x, y, w, h, 10, 1, '#ffffff10');
@@ -402,7 +510,7 @@ class Page {
         const k = Math.min(0.9, (bottom - 96) / 480), bw = 800 * k, bh = 480 * k, bx = CX, by = 84;
         cv.card(bx - 10, by - 10, bw + 20, bh + 20, 18, [[0, '#ffffff0b'], [1, '#ffffff03']]);
         cv.roundRect(bx, by, bw, bh, 10, '#000000');
-        const pic = shown !== 'off' && previews.get(shown, 'full');
+        const pic = shown !== 'off' && previews.get(shown, 'full', this.hud.target);
         if (pic) {
             // the picture is the whole 800x480 HUD with the layout unmoved: move it, and scale it about the layout's centre
             const b = p.box, cx = b.w ? b.x + b.w / 2 : 400, cy = b.h ? b.y + b.h / 2 : 240, s = p.scale;
@@ -449,11 +557,11 @@ class Page {
             'On: the theme opens a window in the middle and the map of robertnisipeanu\'s Maps on cluster shows in it',
             '(waze-on-cluster 0.14.5+, cluster-render 0.8.2+). Off gives the map its usual place back.',
         ]);
-        if (this.cfg.what === 'cluster') this.mirrorSection(cv, CX, y + 70, w, bottom || 512);
+        if (this.eng.id === 'cluster') this.mirrorSection(cv, CX, y + 70, w, bottom || 512);
     }
 
-    /** The CarPlay mirror helper (Store tool, root, probe build): its results for a photo, and a button to run its
-     *  stream test (mirror_probe.js). Only where the app ships mirror_probe.js (the cluster). */
+    /** The CarPlay mirror helper (Store tool cat-clusters-mirror, root, probe build): its results for a photo, and a
+     *  button to run its stream test (mirror_probe.js). The cluster's section only (it mirrors onto the panel). */
     mirrorSection(cv, x, y, w, bottom) {
         let mp = null;
         try { mp = require('./mirror_probe'); } catch (e) { return; }
@@ -521,7 +629,7 @@ class Page {
         label(cv, CX, 70, 'Warnings · the readout flashes red over its limit');
         let y = 84;
         const w = CW * 0.62;
-        WARN_KEYS.forEach((k) => { if (this.item(k)) y = this.stepRow(cv, CX, y, w, this.item(k).label.replace(/ warning$/, ''), k); });
+        WARN_KEYS.forEach((k) => { if (this.item(k)) y = this.stepRow(cv, CX, y, w, this.labelOf(k).replace(/ warning$/, ''), k); });
         y += 24;
         label(cv, CX, y, 'Shift lights');
         y += 14;
@@ -543,7 +651,7 @@ class Page {
         this.cueColumn(cv, CX + w + 24, CW - w - 24);
     }
     /** Alerts, right column: how the shift lights work (shift_cue.js), temperatures only when they matter (smart_temps.js)
-     *  and, in HUD Widgets, the turn-by-turn directions ("navDirections"; the nav widget, hud.js). */
+     *  and, in the HUD's section, the turn-by-turn directions ("navDirections"; the nav widget, hud.js). */
     cueColumn(cv, x, w) {
         let y = 84;
         if (this.item('shiftCue')) {
@@ -560,7 +668,7 @@ class Page {
         }
         if (this.item('navDirections')) {
             label(cv, x, y, 'Directions');
-            y = this.pickRow(cv, x, y + 14, w, this.item('navDirections').label, 'navDirections');
+            y = this.pickRow(cv, x, y + 14, w, this.labelOf('navDirections'), 'navDirections');
             note(cv, x, y + 22, ['The next turn, its distance and the lanes.', 'CarPlay with Apple Maps. Waze sends no turns.']);
         }
     }
@@ -661,7 +769,7 @@ class Page {
         // the page's room depends on the screen (bottom 512 without extra room below it): compact rows (46 high,
         // 52 apart) when the full ones, the drive mode check and the status line don't all fit, tight ones (40, 46)
         // when even those don't, and last one more row on the left with the rows 44 apart, so the check has room
-        // under the right column; 17 rows and the check on the smallest screen need them 40 apart (Cluster Themes)
+        // under the right column; 17 rows and the check on the smallest screen need them 40 apart (the cluster's)
         const fits = (h, pitch, per) => 84 + (per - 1) * pitch + h <= bottom - 24 &&
             84 + (keys.length - per) * pitch + 10 + 20 * diag.length <= bottom - 24;
         const tiers = [[56, 64, half], [46, 52, half], [40, 46, half], [40, 44, half], [40, 44, half + 1], [38, 40, half + 1]];
@@ -669,10 +777,10 @@ class Page {
         keys.forEach((k, i) => {
             const x = CX + (i < per ? 0 : colW + 24), y = 84 + (i % per) * pitch;
             if (y + h > bottom) return;
-            const s = this.item(k);
-            if (s.type === 'bool') this.toggleRow(cv, x, y, colW, s.label, k, h);
-            else if (s.type === 'number') this.stepRow(cv, x, y, colW, s.label, k, null, h);
-            else this.pickRow(cv, x, y, colW, s.label, k, null, h);
+            const s = this.item(k), name = this.labelOf(k);
+            if (s.type === 'bool') this.toggleRow(cv, x, y, colW, name, k, h);
+            else if (s.type === 'number') this.stepRow(cv, x, y, colW, name, k, null, h);
+            else this.pickRow(cv, x, y, colW, name, k, null, h);
         });
         // what the engine says it is doing (layers, pixel memory, why nothing shows): for checking on the car
         cv.text(this.hud.lastStatus || '', CX, bottom - 6, 15, C.label, { literal: true });
@@ -786,6 +894,8 @@ function warnText(k, v, us) {
 }
 /** a "timeZone" setting value as the row shows it (shared/tz.js) */
 function tzText(v) { return tz.name(v); }
+/** an engine as the page's sentences name it: 'cluster' or 'HUD' */
+function whatOf(e) { return e.id === 'cluster' ? 'cluster' : 'HUD'; }
 function fmtInt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
 function label(cv, x, y, s) { cv.text(s.toUpperCase(), x, y, 14, C.label, { font: 'bold', spacing: 2.4, literal: true }); }
 function note(cv, x, y, lines) { lines.forEach((s, i) => cv.text(s, x, y + i * 26, 17, C.dim, { literal: true })); }

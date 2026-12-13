@@ -207,19 +207,22 @@ function compile(src) {
 module.exports = { measure, layer, compile, uniformVectors, READS_GOOD, READS_CRASH, TOKENS_GOOD, HUD_UNIFORMS };
 
 if (require.main === module) {
-    // every effect layer of every built-in layout, at its real size (layouts are plain JSON)
+    // every effect layer of every built-in layout, at its real size (layouts are plain JSON). An app keeps one data
+    // folder per target it draws on (cat_clusters: panel/ for the cluster engine, hud/ for the HUD engine), and the
+    // folder's name is the target: that picks the HUD's uniform rule.
     const fs = require('fs'), path = require('path');
     const shaders = require('../shared/shaders');
     const root = path.join(__dirname, '..', 'apps');
-    let worst = 'ok';
+    let worst = 'ok', found = 0;
     const compiled = {}, used = {};
     let compiler = true;
-    fs.readdirSync(root).forEach((app) => {
-        const dir = path.join(root, app, 'hud', 'layouts');
+    fs.readdirSync(root).forEach((app) => ['panel', 'hud'].forEach((target) => {
+        const dir = path.join(root, app, target, 'layouts');
         if (!fs.existsSync(dir)) return;
         fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().forEach((f) => {
             let lay;
-            try { lay = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { console.log('X ' + app + '/' + f + ': ' + e.message); worst = 'crash'; return; }
+            found++;
+            try { lay = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { console.log('X ' + target + '/' + f + ': ' + e.message); worst = 'crash'; return; }
             (lay.widgets || []).forEach((w) => {
                 const src = shaders[w.type];
                 if (!src) return;
@@ -229,15 +232,17 @@ if (require.main === module) {
                     else compiled[w.type] = b;
                 }
                 const b = compiled[w.type], broken = b && !b.ok;
-                const r = layer(src, w.w, w.h, app === 'hud_widgets_ru' ? 'hud' : 'panel');
-                (used[w.type] = used[w.type] || new Set()).add(app === 'hud_widgets_ru' ? 'hud' : 'cluster');
+                const r = layer(src, w.w, w.h, target);
+                (used[w.type] = used[w.type] || new Set()).add(target);
                 if (broken || r.level === 'crash') worst = 'crash';
                 if (r.level === 'ok' && !broken && !process.argv.includes('--all')) return;
-                console.log((broken || r.level === 'crash' ? 'X ' : r.level === 'warn' ? '! ' : '  ') + (app.replace('hud_widgets_ru', 'hud').replace('cluster_themes_ru', 'cluster') + '/' + f.replace('.json', '') + ' ' + w.id + ' (' + w.type + ' ' + w.w + 'x' + w.h + ')').padEnd(44) + r.text + (broken ? ', does not compile' : ''));
+                console.log((broken || r.level === 'crash' ? 'X ' : r.level === 'warn' ? '! ' : '  ') + (target + '/' + f.replace('.json', '') + ' ' + w.id + ' (' + w.type + ' ' + w.w + 'x' + w.h + ')').padEnd(44) + r.text + (broken ? ', does not compile' : ''));
                 if (broken) console.log(b.errors.replace(/^/gm, '      '));
             });
         });
-    });
+    }));
+    // no layouts at all means the folders moved again and the check passed on nothing
+    if (!found) { console.log('X no built-in layouts under apps/*/panel/layouts or apps/*/hud/layouts'); worst = 'crash'; }
     if (process.argv.includes('--uniforms')) {
         console.log('uniform vectors per shader (declared / packed; HUD rule: ' + HUD_UNIFORMS + ' or fewer declared):');
         Object.keys(shaders).forEach((k) => {
@@ -248,6 +253,6 @@ if (require.main === module) {
             console.log(flag + k.padEnd(10) + String(m.uniforms).padStart(4) + ' / ' + String(m.packed).padEnd(4) + where);
         });
     }
-    console.log(worst === 'crash' ? 'some layers reach a crash mark or do not compile' : 'no layer reaches a crash mark' + (process.argv.includes('--all') ? '' : ' (--all lists every layer)'));
+    console.log(found + ' layouts. ' + (worst === 'crash' ? 'some layers reach a crash mark or do not compile' : 'no layer reaches a crash mark' + (process.argv.includes('--all') ? '' : ' (--all lists every layer)')));
     process.exit(worst === 'crash' ? 1 : 0);
 }

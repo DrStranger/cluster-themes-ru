@@ -1,7 +1,7 @@
 'use strict';
 // SPDX-License-Identifier: MIT
 /**
- * grab.js - the centre-screen grabber checks of the CarPlay mirror probe (Cluster Themes RU).
+ * grab.js - the centre-screen grabber checks of the CarPlay mirror probe (Cat Clusters).
  *
  * BMW's /usr/bin/winston-grabber captures the composed centre screen (1920x720). Known from others' code on cars
  * (facts only, none of their code): -s/--screen center, -g/--geometry WxH, -f/--fps N, -n/--num-frames N (0: until

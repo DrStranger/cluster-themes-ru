@@ -1,0 +1,167 @@
+'use strict';
+/**
+ * Cat Clusters: redraws the iDrive 7 instrument cluster (the 1920x720 "panel" target) in a theme and puts custom
+ * widgets on the windshield HUD (the 800x480 "hud" target), both through cluster-render. It replaces Cluster Themes
+ * RU and HUD Widgets RU: the same engine (shared/hud.js) runs twice in this one process, once per display.
+ *
+ * The center screen is the app's own page (shared/page.js, a canvas screen) with a Cluster / HUD switch: the themes
+ * and layouts with their pictures, which drive mode shows which, and each display's settings. Each choice is saved in
+ * the app's data/settings.json by the kit; the engines listen and redraw at once. They keep running after the page is
+ * closed (OAP apps stay up in the background), so the page is only needed for changes. The kit's own settings list
+ * stays one tap away (the bar's All settings).
+ *
+ * One settings store, one view of it per engine (shared/settings_view.js): the cluster's own settings are saved as
+ * c_<key>, the HUD's as h_<key>, the ones both use (units, clock, redline...) under their plain names. Each engine sees
+ * its own and the shared ones under the plain names hud.js has always read, so 'hudLayout' is its own display's
+ * choice, the other display's keys don't exist for it, and a change to one display's setting rebuilds only that one.
+ */
+const fs = require('fs');
+const path = require('path');
+const mgu = require('./kit/mgu');
+const HudApp = require('./hud');
+const Page = require('./page');
+const SettingsView = require('./settings_view');
+const SignalHub = require('./signal_hub');
+
+/**
+ * The two engines. prefix: how the store names its own settings. dir: its data folder under data/ (slots, runs,
+ * shift learning, screen memo, layout overrides: the same file names in both, so never one folder). hello: the name
+ * its connections give cluster-render; each engine its own, so cluster-render's loss guard sees two apps as it did
+ * before the merge and a HUD that upsets the cluster never takes the cluster theme with it into quarantine (all of one
+ * engine's connections keep one name, so a display goes and comes back whole).
+ */
+const ENGINES = {
+    cluster: {
+        name: 'Cluster', prefix: 'c_', dir: 'panel', hello: 'cat_clusters', tag: '[cluster]',
+        own: ['hudLayout', 'byMode', 'inComfort', 'inSport', 'inEco', 'inHybrid', 'inElectric', 'showBoost', 'mapInTheme',
+            'bmwAlerts', 'keepStrip', 'cameraNotch', 'nightDim', 'badge', 'badgeBMW'],
+    },
+    hud: {
+        name: 'HUD', prefix: 'h_', dir: 'hud', hello: 'cat_clusters_hud', tag: '[hud]',
+        own: ['hudLayout', 'byMode', 'inComfort', 'inSport', 'inEco', 'hudTheme', 'dayTheme', 'showClock', 'showOil',
+            'showCoolant', 'showBoost', 'navDirections', 'hudX', 'hudY', 'hudScale'],
+    },
+};
+const ORDER = ['cluster', 'hud'];   // the page's order; the cluster also starts first and polls the engine unit for both
+/** The settings both engines read, stored without a prefix (app.json lists them after the two blocks). */
+const SHARED = ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'timeZone', 'tankLitres', 'redline',
+    'shiftBefore', 'coldGuard', 'shiftCue', 'smartTemps', 'holiday', 'warnOil', 'warnCoolant', 'warnBoost', 'gFlipLat',
+    'gFlipLong', 'gRange', 'gTrail', 'autoStart', 'demo'];
+
+/** What each section of the page shows (page.js reads it as this.cfg), as the two apps had it. */
+const CFG = {
+    cluster: {
+        what: 'cluster',
+        look: { name: 'Themes', style: 'hero', tags: { gt3: 'race dash', m: 'M8 style', mview: 'M3 / M5 look', vector: 'music panel', sport: 'Live Cockpit', minimal: 'just the speed', track: 'tyres + temps', drag: '0-60 timer', rally: 'rev arc · G-meter', retro80s: '80s digital', cruise: 'calm · trip', dyno: 'safety tiles', ribbon: 'calm · holidays' } },
+        tabs: ['look', 'readouts', 'badge', 'map', 'alerts', 'gmeter', 'settings'],
+        settings: ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'timeZone', 'tankLitres', 'redline', 'shiftBefore', 'coldGuard', 'showBoost', 'nightDim', 'cameraNotch', 'keepStrip', 'bmwAlerts', 'autoStart', 'holiday', 'demo'],
+        // the drive mode check's candidates app.json listens to (issue #8; shared/hud.js modeDiagLines)
+        modeCheck: ['HMI', 'MDrive', 'Engine', 'Sport2'],
+    },
+    hud: {
+        what: 'HUD',
+        look: { name: 'Layouts', style: 'cards', tags: { daily: 'gear · clock · oil', sport: 'rev bar · temps · boost', redline: 'shift lights · shift score', minimal: 'round BMW speed', shiftonly: 'lights · gear', boost: 'boost · peak', warmup: 'oil · coolant · intake', track: 'lights · G-meter', cruise: 'range · trip', retro: 'amber digital', mview: 'rev band · km/h', vector: 'lights · now playing' } },
+        tabs: ['look', 'readouts', 'position', 'colours', 'alerts', 'gmeter', 'settings'],
+        // the temperature, pressure and power units are shared now, and the HUD's readouts follow them too (sensors.js)
+        settings: ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'timeZone', 'tankLitres', 'redline', 'shiftBefore', 'coldGuard', 'showClock', 'showOil', 'showCoolant', 'showBoost', 'autoStart', 'holiday', 'demo'],
+        // Engine too: the merged manifest has FES statusVehicleDynamicEngine, which only the cluster app had
+        modeCheck: ['HMI', 'MDrive', 'Engine', 'Sport2'],
+    },
+};
+
+/** The app's log with the engine's tag in front: both engines write one data/cat_clusters.log, with the same layout names. */
+function tagged(log, tag) {
+    const out = {};
+    ['error', 'warn', 'info', 'debug'].forEach((lvl) => {
+        out[lvl] = (...a) => (log[lvl] || log.info).apply(log, [tag].concat(a));
+    });
+    return out;
+}
+
+/** One folder level (Node 8 has no recursive mkdir). Not fatal: the engine copes without its files (host preview). */
+function mkdirOne(dir, log) {
+    try { fs.mkdirSync(dir); } catch (e) { if (e.code !== 'EEXIST') log.warn('cannot make ' + dir + ': ' + (e && e.message || e)); }
+}
+
+/**
+ * The ctx an engine gets: hud.js reads only log, settings, signals, spec (config, id) and dataDir from it, so the
+ * screens (ui, display, loop) stay out and the same works from background() and start(). spec.id is the engine's
+ * hello name (hud.js _clientAt and the layer status match in _stallsFromStatus read it from here); spec.config is the
+ * shared config with the engine's own block (config.cluster or config.hud) laid over it.
+ */
+function engineCtx(base, id, settings, signals) {
+    const e = ENGINES[id];
+    const all = (base.spec && base.spec.config) || {};
+    const config = {};
+    Object.keys(all).forEach((k) => { if (!ENGINES[k]) config[k] = all[k]; });
+    Object.assign(config, all[id]);
+    return {
+        log: tagged(base.log, e.tag),
+        settings,
+        signals,
+        spec: Object.assign({}, base.spec, { id: e.hello, config }),
+        dataDir: path.join(base.dataDir, e.dir),
+    };
+}
+
+let engines = null;
+/**
+ * Both engines, made once per process: by background() when the car starts the app (app.json "autostart"), or by
+ * start() when it was opened first. Returns [{ id, name, hud, settings, cfg }] in ORDER for the page; hud is null for
+ * an engine that failed, and the other one draws on (an exit here would count as a crash on the car, and a second
+ * one uninstalls the app).
+ */
+function startEngines(base) {
+    if (engines) return engines;
+    // one SOME/IP subscription per interface for the process: both engines' Cars are made in this one synchronous
+    // pass, and the hub subscribes once for all the fields they asked for (shared/signal_hub.js)
+    const hub = new SignalHub(base.signals, base.log);
+    mkdirOne(base.dataDir, base.log);
+    engines = ORDER.map((id) => {
+        const e = ENGINES[id];
+        const settings = new SettingsView(base.settings, { prefix: e.prefix, own: e.own, shared: SHARED });
+        const ctx = engineCtx(base, id, settings, hub);
+        let hud = null;
+        try {
+            mkdirOne(ctx.dataDir, ctx.log);
+            hud = new HudApp(ctx);
+        } catch (err) {
+            ctx.log.error(e.name + ' failed to start: ' + (err && err.stack || err));
+        }
+        return { id, name: e.name, hud, settings, cfg: Object.assign({ title: base.spec.title }, CFG[id]) };
+    });
+    const cluster = engines[0].hud, hud = engines[1].hud;
+    // one engine-unit poller for both: the diagnostic link turns a request away while another is out, so two would
+    // keep delaying each other. The cluster's asks for whatever either shows and hands both the values (hud.js _startDme).
+    if (cluster && hud) { cluster.dmePeers = [hud]; hud.dmeOff = true; }
+    engines.forEach((en) => {
+        if (!en.hud) return;
+        const log = en.hud.log;
+        try {
+            en.hud.start();
+            const app = en.hud;
+            process.on('exit', () => { try { app.stop(); } catch (err) { /* exiting anyway */ } });
+        } catch (err) {
+            log.error(en.name + ' failed to start: ' + (err && err.stack || err));
+            try { en.hud.stop(); } catch (x) { /* half started */ }
+            en.hud = null;
+            // the cluster's start failed before the HUD's: the HUD asks the engine unit itself then
+            if (en.id === 'cluster' && engines[1].hud) { engines[1].hud.dmeOff = false; engines[1].hud.dmePeers = []; }
+        }
+    });
+    return engines;
+}
+
+mgu.run({
+    background(bg) {
+        // "Start with the car" off: nothing drawn until the app is opened (start() then starts the engines)
+        if (bg.settings.get('autoStart') === false) { bg.log.info('Start with the car is off: waiting to be opened'); return null; }
+        return startEngines(bg);
+    },
+    start(ctx) {
+        const list = ctx.background || startEngines(ctx);
+        if (!list.some((en) => en.hud)) return;
+        // the page drops an engine that failed: with one left it shows that one without the Cluster / HUD switch
+        new Page(ctx, list).start();
+    },
+});

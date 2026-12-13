@@ -1,15 +1,17 @@
 'use strict';
 /**
  * Layouts ({ schemaVersion: 2, name, theme?, widgets[] }), for the HUD or the cluster. The built-in ones are
- * hud/layouts/<name>.json (packed into hud.pack by the build). A file of the same
- * name in the app's data folder, <data>/layouts/<name>.json, overrides it: that is
+ * <target>/layouts/<name>.json: panel/ for the cluster, hud/ for the HUD (packed into panel.pack and hud.pack by
+ * the build; the two have layouts of the same name, track, sport..., that are not the same). A file of the same
+ * name in the engine's data folder, <data>/layouts/<name>.json, overrides it: that is
  * where scripts/deploy.sh pushes an edited layout, and the folder is watched, so
- * the HUD picks it up without a restart. Which layout shows is the "hudLayout"
+ * the engine picks it up without a restart. The engines have data folders of their own (data/panel, data/hud), so
+ * an edit reaches only the one it is for. Which layout shows is the "hudLayout"
  * setting. Every layout is checked before use; a bad one is refused with the reason.
  */
 const fs = require('fs');
 const path = require('path');
-const data = require('./hud_data');
+const hudData = require('./hud_data');
 const visible = require('./visible');
 const sensors = require('./sensors');
 
@@ -49,9 +51,14 @@ const TYPES = {
 const CLASSES = ['ambient', 'content', 'overlay', 'alert'];
 
 class Layouts {
-    /** size: the target's [w, h] (800x480 HUD, 1920x720 cluster); widgets must fit on it. */
-    constructor(dataDir, log, size) {
+    /**
+     * size: the target's [w, h] (800x480 HUD, 1920x720 cluster); widgets must fit on it. target: 'panel' or 'hud',
+     * whose built-in layouts these are (by the size when not given).
+     */
+    constructor(dataDir, log, size, target) {
         this.size = size || [800, 480];
+        this.target = target || (this.size[0] === 1920 ? 'panel' : 'hud');
+        this.data = hudData.of(this.target);
         this.dir = path.join(dataDir, 'layouts');
         this.log = log;
         this.changeListeners = [];
@@ -70,17 +77,16 @@ class Layouts {
                 throw new Error('layouts/' + name + '.json is not valid JSON (' + e.message + ')');
             }
         } else {
-            raw = data.json('layouts/' + name + '.json');
+            raw = this.data.json('layouts/' + name + '.json');
             if (!raw || !Object.keys(raw).length) throw new Error('there is no layout "' + name + '"');
         }
         this._validate(raw, name);
         // Warn (never refuse) about widgets the driver cannot see: under the hood, under BMW's
         // gear box or belt light on the cluster, outside the windshield window on the HUD.
-        const target = this.size[0] === 1920 ? 'panel' : 'hud';
         // once per warning per run: layouts are loaded again and again (previews, the page), and repeating the same
         // lines rotated the app's log away in seconds on the car (Nov 10 2026)
         if (!this._warned) this._warned = new Set();
-        visible.check(raw.widgets, target).forEach((w) => {
+        visible.check(raw.widgets, this.target).forEach((w) => {
             const line = 'layout "' + name + '": ' + w;
             if (this._warned.has(line)) return;
             this._warned.add(line);

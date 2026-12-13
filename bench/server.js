@@ -4,10 +4,13 @@
  *
  *   node bench/server.js [app_id]   then open http://localhost:8078
  *
- * app_id: hud_widgets_ru (the default, the 800x480 HUD) or cluster_themes_ru (the 1920x720 cluster).
- * The page draws the target the app's app.json config.target names.
- * The service's limits are modelled: 8 layers per connection (BENCH_LAYER_CAP=8; off by default), 32 across every
- * connection and 16 MiB of pixel memory with each image counted twice (both always on; see bench/README.md).
+ * app_id: cat_clusters (the default). It runs two engines in one process, the 1920x720 cluster (target panel) and
+ * the 800x480 HUD (target hud), and both draw here at once, each under its own hello name. The page shows either
+ * target or both (its "view" control, ?view=panel|hud|both); the hello lists the targets the app.json config names.
+ * The service's limits are modelled as cluster-render 0.4.2 and newer has them (compositor.h CompositorLimits):
+ * 64 layers per connection and 96 across every connection, refused with "too many layers", and 16 MiB of pixel
+ * memory with each image counted twice, all always on and shared by both engines as on the car. BENCH_LAYER_CAP
+ * adds a lower per-connection cap that only parks layers (off by default; see bench/README.md).
  *
  * - Listens on a Unix socket speaking cluster-render protocol v1 (the framing
  *   and ops the vendored client sends: u32 LE length, u8 type 'J'/'F'/'M').
@@ -15,11 +18,11 @@
  *   then runs the built dist/ in the kit's stubbed head unit (bench/run-app.js), pointed at
  *   that socket. The center-screen settings go through the stub's RHMI components.
  * - Streams every layer, pixel push and uniform to a browser page that draws
- *   app's target. Effect layers run the app's real GLSL shader in
+ *   the app's targets. Effect layers run the app's real GLSL shader in
  *   WebGL. Layers stack by class, then z, as cluster-render orders them.
  * - Rebuilds and restarts the app when a file under its apps/<id>/, shared/ or kit/ changes. A layout
- *   saved into bench/.data/<id>/layouts/ (the data-folder override) is left to the app's own
- *   fs.watch, so that path gets tested too.
+ *   saved into bench/.data/<id>/<target>/layouts/ (an engine's data-folder override: panel or hud) is left
+ *   to that engine's own fs.watch, so that path gets tested too.
  * - Flags protocol mistakes (bad sizes, unknown refs, ops before hello) in
  *   the log instead of silently drawing something.
  *
@@ -45,16 +48,21 @@ const visible = require('../shared/visible');
 const shaderBudget = require('../tools/shader_budget');
 
 const PORT = Number(process.env.BENCH_PORT) || 8078;
-// BENCH_LAYER_CAP: the car seems to draw only an app's first 8 layers (photos, Nov 5 2026).
-// 0 = unlimited. Layers past the cap get state 'waiting' and are not drawn. POST /cap sets it live.
+// BENCH_LAYER_CAP: a lower per-connection cap than the service's 64. The car drew only a connection's first 8 layers
+// on a cluster-render older than 0.4.2 (photos, Nov 5 2026), and the engine still aims for 8 a connection
+// (hud.js LAYER_BUDGET), so a cap of 8 checks that it keeps to it.
+// 0 = off. Layers past the cap get state 'waiting' and are not drawn. POST /cap sets it live.
 let layerCap = Math.max(0, Number(process.env.BENCH_LAYER_CAP) || 0);
 // BENCH_STALL_MS: an image layer reports "stalled" (no content yet, as cluster-render does until its first pixels are
 // uploaded) for this long after it is made, then "shown". 0 (default) = shown at once.
 const STALL_MS = Math.max(0, Number(process.env.BENCH_STALL_MS) || 0);
-// The service's other two limits, always on (CompositorLimits): 32 layers across every connection, and 16 MiB of
+// The service's own limits, always on (CompositorLimits, cluster-render 0.4.2 and newer, compositor.h:201-202):
+// 64 layers per connection and 96 across every connection, both refused with "too many layers" (counted per
+// connection, not per app: the two engines of cat_clusters share the 96 as they do on the car), and 16 MiB of
 // pixel memory for every image together, each image counted twice (Compositor::add_image), refused with the
 // service's own words "the service's pixel memory is full". BENCH_PIXEL_MIB overrides the 16 (0 = unlimited).
-const TOTAL_LAYERS = 32;
+// The old 32 here would refuse Track (22 layers) plus the HUD plus the DEMO tag, which the car draws.
+const TOTAL_LAYERS = 96, LAYERS_PER_CLIENT = 64;
 const PIXEL_BYTES = (process.env.BENCH_PIXEL_MIB === undefined ? 16 : Math.max(0, Number(process.env.BENCH_PIXEL_MIB) || 0)) * 1024 * 1024;
 // the service's accounting: an image or asset costs its bytes twice (compositor.cpp: the pixels and a rectangle scratch)
 function pixelBytes() { let n = 0; layers.forEach((l) => { if (l.image) n += l.iw * l.ih * (l.bpp || 4) * 2; }); return n; }
@@ -63,10 +71,10 @@ const TOTAL_ASSETS = 32, ASSETS_PER_CLIENT = 16;   // CompositorLimits assets / 
 const mib = (b) => (b / 1048576).toFixed(1) + ' MiB';
 const SOCK = path.join(os.tmpdir(), 'hud-bench-' + process.pid + '.sock');
 const ROOT = path.join(__dirname, '..');
-const APP_ID = process.argv[2] || process.env.BENCH_APP || 'hud_widgets_ru';
+const APP_ID = process.argv[2] || process.env.BENCH_APP || 'cat_clusters';
 const APP_DIR = path.join(ROOT, 'apps', APP_ID);
 if (!fs.existsSync(path.join(APP_DIR, 'app.json'))) { console.error('no app ' + APP_ID + ' under apps/'); process.exit(2); }
-const DATA_DIR = path.join(__dirname, '.data', APP_ID);   // the app's data/ on the bench (settings.json, layouts/)
+const DATA_DIR = path.join(__dirname, '.data', APP_ID);   // the app's data/ on the bench (settings.json; panel/ and hud/ per engine)
 const STAGE = path.join(ROOT, 'dist', APP_ID);
 const TARGETS = { hud: [800, 480], map: [1088, 480], panel: [1920, 720] };
 const CLASSES = ['ambient', 'content', 'overlay', 'alert'];
@@ -74,10 +82,17 @@ const MAX_MSG = 5529664;
 // The car runs Node 8.16.2, so run the app on that by default when it's in the drive cache.
 const NODE8 = path.join(ROOT, '..', '..', '.cache', 'node8', 'node-v8.16.2-darwin-x64', 'bin', 'node');
 const APP_NODE = process.env.BENCH_NODE || (fs.existsSync(NODE8) ? NODE8 : null);
-/** The target the page draws: the app's config.target (read again on each restart). */
-function appView() {
-    try { const t = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')).config.target; return TARGETS[t] ? t : 'hud'; } catch (e) { return 'hud'; }
+/** The targets the app draws on, from its app.json config (read again on each restart): config.target for an
+ *  app with one engine, config.cluster.target and config.hud.target for cat_clusters (one engine each). */
+function appViews() {
+    let c = {};
+    try { c = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')).config || {}; } catch (e) { /* no config: the HUD */ }
+    const out = [];
+    [c.target, c.cluster && c.cluster.target, c.hud && c.hud.target].forEach((t) => { if (TARGETS[t] && out.indexOf(t) < 0) out.push(t); });
+    return out.length ? out : ['hud'];
 }
+/** The target the page draws first: config.target, else the cluster's (panel) when the app has one. */
+function appView() { return appViews()[0]; }
 
 /* ---------- browser side: Server-Sent Events out, small POSTs in ---------- */
 
@@ -163,7 +178,7 @@ function sceneMeta() {
     }));
 }
 function helloMsg() {
-    return { t: 'hello', targets: TARGETS, view: appView(), app: APP_ID, cap: layerCap, pixelCap: PIXEL_BYTES,
+    return { t: 'hello', targets: TARGETS, view: appView(), views: appViews(), app: APP_ID, cap: layerCap, pixelCap: PIXEL_BYTES, layerTotal: TOTAL_LAYERS,
         geometry: { HOOD: visible.HOOD, BELT: visible.BELT, HUD_WINDOW: visible.HUD_WINDOW, HUD_BMW: visible.HUD_BMW, CAMERA: visible.CAMERA } };
 }
 let sceneTimer = null;
@@ -273,7 +288,9 @@ const renderServer = net.createServer((sock) => {
                 if (m.class && CLASSES.indexOf(m.class) < 0) return refuse('layer', m.ref, 'unknown class ' + m.class);
                 if (m.z !== undefined && (m.z < -1000 || m.z > 1000)) return refuse('layer', m.ref, 'z out of -1000..1000');
                 const [tw, th] = TARGETS[m.target];
-                if (layerCount() >= TOTAL_LAYERS) return refuse('layer', m.ref, 'too many layers');
+                let mine = 0;
+                layers.forEach((o) => { if (o.conn === conn && o.kind !== 'asset') mine++; });
+                if (layerCount() >= TOTAL_LAYERS || mine >= LAYERS_PER_CLIENT) return refuse('layer', m.ref, 'too many layers');
                 if (m.kind === 'image' && PIXEL_BYTES && m.iw > 0 && m.ih > 0 && pixelBytes() + m.iw * m.ih * 8 > PIXEL_BYTES) {
                     return refuse('layer', m.ref, "the service's pixel memory is full");
                 }
@@ -652,7 +669,7 @@ renderServer.listen(SOCK, () => {
         log('info', 'bench renderer on ' + SOCK);
         log('info', 'open http://localhost:' + PORT);
         if (layerCap) log('info', 'layer cap ' + layerCap + ' (BENCH_LAYER_CAP): layers past it get state waiting and are not drawn');
-        log('info', 'the service\'s limits: ' + TOTAL_LAYERS + ' layers across every connection, pixel memory ' + (PIXEL_BYTES ? mib(PIXEL_BYTES) : 'unlimited') + ' (every image counted twice)');
+        log('info', 'the service\'s limits: ' + LAYERS_PER_CLIENT + ' layers per connection, ' + TOTAL_LAYERS + ' across every connection, pixel memory ' + (PIXEL_BYTES ? mib(PIXEL_BYTES) : 'unlimited') + ' (every image counted twice)');
         startApp();
     });
 });

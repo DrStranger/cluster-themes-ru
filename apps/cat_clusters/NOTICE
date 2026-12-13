@@ -1,5 +1,5 @@
-Cluster Themes - third-party notices
-=====================================
+Cat Clusters - third-party notices
+==================================
 
 The app's own code is MIT, Copyright (c) 2026 bimmer-lab (LICENSE in the repository).
 Besides its own code, the app ships with:
@@ -10,31 +10,37 @@ Besides its own code, the app ships with:
    (shaders.js) are ported from that repository's Redline app (apps/redline), same licence.
    The count-in shift lights (shift_cue.js) and the switch-off guard (vehicle_state.js) are ported from
    the same Redline app, same licence.
+   The HUD's turn-by-turn directions (nav.js: the guidance decoder, route state and safety rules, with the
+   subscriptions of navlog.js; hud_nav.js: the directions picture, with the thick-path stroke of its
+   kit/runtime/canvas.js) are ported from the same Redline app, directions by its authors, same licence.
    Its licence is reproduced at the end of this file.
 
 2. cluster_render_client.js: Mozilla Public License 2.0, Copyright (C) 2026 Robert Nisipeanu.
    Unmodified copy from https://github.com/robertnisipeanu/idrive-apps (native/cluster-render).
    The MPL text: https://mozilla.org/MPL/2.0/
 
-3. The Barlow typeface (hud.pack, fonts/*): pre-rendered glyphs of Barlow, Barlow Semi Condensed and
+The fonts are pre-rendered glyph atlases in two data files: panel.pack (the cluster's, from the app's panel/
+folder) and hud.pack (the HUD's, from its hud/ folder), each with its fonts/ inside.
+
+3. The Barlow typeface (panel.pack and hud.pack, fonts/*): pre-rendered glyphs of Barlow, Barlow Semi Condensed and
    Barlow Condensed, Copyright 2017 The Barlow Project Authors, under the SIL Open Font License 1.1, reproduced below.
 
-4. The Michroma typeface (hud.pack, fonts/m_*): pre-rendered glyphs, thickened, of Michroma,
-   Copyright 2011 The Michroma Project Authors (https://github.com/googlefonts/Michroma-font),
-   under the SIL Open Font License 1.1 (the same licence text as below).
+4. The Michroma typeface (panel.pack, fonts/s_scale, s_speed, s_hero, s_gear, s_val, s_gl, v_val and v_time):
+   pre-rendered glyphs, thickened, of Michroma, Copyright 2011 The Michroma Project Authors
+   (https://github.com/googlefonts/Michroma-font), under the SIL Open Font License 1.1 (the same licence text as below).
 
-4a. The Orbitron typeface (hud.pack, fonts/m_*): pre-rendered glyphs of Orbitron,
-   Copyright 2018 The Orbitron Project Authors (https://github.com/theleagueof/orbitron), with Reserved Font Name
-   "Orbitron", under the SIL Open Font License 1.1 (the same licence text as below).
+4a. The Orbitron typeface (panel.pack, fonts/m_num, m_gear, m_speed, m_gl, m_mid, m_tyre and m_label): pre-rendered
+   glyphs of Orbitron, Copyright 2018 The Orbitron Project Authors (https://github.com/theleagueof/orbitron), with
+   Reserved Font Name "Orbitron", under the SIL Open Font License 1.1 (the same licence text as below).
 
-4b. The DSEG7 Classic typeface (hud.pack, fonts/d7_*): pre-rendered glyphs of DSEG7 Classic Bold,
+4b. The DSEG7 Classic typeface (panel.pack and hud.pack, fonts/d7_*): pre-rendered glyphs of DSEG7 Classic Bold,
    Copyright (c) 2017, keshikan (http://www.keshikan.net), with Reserved Font Name "DSEG",
    under the SIL Open Font License 1.1 (the same licence text as below).
 
-4c. The Outfit typeface (hud.pack, fonts/b_*): pre-rendered glyphs of Outfit, Copyright 2021 The Outfit Project Authors
-   (https://github.com/Outfitio/Outfit-Fonts), under the SIL Open Font License 1.1 (the same licence text as below).
+4c. The Outfit typeface (panel.pack, fonts/b_*): pre-rendered glyphs of Outfit, Copyright 2021 The Outfit Project
+   Authors (https://github.com/Outfitio/Outfit-Fonts), under the SIL Open Font License 1.1 (the same licence text as below).
 
-4d. The Roboto Condensed typeface (hud.pack, fonts/ru_*): pre-rendered glyphs of Roboto Condensed (Latin and
+4d. The Roboto Condensed typeface (panel.pack, fonts/ru_*): pre-rendered glyphs of Roboto Condensed (Latin and
    Cyrillic, for song titles), Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic),
    under the SIL Open Font License 1.1 (the same licence text as below).
 
@@ -49,7 +55,9 @@ Besides its own code, the app ships with:
 7. The M view theme (shaders.js mview, its map window opened without a rebuild in hud.js, and the scale geometry in
    the layout mview.json) is ported from Asksket's f90 branch of a fork of this repository
    (https://github.com/Asksket/apps), offered in issue #15: MIT, the same licence as this repository.
-8. The separate Hybrid and Electric theme slots are an idea from FDX100's KurdBimmer Themes (https://github.com/FDX100/KB, MIT), pointed out in issue #31. The code here is our own.
+
+8. The separate Hybrid and Electric theme slots are an idea from FDX100's KurdBimmer Themes (https://github.com/FDX100/KB,
+   MIT), pointed out in issue #31. The code here is our own.
 
 ----------------------------------------------------------------------------------------------
 Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
@@ -57,6 +65,7 @@ Copyright 2011 The Michroma Project Authors (https://github.com/googlefonts/Mich
 Copyright 2018 The Orbitron Project Authors (https://github.com/theleagueof/orbitron), with Reserved Font Name "Orbitron"
 Copyright (c) 2017, keshikan (http://www.keshikan.net), with Reserved Font Name "DSEG"
 Copyright 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts)
+Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

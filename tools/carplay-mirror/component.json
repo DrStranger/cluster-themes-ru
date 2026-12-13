@@ -1,14 +1,14 @@
 {
-  "id": "cluster-themes-ru-mirror",
+  "id": "cat-clusters-mirror",
   "kind": "tool",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
-  "title": "CarPlay mirror probe (Cluster Themes RU)",
-  "description": "Root helper of Cluster Themes RU, probe build: checks the centre-screen grabber (frames, CPU, temperature) and CarPlay's screen state, for the coming CarPlay map mirror in the theme's map window. Results on the theme's Map tab. Mirrors nothing yet.",
+  "title": "Cat Clusters CarPlay mirror",
+  "description": "Root helper of Cat Clusters, probe build: checks the centre-screen grabber (frames, CPU, temperature) and CarPlay's screen state, for the coming CarPlay map mirror in the cluster theme's map window. Results on the Map tab of the app's Cluster section. Mirrors nothing yet. Installed with Cat Clusters, which requires it.",
   "texts": {
     "ru": {
-      "title": "Проба зеркала CarPlay (Cluster Themes RU)",
-      "description": "Root-помощник Cluster Themes RU, пробная версия: проверяет захват центрального экрана (кадры, процессор, температура) и состояние экрана CarPlay для будущего зеркала карты CarPlay в окне темы. Результаты на вкладке Map темы. Пока ничего не зеркалит."
+      "title": "Зеркало CarPlay для Cat Clusters",
+      "description": "Root-помощник Cat Clusters, пробная версия: проверяет захват центрального экрана (кадры, процессор, температура) и состояние экрана CarPlay для будущего зеркала карты CarPlay в окне темы приборки. Результаты на вкладке Map в разделе Cluster приложения. Пока ничего не зеркалит. Ставится вместе с Cat Clusters, которому он нужен."
     }
   },
   "mguHmi": ["ID7"],
@@ -23,9 +23,9 @@
     { "path": "LICENSE", "from": "LICENSE", "mode": "0644" }
   ],
   "units": [
-    { "name": "cluster-themes-ru-mirror.service", "from": "systemd/cluster-themes-ru-mirror.service" }
+    { "name": "cat-clusters-mirror.service", "from": "systemd/cat-clusters-mirror.service" }
   ],
-  "enable": [ { "unit": "cluster-themes-ru-mirror.service", "target": "multi-user.target" } ],
-  "recmgr": ["cluster-themes-ru-mirror"],
-  "restart": ["cluster-themes-ru-mirror.service"]
+  "enable": [ { "unit": "cat-clusters-mirror.service", "target": "multi-user.target" } ],
+  "recmgr": ["cat-clusters-mirror"],
+  "restart": ["cat-clusters-mirror.service"]
 }

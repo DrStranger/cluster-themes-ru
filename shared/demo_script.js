@@ -27,7 +27,7 @@
  *
  * Plain Node 8 (the car's 8.16.2).
  */
-const textRaster = require('./hud_text');
+const hudText = require('./hud_text');
 const visible = require('./visible');
 
 const SHOW_MS = 60000;
@@ -183,18 +183,19 @@ function frameAt(ms, P, warnOil) {
  */
 function tagWidget(target, shown, cost) {
     const panel = target === 'panel';
+    const tr = hudText.of(target);       // the target's own fonts (the cluster's and the HUD's share names)
     const fonts = panel ? ['head', 'unit', 'b_unit', 'label', 'mid'] : ['label', 'small', 'mid', 'head', 'unit'];
     let font = null;
     for (let i = 0; i < fonts.length && !font; i++) {
         try {
-            const f = textRaster.loadFont(fonts[i]);
+            const f = tr.loadFont(fonts[i]);
             if ('DEMO'.split('').every((c) => f.metrics.glyphs[c])) font = fonts[i];
-        } catch (e) { /* not in this app */ }
+        } catch (e) { /* not among this target's fonts */ }
     }
     if (!font) return null;
     const spacing = 2, text = 'DEMO';
-    const ch = textRaster.loadFont(font).metrics.cellHeight;
-    const h = Math.round(ch + 8), w = Math.round(textRaster.measure(text, font, spacing) + 2 * h * 0.7);
+    const ch = tr.loadFont(font).metrics.cellHeight;
+    const h = Math.round(ch + 8), w = Math.round(tr.measure(text, font, spacing) + 2 * h * 0.7);
     // in the layout's biggest group of image widgets (class, z, connection), so it can share one of their sheets
     const groups = {};
     (shown || []).forEach((x) => { if (IMAGE[x.type] && x.own !== true) { const k = [x.class || 'content', x.z || 0, x.conn || 0].join('|'); groups[k] = (groups[k] || 0) + 1; } });

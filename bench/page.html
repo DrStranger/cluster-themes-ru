@@ -20,7 +20,10 @@
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
   .stage { background: #000; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
   .stage .bar { display: flex; gap: 14px; align-items: center; color: var(--dim); margin-bottom: 8px; flex-wrap: wrap; }
-  canvas#hud { width: 100%; height: auto; display: block; background: #000; border-radius: 4px; }
+  canvas.view { width: 100%; height: auto; display: block; background: #000; border-radius: 4px; }
+  /* view "both": the cluster across the stage, the HUD under it at no more than 1:1 */
+  body.both canvas.view + canvas.view { margin-top: 12px; width: min(100%, 800px); }
+  body.both canvas.view { outline: 1px solid var(--line); }   /* where one target ends and the other begins */
   .note { color: var(--dim); font-size: 12px; margin-top: 8px; }
   aside { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
@@ -43,7 +46,7 @@
   input[type=number] { width: 64px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; }
   body.only header, body.only aside, body.only #log, body.only .bar, body.only .note { display: none; }
   body.only main { display: block; padding: 0; } body.only .stage { padding: 0; border: 0; border-radius: 0; }
-  body.only canvas#hud { width: auto; border-radius: 0; }
+  body.only canvas.view { width: auto; border-radius: 0; }
   label.chk { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
   .srow { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0; }
   .srow select { max-width: 170px; }
@@ -55,10 +58,12 @@
   <h1 id="title">Bench</h1>
   <span id="appState" class="pill">app: ?</span>
   <span id="conn" class="pill">page: connecting</span>
+  <label class="chk" title="Which target the stage draws: the cluster (panel), the HUD, or both, one under the other. Both engines draw all the time; this only picks what the page shows. ?view=panel|hud|both in the URL."><span>view</span> <select id="view"></select></label>
   <span class="pill" id="target">target: ?</span>
-  <span class="pill" id="pixels" title="cluster-render's pixel memory: 16 MiB for every image of every app together, each image counted twice">pixels: ?</span>
+  <span class="pill" id="layerCount" title="cluster-render's layer limit: 96 across every connection of every app (both engines count), 64 per connection">layers: ?</span>
+  <span class="pill" id="pixels" title="cluster-render's pixel memory: 16 MiB for every image of every app together (both engines count), each image counted twice">pixels: ?</span>
   <button id="restart">Restart app</button>
-  <label class="chk" title="The car seems to draw only an app's first 8 layers. Layers past the cap get state waiting and are not drawn; 0 = unlimited. Changing it restarts the app."><span>layer cap</span> <input type="number" id="cap" min="0" max="64" step="1" value="0"></label>
+  <label class="chk" title="A lower per-connection cap than the service's 64: layers past it get state waiting and are not drawn. The engine aims for 8 a connection, so 8 checks that. 0 = off. Changing it restarts the app."><span>layer cap</span> <input type="number" id="cap" min="0" max="64" step="1" value="0"></label>
 </header>
 <main>
   <div class="stage">
@@ -68,7 +73,8 @@
       <label class="chk" title="What the driver sees: the hood hides the top corners of the cluster and BMW draws its gear box and belt light over us; on the HUD only a window is visible through the windshield. Measured from car photos, Nov 5 2026 (shared/visible.js)."><input type="checkbox" id="carview" checked> car view</label>
       <span id="fps"></span>
     </div>
-    <canvas id="hud" width="800" height="480"></canvas>
+    <canvas id="hud" class="view" width="800" height="480"></canvas>
+    <canvas id="hud2" class="view" width="800" height="480" style="display: none"></canvas>
     <div class="note" id="stageNote">Pixels are the app's own: image layers are its raw RGBA pushes, gauges run its real GLSL shader in WebGL. Brightness, color and blur on the real display will differ; only the car shows that.</div>
   </div>
   <aside>
@@ -76,7 +82,7 @@
       <h2>Center screen</h2>
       <div id="status" class="status">status: waiting for the app</div>
       <div id="settings"></div>
-      <div class="note">The app's page on the car's center screen: the status row, then the settings. A change here is pressed on the kit's stand-in HMI, the same way the car's drop-downs and checkboxes send it, and saved in bench/.data/&lt;app id&gt;/settings.json. A layout file saved into bench/.data/&lt;app id&gt;/layouts/ overrides the built-in one of that name, and the app reloads it by itself.</div>
+      <div class="note">The app's page on the car's center screen: the status row, then the settings. A change here is pressed on the kit's stand-in HMI, the same way the car's drop-downs and checkboxes send it, and saved in bench/.data/&lt;app id&gt;/settings.json. A layout file saved into bench/.data/&lt;app id&gt;/&lt;target&gt;/layouts/ (panel or hud) overrides that engine's built-in one of that name, and the engine reloads it by itself.</div>
     </section>
     <section>
       <h2>Vehicle signals</h2>
@@ -87,8 +93,8 @@
     </section>
     <section>
       <h2>Layers</h2>
-      <table><thead><tr><th>conn:ref</th><th>kind</th><th>class/z</th><th>rect</th><th>car</th></tr></thead><tbody id="layers"></tbody></table>
-      <div class="note">conn: the app's connection to cluster-render (1 is its own; a layout's "conn" widgets open more, each with its own 8 layers). Red: over the layer cap, state waiting, not drawn. The car column flags a layer the driver can't fully see (hood, BMW's gear box or belt light, outside the HUD window); hover for the reason.</div>
+      <table><thead><tr><th>conn:ref</th><th>on</th><th>kind</th><th>class/z</th><th>rect</th><th>car</th></tr></thead><tbody id="layers"></tbody></table>
+      <div class="note">conn: a connection to cluster-render, counted from the app's first (each engine opens its own, a layout's "conn" widgets open more; the service allows 64 layers a connection, 96 in all). on: the target, panel for the cluster engine, hud for the HUD engine. Red: over the layer cap, state waiting, not drawn. The car column flags a layer the driver can't fully see (hood, BMW's gear box or belt light, outside the HUD window); hover for the reason.</div>
     </section>
   </aside>
   <div id="log"></div>
@@ -102,8 +108,10 @@
     ['boost', 0, 2.5, 0.05, 0], ['gear', 0, 8, 1, 1], ['gLong', -1.5, 1.5, 0.05, 0], ['gLat', -1.5, 1.5, 0.05, 0],
     ['fuelL', 0, 65, 1, 40], ['range', 0, 800, 5, 450], ['ambient', -20, 45, 1, 22],
   ];
-  const canvas = document.getElementById('hud');
-  const ctx = canvas.getContext('2d');
+  // one canvas per shown target: the second is used only by the view "both"
+  const stageEls = [document.getElementById('hud'), document.getElementById('hud2')];
+  const ctxs = stageEls.map((c) => c.getContext('2d'));
+  let ctx = ctxs[0];               // the canvas being drawn: frame() points it at each shown target in turn
   const logEl = document.getElementById('log');
   let scene = [];
   const images = new Map();     // key -> canvas holding the layer's pixels
@@ -206,8 +214,12 @@
   }
 
   /* ---------- compositing ---------- */
-  // view: the target the app draws on (its app.json config.target), from the server's hello
+  // view, VW, VH: the target being drawn and its size. The drawing code below reads them; frame() sets them for
+  // each shown target in turn. targets: every target's size and views: the ones the app draws on (its app.json
+  // config: panel for the cluster engine, hud for the HUD engine), both from the server's hello. choice: what the
+  // page shows, one target or 'both' (the view control, ?view=), and shown: the targets that makes.
   let view = 'hud', VW = 800, VH = 480;
+  let targets = { hud: [800, 480] }, views = ['hud'], choice = null, shown = ['hud'];
   // what the driver sees, from the server's hello (shared/visible.js, measured from car photos Nov 5 2026)
   let geo = null;
   let settingVals = {};            // the app's settings as last sent (the car view's camera notch follows one)
@@ -245,7 +257,7 @@
       // "Leave room for the driver camera" is on, so the bench shows what those drivers see; else only outlined
       if (geo.CAMERA) {
         const [cx0, cy0, cx1, cy1] = geo.CAMERA;
-        if (settingVals.cameraNotch === true) { ctx.fillStyle = '#000'; ctx.fillRect(cx0, cy0, cx1 - cx0, cy1 - cy0); }
+        if (settingVals.c_cameraNotch === true || settingVals.cameraNotch === true) { ctx.fillStyle = '#000'; ctx.fillRect(cx0, cy0, cx1 - cx0, cy1 - cy0); }
         ctx.setLineDash([5, 4]); ctx.strokeStyle = '#ff8c1a'; ctx.strokeRect(cx0 + .5, cy0 + .5, cx1 - cx0 - 1, cy1 - cy0 - 1); ctx.setLineDash([]);
         labelBox('driver camera (newer cars)', cx0 + 4, cy1 + 4, '#ff8c1a');
       }
@@ -265,14 +277,37 @@
       }
     }
   }
-  function setView(v, targets) {
-    view = v; VW = targets[v][0]; VH = targets[v][1];
-    canvas.width = VW; canvas.height = VH;
-    document.getElementById('target').textContent = 'target: ' + v + ' ' + VW + ' x ' + VH;
-    document.getElementById('backdropName').textContent = v === 'panel' ? 'stock cluster backdrop' : 'road backdrop';
-    if (v === 'panel') document.getElementById('stageNote').textContent = 'The whole instrument cluster. The backdrop stands in for BMW\'s own gauges and the map window under our layers; the map window is where it sat on the X3. Anything the app draws opaque covers them, as it would on the car.';
+  const viewEl = document.getElementById('view');
+  const hudNote = document.getElementById('stageNote').textContent;
+  const panelNote = 'The whole instrument cluster. The backdrop stands in for BMW\'s own gauges and the map window under our layers; the map window is where it sat on the X3. Anything the app draws opaque covers them, as it would on the car.';
+  /** Shows the page's choice: one target on the first canvas, or 'both', each of the app's targets on its own. */
+  function applyView() {
+    shown = (choice === 'both' ? views : [choice]).slice(0, stageEls.length);
+    shown.forEach((v, i) => { stageEls[i].width = targets[v][0]; stageEls[i].height = targets[v][1]; });
+    stageEls.forEach((c, i) => { c.style.display = i < shown.length ? '' : 'none'; });
+    document.body.classList.toggle('both', shown.length > 1);
+    document.getElementById('target').textContent = 'target: ' + shown.map((v) => v + ' ' + targets[v][0] + ' x ' + targets[v][1]).join(', ');
+    document.getElementById('backdropName').textContent = shown.length > 1 ? 'backdrops' : shown[0] === 'panel' ? 'stock cluster backdrop' : 'road backdrop';
+    document.getElementById('stageNote').textContent = shown.indexOf('panel') >= 0 ? panelNote : hudNote;
+    viewEl.value = choice;
+    // the choice survives a reload: ?view= in the address, the other options kept
+    const q = location.search.replace(/^\?/, '').split('&').filter((kv) => kv && kv.indexOf('view=') !== 0).concat('view=' + choice).join('&');
+    history.replaceState(null, '', location.pathname + '?' + q);
     dirty = true;
   }
+  /** From the hello: the app's targets, the control's options, and the choice (?view=, else both when it has two). */
+  function setViews(m) {
+    targets = m.targets || targets;
+    views = (m.views && m.views.length ? m.views : [m.view || 'hud']).filter((v) => targets[v]);
+    if (!views.length) views = ['hud'];
+    if (choice === null) choice = (location.search.match(/[?&]view=([a-z]+)/) || [])[1] || '';
+    if (choice === 'both' ? views.length < 2 : !targets[choice]) choice = views.length > 1 ? 'both' : views[0];
+    const opts = views.concat(views.length > 1 ? ['both'] : []);
+    if (opts.indexOf(choice) < 0) opts.push(choice);      // ?view= may name a target the app's config doesn't (map)
+    viewEl.innerHTML = opts.map((v) => '<option value="' + v + '">' + (v === 'panel' ? 'panel (cluster)' : v) + '</option>').join('');
+    applyView();
+  }
+  viewEl.addEventListener('change', () => { choice = viewEl.value; applyView(); });
   function drawRoad() {
     const g = ctx.createLinearGradient(0, 0, 0, 480);
     g.addColorStop(0, '#2a3340'); g.addColorStop(0.45, '#56606b'); g.addColorStop(0.46, '#2b2d30'); g.addColorStop(1, '#151618');
@@ -317,6 +352,7 @@
 
   // ?clean=1: no outlines, for screenshots
   // ?only=1: just the target at 1:1 (800x480 HUD, 1920x720 cluster), nothing else
+  // ?view=panel|hud|both: which target(s) to show (default: both when the app draws on two; tools/previews.py names one)
   // ?backdrop=1: start with the backdrop on
   // ?car=0: start with the car view (hood, gear box, belt light, HUD window) off
   if (/[?&](clean|only)=1/.test(location.search)) document.getElementById('outlines').checked = false;
@@ -329,46 +365,50 @@
     const animated = scene.some((l) => l.kind === 'effect' && l.time);
     if (dirty || animated) {
       dirty = false;
-      ctx.clearRect(0, 0, VW, VH);
-      if (document.getElementById('road').checked) (view === 'panel' ? drawStockCluster : drawRoad)();
-      // a layer over the layer cap (state waiting) is never drawn, as on the car
-      const hud = scene.filter((l) => l.target === view && l.visible && l.state !== 'waiting' && l.kind !== 'asset')
-        .sort((a, b) => (CLASS_ORDER[a.class] - CLASS_ORDER[b.class]) || (a.z - b.z));
-      let start = 0;
-      hud.forEach((l, i) => { if (l.exclusive) start = i; });
-      hud.slice(start).forEach((l) => {
-        ctx.globalAlpha = l.opacity === undefined ? 1 : l.opacity;
-        // cluster-render's scale and rotation about the layer's pivot (px, py from its top-left; default its centre)
-        const sx = l.sx === undefined ? 1 : l.sx, sy = l.sy === undefined ? 1 : l.sy, rot = l.rotate || 0;
-        if (sx !== 1 || sy !== 1 || rot) {
-          const pvx = l.x + (l.px === undefined ? l.w / 2 : l.px), pvy = l.y + (l.py === undefined ? l.h / 2 : l.py);
-          ctx.save(); ctx.translate(pvx, pvy); ctx.rotate(rot * Math.PI / 180); ctx.scale(sx, sy); ctx.translate(-pvx, -pvy);
-        }
-        if (l.kind === 'image') { const c = images.get(l.key); if (c) ctx.drawImage(c, l.x, l.y, l.w, l.h); }
-        else if (l.kind === 'effect') { const c = drawEffect(l, t); if (c) ctx.drawImage(c, l.x, l.y, l.w, l.h); }
-        if (sx !== 1 || sy !== 1 || rot) ctx.restore();
-        ctx.globalAlpha = 1;
-      });
-      // cut-outs: no layer draws inside them, BMW's own picture (the backdrop) shows there
-      cuts.filter((c) => c.target === view).forEach((c) => {
-        ctx.save(); ctx.beginPath(); ctx.rect(c.x, c.y, c.w, c.h); ctx.clip(); ctx.clearRect(c.x, c.y, c.w, c.h);
-        if (document.getElementById('road').checked) (view === 'panel' ? drawStockCluster : drawRoad)();
-        ctx.restore();
-        if (document.getElementById('outlines').checked) { ctx.setLineDash([8, 6]); ctx.strokeStyle = 'rgba(255,0,200,.8)'; ctx.lineWidth = 2; ctx.strokeRect(c.x + 1, c.y + 1, c.w - 2, c.h - 2); ctx.setLineDash([]); }
-      });
-      if (document.getElementById('outlines').checked) {
-        ctx.font = '11px ui-monospace, Menlo, monospace';
-        hud.forEach((l) => {
-          ctx.strokeStyle = 'rgba(79,163,255,.55)'; ctx.lineWidth = 1; ctx.strokeRect(l.x + .5, l.y + .5, l.w - 1, l.h - 1);
-          ctx.fillStyle = 'rgba(79,163,255,.8)'; ctx.fillText('#' + l.conn + ':' + l.ref + ' ' + l.kind, l.x + 2, l.y - 3 < 9 ? l.y + l.h + 11 : l.y - 3);
-        });
-      }
-      if (document.getElementById('carview').checked) drawCarView();
-      if (/[?&]dbg=1/.test(location.search)) { ctx.fillStyle = '#ff0'; ctx.font = '20px monospace'; ctx.fillText('msgs ' + dbgN + ' last ' + dbgLast + ' images ' + images.size + ' px ' + dbgPx + ' reads ' + dbgReads + ' buf ' + dbgBuf + ' err ' + dbgErr, 20, VH - 20); }
+      shown.forEach((v, i) => { ctx = ctxs[i]; view = v; VW = targets[v][0]; VH = targets[v][1]; drawView(t); });
       frames++;
     }
     if (t - lastFpsT > 1000) { document.getElementById('fps').textContent = frames + ' redraws/s'; frames = 0; lastFpsT = t; }
     requestAnimationFrame(frame);
+  }
+  /** Draws one target (view, VW, VH) on ctx: the backdrop, the layers, the cut-outs, the outlines, the car view. */
+  function drawView(t) {
+    ctx.clearRect(0, 0, VW, VH);
+    if (document.getElementById('road').checked) (view === 'panel' ? drawStockCluster : drawRoad)();
+    // a layer over the layer cap (state waiting) is never drawn, as on the car
+    const hud = scene.filter((l) => l.target === view && l.visible && l.state !== 'waiting' && l.kind !== 'asset')
+      .sort((a, b) => (CLASS_ORDER[a.class] - CLASS_ORDER[b.class]) || (a.z - b.z));
+    let start = 0;
+    hud.forEach((l, i) => { if (l.exclusive) start = i; });
+    hud.slice(start).forEach((l) => {
+      ctx.globalAlpha = l.opacity === undefined ? 1 : l.opacity;
+      // cluster-render's scale and rotation about the layer's pivot (px, py from its top-left; default its centre)
+      const sx = l.sx === undefined ? 1 : l.sx, sy = l.sy === undefined ? 1 : l.sy, rot = l.rotate || 0;
+      if (sx !== 1 || sy !== 1 || rot) {
+        const pvx = l.x + (l.px === undefined ? l.w / 2 : l.px), pvy = l.y + (l.py === undefined ? l.h / 2 : l.py);
+        ctx.save(); ctx.translate(pvx, pvy); ctx.rotate(rot * Math.PI / 180); ctx.scale(sx, sy); ctx.translate(-pvx, -pvy);
+      }
+      if (l.kind === 'image') { const c = images.get(l.key); if (c) ctx.drawImage(c, l.x, l.y, l.w, l.h); }
+      else if (l.kind === 'effect') { const c = drawEffect(l, t); if (c) ctx.drawImage(c, l.x, l.y, l.w, l.h); }
+      if (sx !== 1 || sy !== 1 || rot) ctx.restore();
+      ctx.globalAlpha = 1;
+    });
+    // cut-outs: no layer draws inside them, BMW's own picture (the backdrop) shows there
+    cuts.filter((c) => c.target === view).forEach((c) => {
+      ctx.save(); ctx.beginPath(); ctx.rect(c.x, c.y, c.w, c.h); ctx.clip(); ctx.clearRect(c.x, c.y, c.w, c.h);
+      if (document.getElementById('road').checked) (view === 'panel' ? drawStockCluster : drawRoad)();
+      ctx.restore();
+      if (document.getElementById('outlines').checked) { ctx.setLineDash([8, 6]); ctx.strokeStyle = 'rgba(255,0,200,.8)'; ctx.lineWidth = 2; ctx.strokeRect(c.x + 1, c.y + 1, c.w - 2, c.h - 2); ctx.setLineDash([]); }
+    });
+    if (document.getElementById('outlines').checked) {
+      ctx.font = '11px ui-monospace, Menlo, monospace';
+      hud.forEach((l) => {
+        ctx.strokeStyle = 'rgba(79,163,255,.55)'; ctx.lineWidth = 1; ctx.strokeRect(l.x + .5, l.y + .5, l.w - 1, l.h - 1);
+        ctx.fillStyle = 'rgba(79,163,255,.8)'; ctx.fillText('#' + l.conn + ':' + l.ref + ' ' + l.kind, l.x + 2, l.y - 3 < 9 ? l.y + l.h + 11 : l.y - 3);
+      });
+    }
+    if (document.getElementById('carview').checked) drawCarView();
+    if (/[?&]dbg=1/.test(location.search)) { ctx.fillStyle = '#ff0'; ctx.font = '20px monospace'; ctx.fillText('msgs ' + dbgN + ' last ' + dbgLast + ' images ' + images.size + ' px ' + dbgPx + ' reads ' + dbgReads + ' buf ' + dbgBuf + ' err ' + dbgErr, 20, VH - 20); }
   }
   requestAnimationFrame(frame);
   ['outlines', 'road', 'carview'].forEach((id) => document.getElementById(id).addEventListener('change', () => { dirty = true; }));
@@ -393,7 +433,7 @@
       const flag = warns.length ? '<td class="flag" title="' + esc(warns.join('\n')) + '">' + (warns.some((w) => /hood/.test(w)) ? 'hood ' : '') + (warns.some((w) => /gear box/.test(w)) ? 'box ' : '') + (warns.some((w) => /belt/.test(w)) ? 'belt ' : '') + (warns.some((w) => /HUD window/.test(w)) ? 'window' : '') + '</td>' : '<td></td>';
       const cls = l.state === 'waiting' ? ' class="waiting" title="' + esc(l.reason || 'waiting') + '"' : '';
       const what = l.kind === 'asset' ? 'asset ' + l.format : l.kind, where = l.kind === 'asset' ? l.w + 'x' + l.h + ' (not drawn)' : l.x + ',' + l.y + ' ' + l.w + 'x' + l.h;
-      return '<tr' + cls + '><td>' + (l.conn - firstConn + 1) + ':' + l.ref + (l.state === 'waiting' ? ' (waiting)' : '') + '</td><td>' + what + '</td><td>' + (l.kind === 'asset' ? '' : l.class + ' / ' + l.z) + '</td><td>' + where + '</td>' + flag + '</tr>';
+      return '<tr' + cls + '><td title="' + esc(l.app) + '">' + (l.conn - firstConn + 1) + ':' + l.ref + (l.state === 'waiting' ? ' (waiting)' : '') + '</td><td>' + esc(l.target) + '</td><td>' + what + '</td><td>' + (l.kind === 'asset' ? '' : l.class + ' / ' + l.z) + '</td><td>' + where + '</td>' + flag + '</tr>';
     }).join('');
   }
 
@@ -426,7 +466,7 @@
     } catch (e) { addLog({ level: 'error', text: 'bench page: event stream: ' + (e && e.message || e) }); dbgErr = String(e && e.message || e); dirty = true; }
     setConn('bench server gone', 'bad');
   })();
-  let dbgN = 0, dbgLast = '', dbgReads = 0, dbgBuf = 0, dbgErr = '', dbgPx = 0, pixelCap = 16 * 1048576;
+  let dbgN = 0, dbgLast = '', dbgReads = 0, dbgBuf = 0, dbgErr = '', dbgPx = 0, pixelCap = 16 * 1048576, layerTotal = 96;
   function onMessage(m) {
     dbgN++; dbgLast = m.t + ':' + (m.key || '') + ':' + (m.w === undefined ? 'whole' : 'rect'); dirty = true;
     if (m.t === 'log') addLog(m);
@@ -434,11 +474,13 @@
       geo = m.geometry || geo;
       pixelCap = m.pixelCap === undefined ? pixelCap : m.pixelCap;
       if (document.activeElement !== capEl) capEl.value = m.cap || 0;
-      setView(m.view || 'hud', m.targets); document.getElementById('title').textContent = 'Bench: ' + m.app;
+      layerTotal = m.layerTotal || layerTotal;
+      setViews(m); document.getElementById('title').textContent = 'Bench: ' + m.app;
     }
     else if (m.t === 'scene') {
       scene = m.layers;
       cuts = m.cuts || []; bmw = m.bmw || {};
+      document.getElementById('layerCount').textContent = 'layers: ' + scene.filter((l) => l.kind !== 'asset').length + ' of ' + layerTotal;
       if (m.pixels !== undefined) document.getElementById('pixels').textContent = 'pixels: ' + (m.pixels / 1048576).toFixed(1) + ' of ' + (pixelCap ? (pixelCap / 1048576).toFixed(0) + ' MiB' : 'unlimited');
       const keys = new Set(scene.map((l) => l.key));
       Array.from(images.keys()).forEach((k) => { if (!keys.has(k)) images.delete(k); });

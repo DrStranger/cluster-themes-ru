@@ -1,16 +1,20 @@
 """
-previews.py - the pictures the settings page shows of each theme (shared/page.js, shared/previews.js).
+previews.py - the pictures the settings page shows of each layout (shared/page.js, shared/previews.js).
 
-The centre screen can't draw our themes live (they are cluster-render layers, many of them GLSL), so each
-one is shot on the bench with fixed demo values and shipped as a picture inside the app:
-apps/<app>/hud/previews/<layout>.json = { big, small[, full]: {w, h, z} } (full: the HUD's whole 800x480), z = base64 of the
-zlib-deflated RGBA rows (opaque). The build packs hud/ into hud.pack; previews.js inflates them.
+The centre screen can't draw our layouts live (they are cluster-render layers, many of them GLSL), so each
+one is shot on the bench with fixed demo values and shipped as a picture inside the app, per target (panel:
+the cluster engine, hud: the HUD engine):
+apps/cat_clusters/<target>/previews/<layout>.json = { big, small[, full]: {w, h, z} } (full: the HUD's whole
+800x480), z = base64 of the zlib-deflated RGBA rows (opaque). The build packs <target>/ into <target>.pack;
+previews.js inflates them.
 
-    # the app's bench must be running (node bench/server.js <app>, BENCH_PORT=...)
-    uv run -q --with pillow python -I tools/previews.py cluster_themes_ru 8078
-    ... hud_widgets_ru 8079
+    # the bench must be running (node bench/server.js cat_clusters, BENCH_PORT=...); both engines draw on it
+    uv run -q --with pillow python -I tools/previews.py panel 8078
+    uv run -q --with pillow python -I tools/previews.py hud 8078
 
-The bench's settings are put back afterwards. The raw shots are kept in ../design/previews-src/<app>/.
+The target picks the engine's settings (c_ for the cluster, h_ for the HUD: c_hudLayout, h_hudLayout, ...) and the
+bench page's view (?view=<target>). The bench's settings are put back afterwards. The raw shots are kept in
+../design/previews-src/cat_clusters/<target>/.
 """
 import base64
 import json
@@ -24,6 +28,9 @@ import zlib
 from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP = 'cat_clusters'
+# each engine's settings carry its prefix in the app's one store (shared/settings_view.js)
+PREFIX = {'panel': 'c_', 'hud': 'h_'}
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 SKIP = {'off', 'grid', 'mapcal', 'wincal'}           # calibration layouts get no picture
 # the values every picture shows: 3rd gear at 4200 rpm, 61 mph, warm engine, a little boost, braking into a left turn
@@ -46,7 +53,7 @@ def post(port, path, body):
     urllib.request.urlopen(req, timeout=5).read()
 
 
-def shot(port, size, out):
+def shot(port, size, target, out):
     # headless Chrome sometimes hangs on a cluster page (Nov 7 2026: twice in one run), and once shot GT3 before
     # anything had drawn (a black 1 KB picture); three tries, 60 s each, and a picture with almost nothing lit is a miss
     for attempt in range(3):
@@ -55,7 +62,7 @@ def shot(port, size, out):
         try:
             subprocess.run([CHROME, '--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
                             '--virtual-time-budget=20000', '--hide-scrollbars', '--window-size=%d,%d' % size,
-                            '--screenshot=' + out, 'http://localhost:%d/?only=1&backdrop=0&clean=1&car=0' % port],
+                            '--screenshot=' + out, 'http://localhost:%d/?only=1&backdrop=0&clean=1&car=0&view=%s' % (port, target)],
                            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
             lit = sum(Image.open(out).convert('L').point(lambda v: 255 if v > 40 else 0).histogram()[255:])
             if lit >= 400:
@@ -73,15 +80,17 @@ def pack(img, size):
 
 
 def main():
-    app, port = sys.argv[1], int(sys.argv[2])
-    spec = json.load(open(os.path.join(ROOT, 'apps', app, 'app.json')))
-    target = spec.get('config', {}).get('target', 'hud')
-    sz = SIZES['panel' if target == 'panel' else 'hud']
-    layouts = [o[0] for o in next(s for s in spec['settings'] if s['key'] == 'hudLayout')['options'] if o[0] not in SKIP]
-    data = os.path.join(ROOT, 'bench', '.data', app, 'settings.json')
+    if len(sys.argv) != 3 or sys.argv[1] not in PREFIX:
+        raise SystemExit('usage: previews.py <%s> <bench port>' % '|'.join(sorted(PREFIX)))
+    target, port = sys.argv[1], int(sys.argv[2])
+    p = PREFIX[target]
+    spec = json.load(open(os.path.join(ROOT, 'apps', APP, 'app.json')))
+    sz = SIZES[target]
+    layouts = [o[0] for o in next(s for s in spec['settings'] if s['key'] == p + 'hudLayout')['options'] if o[0] not in SKIP]
+    data = os.path.join(ROOT, 'bench', '.data', APP, 'settings.json')
     saved = json.load(open(data)) if os.path.exists(data) else {}
     defaults = {s['key']: s.get('default') for s in spec['settings']}
-    raw = os.path.join(ROOT, '..', 'design', 'previews-src', app)
+    raw = os.path.join(ROOT, '..', 'design', 'previews-src', APP, target)
     os.makedirs(raw, exist_ok=True)
     out = {}
     # a short lap of g first (brake, both turns, accelerate), so a G-meter shows a grip outline, not one wedge
@@ -92,17 +101,17 @@ def main():
             post(port, '/signals', {'mode': 'manual', 'values': dict(SIGNALS, gLat=a + (c - a) * t, gLong=b + (d - b) * t)})
             time.sleep(0.12)
     post(port, '/signals', {'mode': 'manual', 'values': SIGNALS})
-    post(port, '/setting', {'key': 'byMode', 'value': False})
-    if 'nightDim' in defaults:       # the pictures show the day colours, whatever the time
-        post(port, '/setting', {'key': 'nightDim', 'value': 'off'})
-    if 'hudTheme' in defaults:       # HUD Widgets: the day colours too (Auto shot after sunset came out Night)
-        post(port, '/setting', {'key': 'hudTheme', 'value': defaults.get('dayTheme') or 'classic'})
+    post(port, '/setting', {'key': p + 'byMode', 'value': False})
+    if 'c_nightDim' in defaults and target == 'panel':   # the pictures show the day colours, whatever the time
+        post(port, '/setting', {'key': 'c_nightDim', 'value': 'off'})
+    if 'h_hudTheme' in defaults and target == 'hud':     # the HUD's day colours too (Auto shot after sunset came out Night)
+        post(port, '/setting', {'key': 'h_hudTheme', 'value': defaults.get('h_dayTheme') or 'classic'})
     try:
         for name in layouts:
-            post(port, '/setting', {'key': 'hudLayout', 'value': name})
+            post(port, '/setting', {'key': p + 'hudLayout', 'value': name})
             time.sleep(4)
             png = os.path.join(raw, name + '.png')
-            shot(port, sz['src'], png)
+            shot(port, sz['src'], target, png)
             whole = Image.open(png).convert('RGB')
             img = whole.crop(sz['crop'])
             out[name] = {'big': pack(img, sz['big']), 'small': pack(img, sz['small'])}
@@ -110,12 +119,12 @@ def main():
                 out[name]['full'] = pack(whole, sz['full'])
             print('  %s: %s' % (name, ', '.join('%s %d KB' % (k, len(v['z']) // 1024) for k, v in out[name].items())))
     finally:
-        for k in ('hudLayout', 'byMode', 'nightDim', 'hudTheme'):
+        for k in (p + 'hudLayout', p + 'byMode', 'c_nightDim' if target == 'panel' else 'h_hudTheme'):
             if k not in defaults:
                 continue
             post(port, '/setting', {'key': k, 'value': saved.get(k, defaults.get(k))})
         post(port, '/signals', {'mode': 'demo', 'values': {}})
-    dst = os.path.join(ROOT, 'apps', app, 'hud', 'previews')
+    dst = os.path.join(ROOT, 'apps', APP, target, 'previews')
     os.makedirs(dst, exist_ok=True)
     for name, v in out.items():
         with open(os.path.join(dst, name + '.json'), 'w') as f:

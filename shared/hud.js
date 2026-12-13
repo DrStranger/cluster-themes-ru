@@ -4,7 +4,11 @@
  * (robertnisipeanu/idrive-apps, native/cluster-render): it connects, builds the active layout's layers in
  * the active theme (one effect layer per shader widget, the image widgets packed into sheets, below), and
  * keeps live widgets updated from the kit's car.js.
- * Started by an app's main.js with the kit's ctx (settings, signals, log, spec, dataDir).
+ * Started by an app's main.js with the kit's ctx (settings, signals, log, spec, dataDir). Cat Clusters runs two in one
+ * process, the cluster and the HUD (apps/cat_clusters/main.js): each gets a ctx of its own, with its own view of
+ * the settings (settings_view.js), its own data folder (data/panel, data/hud) and its own name in spec.id, over
+ * one SOME/IP hub (signal_hub.js). Everything an engine keeps is its own; its fonts and built-in layouts are its
+ * target's (hud_data.js); only one of the two polls the engine unit (_startDme).
  * It lives in the repo's shared/ folder; app.json "shared" ships it with each app.
  *
  * Which display: app.json config.target, "hud" (800x480, the windshield HUD; the default) or
@@ -12,10 +16,10 @@
  * config.statusName names it on the status row ("HUD", "Cluster").
  * Which layout: with the "byMode" setting on and the car's drive mode known (FES
  * statusFESVehicleDynamicSwitchHMI), the "inComfort" / "inSport" / "inEco" setting; otherwise "hudLayout".
- * The layout name "off" draws nothing, so BMW's own HUD or cluster shows (and the other app can have the
- * shared scene: cluster-render never shows the HUD and the cluster panel at once). The two apps tell each other
- * what they show (screen.js): when the driver gives the screen to the other one (page.js asks first), this one
- * draws nothing until a theme or layout is picked on its own page again.
+ * The layout name "off" draws nothing, so BMW's own HUD or cluster shows (and the other engine can have the
+ * shared scene: cluster-render before 0.5.1 never shows the HUD and the cluster panel at once). The two engines
+ * tell each other what they show (screen.js): when the driver gives the screen to the other one (page.js asks
+ * first), this one draws nothing until a theme or layout is picked on its own page again.
  * The colour theme is the layout's own "theme" when it has one (the cluster themes), else the "hudTheme"
  * setting (auto = Night after sunset).
  *
@@ -45,8 +49,8 @@
  * whole-sheet writes; the status row names the layer count, not the widget count; and two seconds after a
  * rebuild cluster-render's own status text is asked for and logged.
  *
- * Widget types (hud/layouts/*.json, or <data>/layouts/ overrides, see layouts.js):
- *   text      image layer; template tokens below, a font from hud/fonts, colour role
+ * Widget types (<target>/layouts/*.json, panel/ or hud/, or <data>/layouts/ overrides, see layouts.js):
+ *   text      image layer; template tokens below, a font from <target>/fonts, colour role
  *   scale     image layer; the shift bar's rpm numbers (0 .. bar max / 1000), evenly spread
  *   stripe    image layer; the M tricolour stripe
  *   shiftbar  effect layer; shaders.js shiftbar, lit by rpm, zones from the redline
@@ -267,7 +271,7 @@ const { THEMES, M_STRIPE, LIGHTS, VERDICT, color } = require('./hud_themes');
 const ShiftScore = require('./shift_score');
 const visible = require('./visible');
 const sun = require('./sun');
-const textRaster = require('./hud_text');
+const hudText = require('./hud_text');            // per target: this.text = hudText.of(this.target)
 const { paintIcon } = require('./icons');
 const shaders = require('./shaders');
 const calibration = require('./calibration');
@@ -288,8 +292,9 @@ const BmwAlerts = require('./bmw_alerts');          // BMW's Check Control messa
 const DEMO_AMBER = [255, 176, 40];      // the DEMO tag's colour
 const CAL_LAYOUTS = { grid: true, wincal: true, mapcal: true };
 // sharing the HUD with other kit apps (Redline, issue #4): kit/runtime/hud_claim.js, from cauliflowermossgrape's kit
-// (MIT). HUD Widgets is a "standing" app, like Cluster functions: it gives way while another app holds a fresh
-// claim, and says it is on so that app hands the HUD back at the car's switch-off.
+// (MIT). The HUD engine is a "standing" app, like Cluster functions: it gives way while another app holds a fresh
+// claim, and says it is on so that app hands the HUD back at the car's switch-off. The claim id is still HUD
+// Widgets' (the app the HUD engine was before Cat Clusters); it only names our files in /dev/shm/mgu-hud.
 const { HudClaim } = require('./kit/hud_claim');
 const CLAIM_ID = 'idrive_hud_widgets';
 const CLAIM_MS = 1000;
@@ -532,9 +537,12 @@ class HudApp {
         this.client = this._clientAt(0);
         this.target = TARGET_SIZES[this.config.target] ? this.config.target : 'hud';
         this.size = TARGET_SIZES[this.target];
+        // the target's fonts and built-in layouts (panel/ or hud/, hud_data.js): the cluster's and the HUD's share
+        // names (big, small; track, sport...) with different things behind them, and both engines run in one process
+        this.text = hudText.of(this.target);
         this.label = this.config.statusName || 'HUD';
         this.layoutTheme = null;         // the active layout's own theme, if it has one
-        this.layouts = new Layouts(ctx.dataDir, this.log, this.size);
+        this.layouts = new Layouts(ctx.dataDir, this.log, this.size, this.target);
         // BMW's own warnings as the theme's notifications (cluster only, bmw_alerts.js): the cluster's names for its
         // Check Control messages are read for a few seconds when a number is new, and kept in the data folder
         const ccNames = path.join(ctx.dataDir || '.', 'cc_names.json');
@@ -557,6 +565,8 @@ class HudApp {
         this.needsHv = false;            // a shown widget uses it
         this.fuelObd = null; this.fuelObdAt = 0;  // %, the fuel level from the engine unit (FUEL_OBD)
         this.needsFuel = false;          // a shown widget uses the fuel level
+        this.dmeOff = false;             // another engine of the app asks the engine unit for this one too (_startDme)
+        this.dmePeers = [];              // the other engines this one asks it for; both set by main.js before start()
         this.boostPeak = null;           // bar, the highest boost since the last 0-60 run started ({{boostPeak}})
         this.runs = new Runs(ctx.dataDir, this.log);   // the 0-60 timer (runs.js)
         this.runs.onStart = () => { this.boostPeak = null; };
@@ -606,7 +616,7 @@ class HudApp {
         this.mapRect = null;             // where the active layout hosts the map (_mapHostRect), null: no window
         this.hostKey = '';               // the map host sent (_mapHost), '' none
         this.hostCi = null;              // the connection it went on
-        // the screen shared with the other app (screen.js): stepping aside while the driver gave it to the other one
+        // the screen shared with the other engine (screen.js): stepping aside while the driver gave it to the other one
         this.screen = new Screen(this.target === 'panel' ? 'cluster' : 'hud', ctx.dataDir, this.log,
             () => !!(this.started && this.activeName && this.activeName !== 'off'), () => this._guard('screen', () => this._rebuild()),
             () => this.scenesApart === true);
@@ -887,11 +897,13 @@ class HudApp {
     }
 
     /**
-     * Connection i to cluster-render, made on first use: 0 is the app's own; a widget's "conn" asks for 1..3, each
-     * with its own 8 layers. Every connection says the app's id in its hello: cluster-render's loss guard knows apps
-     * by that name, so the theme is one app to it, suspected, closed, quarantined and let back in as a whole (never
-     * one piece gone and the others left showing frozen readings). Layers made before a connection is up are
-     * replayed by the client when it connects.
+     * Connection i to cluster-render, made on first use: 0 is the engine's own; a widget's "conn" asks for 1..3, each
+     * with its own 8 layers. Every connection says the engine's name in its hello, ctx.spec.id: in Cat Clusters the
+     * app's id for the cluster and '<id>_hud' for the HUD (main.js sets it). cluster-render's loss guard knows apps
+     * by that name, so each engine is one app to it, suspected, closed, quarantined and let back in as a whole (never
+     * one piece gone and the others left showing frozen readings), and a quarantine of one engine leaves the other
+     * drawing. The status lines of our layers carry the same name (_stallsFromStatus). Layers made before a
+     * connection is up are replayed by the client when it connects.
      */
     _clientAt(i) {
         while (this.clients.length <= i) {
@@ -1076,8 +1088,18 @@ class HudApp {
             ', connection ' + (r.conn + 1) + (this.clients[r.conn].ready ? (this.clients[r.conn].hostLayers ? '' : ' (kept: this cluster-render can\'t host)') : ' (sent once connected)'));
     }
 
-    /** Boost, intake, fuel % and hybrid battery from the car's units (config.dme), over the read-only link. */
+    /**
+     * Boost, intake, fuel % and hybrid battery from the car's units (config.dme), over the read-only link.
+     * The app's two engines (the cluster and the HUD, one process) share one poller: the diagnostic transport turns a
+     * request away while it is busy with another (diag.js send), so two pollers would keep delaying each other. main.js
+     * sets dmeOff on the one that doesn't poll and dmePeers on the one that does; that one asks for whatever any of
+     * them shows and hands every one the values. When the other engine failed to start, each polls on its own.
+     */
     _startDme() {
+        if (this.dmeOff) return;
+        const all = [this].concat(this.dmePeers || []);
+        const any = (f) => all.some(f);
+        const put = (vals) => all.forEach((e) => Object.assign(e, vals));
         const dme = this.config.dme;
         const hasBoost = !!(dme && Array.isArray(dme.boost) && dme.boost.length);
         const hasIntake = !!(dme && Array.isArray(dme.intake) && dme.intake.length);
@@ -1093,10 +1115,11 @@ class HudApp {
         } catch (e) { this.log.info('engine unit boost off: ' + (e && e.message || e)); return; }
         this.dmeTimer = setInterval(() => this._guard('engine unit boost', () => {
             const now = Date.now();
-            const wantBoost = hasBoost && this.needsBoost && now - this.boostFesAt >= FRESH_MS;
-            const wantIntake = hasIntake && this.needsIntake && now - intakeAsk >= 2000;   // a temperature: every 2 s is plenty
-            const wantHv = this.needsHv && now - hvAsk >= (hvMiss >= 3 ? HV_RETRY_MS : HV_EVERY_MS);
-            const wantFuel = this.needsFuel && now - fuelAsk >= (fuelMiss >= 3 ? FUEL_RETRY_MS : FUEL_EVERY_MS);
+            // boost only for an engine whose sport display signal (each has its own Car) has gone quiet
+            const wantBoost = hasBoost && any((e) => e.needsBoost && now - e.boostFesAt >= FRESH_MS);
+            const wantIntake = hasIntake && any((e) => e.needsIntake) && now - intakeAsk >= 2000;   // a temperature: every 2 s is plenty
+            const wantHv = any((e) => e.needsHv) && now - hvAsk >= (hvMiss >= 3 ? HV_RETRY_MS : HV_EVERY_MS);
+            const wantFuel = any((e) => e.needsFuel) && now - fuelAsk >= (fuelMiss >= 3 ? FUEL_RETRY_MS : FUEL_EVERY_MS);
             if (busy || this.car.data().demo || (!wantBoost && !wantIntake && !wantHv && !wantFuel)) return;
             busy = true;
             (async () => {
@@ -1105,7 +1128,7 @@ class HudApp {
                     const v = await rd.read(FUEL_OBD);
                     if (isNum(v)) {
                         if (fuelMiss >= 3 || !isNum(this.fuelObd)) this.log.info('fuel level: ' + v.toFixed(0) + ' % from the engine unit (OBD 2F)');
-                        this.fuelObd = v; this.fuelObdAt = Date.now(); fuelMiss = 0;
+                        put({ fuelObd: v, fuelObdAt: Date.now() }); fuelMiss = 0;
                     } else if (++fuelMiss === 3) {
                         this.log.info('fuel level: the engine unit gives no OBD 2F (' + ((rd.raws[rd.key(FUEL_OBD)] || {}).why || '?') + '); litres / tank size, asked again every 5 min');
                     }
@@ -1115,7 +1138,7 @@ class HudApp {
                     const v = await rd.read(HV_SOC);
                     if (isNum(v)) {
                         if (hvMiss >= 3 || !isNum(this.hvSoc)) this.log.info('hybrid battery: ' + v.toFixed(1) + ' % from the battery unit (SME 0x07, DDBC)');
-                        this.hvSoc = v; this.hvSocAt = Date.now(); hvMiss = 0;
+                        put({ hvSoc: v, hvSocAt: Date.now() }); hvMiss = 0;
                     } else if (++hvMiss === 3) {
                         this.log.info('hybrid battery: no answer from the battery unit (' + ((rd.raws[rd.key(HV_SOC)] || {}).why || '?') + '); asked once a minute');
                     }
@@ -1123,7 +1146,7 @@ class HudApp {
                 if (wantIntake) {
                     intakeAsk = now;
                     const t = await rd.value('intake', dme.intake);
-                    if (isNum(t)) { this.intakeDme = t; this.intakeDmeAt = Date.now(); }
+                    if (isNum(t)) put({ intakeDme: t, intakeDmeAt: Date.now() });
                 }
                 if (!wantBoost) return;
                 if (now - baroAt > 60000 && Array.isArray(dme.baro)) {
@@ -1132,7 +1155,7 @@ class HudApp {
                     if (isNum(b)) baro = b;
                 }
                 const m = await rd.value('boost', dme.boost);
-                if (isNum(m)) { this.boostDme = (m - baro) / 100; this.boostDmeAt = Date.now(); }
+                if (isNum(m)) put({ boostDme: (m - baro) / 100, boostDmeAt: Date.now() });
             })().catch((e) => this.log.info('engine unit boost: ' + (e && e.message || e))).then(() => { busy = false; });
         }), 400);
     }
@@ -1163,7 +1186,7 @@ class HudApp {
     _atlas(fontName, ci) {
         const key = ci + ':' + fontName;
         if (this.atlases.has(key)) return this.atlases.get(key);
-        const font = textRaster.loadFont(fontName), glyphs = font.metrics.glyphs;
+        const font = this.text.loadFont(fontName), glyphs = font.metrics.glyphs;
         const chars = Object.keys(glyphs).filter((ch) => ch.length === 1 && ch >= ' ' && ch <= '~').sort().slice(0, 64);
         if (!chars.length) throw new Error('font "' + fontName + '" has no printable glyphs for an atlas');
         const cellW = Math.max(1, Math.ceil(Math.max.apply(null, chars.map((ch) => glyphs[ch].advance)))) + 2;
@@ -1172,7 +1195,7 @@ class HudApp {
         const w = cols * cellW, h = rows * cellH;
         const buf = Buffer.alloc(w * h, 0);
         chars.forEach((ch, i) => {
-            const cell = textRaster.mask(cellW, cellH, ch, { font: fontName, align: 'center' });
+            const cell = this.text.mask(cellW, cellH, ch, { font: fontName, align: 'center' });
             const cx = (i % cols) * cellW, cy = Math.floor(i / cols) * cellH;
             for (let y = 0; y < cellH; y++) cell.copy(buf, (cy + y) * w + cx, y * cellW, (y + 1) * cellW);
         });
@@ -2820,18 +2843,18 @@ class HudApp {
             // letters, + or °), on the same baseline
             let font = w.font, offsetY = 0;
             // "ellipsis": a longer text (a song title) is cut to fit, ending in ...
-            if (w.ellipsis && textRaster.measure(s, font, w.spacing) > w.w) {
+            if (w.ellipsis && this.text.measure(s, font, w.spacing) > w.w) {
                 let t = s;
-                while (t.length > 1 && textRaster.measure(t.replace(/\s+$/, '') + '...', font, w.spacing) > w.w) t = t.slice(0, -1);
+                while (t.length > 1 && this.text.measure(t.replace(/\s+$/, '') + '...', font, w.spacing) > w.w) t = t.slice(0, -1);
                 s = t.replace(/\s+$/, '') + '...';
             }
-            const has = (n) => { const g = textRaster.loadFont(n).metrics.glyphs; return s.split('').every((ch) => ch === ' ' || g[ch]); };
-            if (w.fit && (textRaster.measure(s, font, w.spacing) > w.w || !has(font))) {
-                const f = w.fit.find((n) => has(n) && textRaster.measure(s, n, w.spacing) <= w.w) || w.fit[w.fit.length - 1];
-                offsetY = textRaster.loadFont(w.font).metrics.baseline - textRaster.loadFont(f).metrics.baseline;
+            const has = (n) => { const g = this.text.loadFont(n).metrics.glyphs; return s.split('').every((ch) => ch === ' ' || g[ch]); };
+            if (w.fit && (this.text.measure(s, font, w.spacing) > w.w || !has(font))) {
+                const f = w.fit.find((n) => has(n) && this.text.measure(s, n, w.spacing) <= w.w) || w.fit[w.fit.length - 1];
+                offsetY = this.text.loadFont(w.font).metrics.baseline - this.text.loadFont(f).metrics.baseline;
                 font = f;
             }
-            const buf = textRaster.drawText(w.w, w.h, s, {
+            const buf = this.text.drawText(w.w, w.h, s, {
                 font, offsetY, color: color(this.theme, role), align: w.align, spacing: w.spacing,
                 color2: w.color2 && role !== 'hot' ? color(this.theme, w.color2) : null,
                 glow: w.glow ? this.theme.glow : 0,
@@ -3134,9 +3157,9 @@ class HudApp {
                 buf[o] = tone[0]; buf[o + 1] = tone[1]; buf[o + 2] = tone[2]; buf[o + 3] = Math.round(255 * fillA * cov);
             }
         }
-        const font = textRaster.loadFont(w.font);
+        const font = this.text.loadFont(w.font);
         const ty = Math.round((H - font.metrics.cellHeight) / 2);
-        const m = textRaster.mask(W, H, s, { font: w.font, align: 'center', spacing: w.spacing, offsetY: ty });
+        const m = this.text.mask(W, H, s, { font: w.font, align: 'center', spacing: w.spacing, offsetY: ty });
         const tc = fresh ? this.theme.fg : tone;
         for (let i = 0; i < m.length; i++) {
             if (!m[i]) continue;
@@ -3151,15 +3174,15 @@ class HudApp {
     /** "x/y" at every step, uploaded as small rects (not the whole, mostly empty, image). */
     _paintGridLabels(x) {
         const w = x.w, W = w.w, H = w.h, step = w.step || 100, font = w.font;
-        const cell = textRaster.loadFont(font).metrics.cellHeight;
+        const cell = this.text.loadFont(font).metrics.cellHeight;
         const rects = [], parts = [];
         for (let gy = 0; gy < H; gy += step) {
             for (let gx = 0; gx < W; gx += step) {
                 const label = (w.x + gx) + '/' + (w.y + gy);
-                const lw = Math.min(W - gx - 2, textRaster.measure(label, font, 0) + 2);
+                const lw = Math.min(W - gx - 2, this.text.measure(label, font, 0) + 2);
                 const lh = Math.min(H - gy - 2, cell);
                 if (lw <= 0 || lh <= 0) continue;
-                const buf = textRaster.drawText(lw, lh, label, { font, color: [255, 230, 0, 255] });
+                const buf = this.text.drawText(lw, lh, label, { font, color: [255, 230, 0, 255] });
                 rects.push({ x: gx + 2, y: gy + 2, w: lw, h: lh });
                 parts.push(buf);
             }
@@ -3185,16 +3208,16 @@ class HudApp {
         if (bar && this._wings(bar)) { this._blit(x, null, Buffer.alloc(w.w * w.h * 4, 0)); return; }
         for (let i = 0; i < n; i++) {
             const label = String(i);
-            const lw = textRaster.measure(label, w.font, 0);
+            const lw = this.text.measure(label, w.font, 0);
             const cx = i / (n - 1) * w.w;
             const left = Math.round(Math.max(0, Math.min(w.w - lw, cx - lw / 2)));
-            const one = textRaster.mask(w.w, w.h, label, { font: w.font, x: left });
+            const one = this.text.mask(w.w, w.h, label, { font: w.font, x: left });
             const into = w.redFrom && i * 1000 >= red ? hot : m;
             for (let k = 0; k < m.length; k++) if (one[k] > into[k]) into[k] = one[k];
         }
-        const buf = textRaster.tint(m, w.w, w.h, { color: color(this.theme, w.color || 'dim'), font: w.font });
+        const buf = this.text.tint(m, w.w, w.h, { color: color(this.theme, w.color || 'dim'), font: w.font });
         if (w.redFrom) {
-            const hb = textRaster.tint(hot, w.w, w.h, { color: this.theme.hot, font: w.font });
+            const hb = this.text.tint(hot, w.w, w.h, { color: this.theme.hot, font: w.font });
             for (let k = 0; k < hot.length; k++) if (hot[k]) hb.copy(buf, k * 4, k * 4, k * 4 + 4);
         }
         this._blit(x, null, buf);

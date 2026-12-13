@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Bake the HUD's bitmap font atlases from the TTFs in tools/fonts-src/ (Barlow, Michroma, Orbitron, DSEG7, Outfit).
+"""Bake Cat Clusters' bitmap font atlases from the TTFs in tools/fonts-src/ (Barlow, Michroma, Orbitron, DSEG7,
+Outfit, Roboto Condensed).
 
-    UV_CACHE_DIR=... uv run --no-project --with pillow python tools/bake_fonts.py [app_id ...]
+    UV_CACHE_DIR=... uv run --no-project --with pillow python tools/bake_fonts.py [panel] [hud]   (no argument: both)
 
 Runs on the Mac only (needs Pillow). The car never rasterizes fonts: it blits
-these pre-drawn glyphs (shared/hud_text.js). Each app has its own set (FONTS below); output per
-font, in apps/<app_id>/hud/fonts/<name>.json: the metrics plus the atlas as
+these pre-drawn glyphs (shared/hud_text.js). Each target has its own set (FONTS below: panel for the
+cluster engine, hud for the HUD engine; the two share names such as big and small at different sizes);
+output per font, in apps/cat_clusters/<target>/fonts/<name>.json: the metrics plus the atlas as
 one alpha byte per pixel (coverage), base64 in "alpha". JSON because the kit's
-build packs the app's data folders into hud.pack, which holds JSON only, and
-because then the car needs no PNG decoder. Barlow is SIL OFL 1.1; the licence
-ships in each app's NOTICE.
+build packs each of the app's data folders into its own <folder>.pack (panel.pack, hud.pack), which holds
+JSON only, and because then the car needs no PNG decoder. The faces are SIL OFL 1.1 (Roboto Condensed
+too); the licences ship in the app's NOTICE.
 
 Metrics: every glyph cell is the same height, from the highest ink to the lowest
 ink across the font's glyph set, so a widget's y is the top of its tallest
@@ -32,7 +34,7 @@ CYRILLIC = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯа
 # the theme's own notification texts (shared/bmw_alerts.js): number sign, middle dot, guillemets, dash (Roboto
 # Condensed has no arrow)
 RU_MARKS = '№·«»—'
-# HUD Widgets, fitted to the part of the 800x480 HUD the driver can see (485x278 from the Nov 5 2026 grid
+# The HUD (target hud), fitted to the part of the 800x480 HUD the driver can see (485x278 from the Nov 5 2026 grid
 # photo; 560x280 since Nov 9, the sizes stayed): hero 140 -> 96, big 42 -> 34, mid 30 -> 24; label and small stay, BMW's own "mph" is that size.
 HUD_FONTS = [
     # name, file, px size, characters
@@ -48,7 +50,7 @@ HUD_FONTS = [
     ('np_title', 'BarlowSemiCondensed-SemiBold.ttf', 22, ''.join(chr(i) for i in range(32, 127))),
     ('np_small', 'Barlow-Medium.ttf', 16, ''.join(chr(i) for i in range(32, 127))),
 ]
-# Cluster Themes, 1920x720 LCD. GT3: the race-dash look, Barlow Condensed.
+# The cluster (target panel), 1920x720 LCD. GT3: the race-dash look, Barlow Condensed.
 CLUSTER_FONTS = [
     ('gear', 'BarlowCondensed-Bold.ttf', 330, DIGITS + 'PRND-'),
     ('big', 'BarlowCondensed-Bold.ttf', 124, DIGITS + '.:-'),   # 124: "20.3 PSI" fits a 280 px box beside the hood; ':' for a clock in a readout slot
@@ -58,7 +60,7 @@ CLUSTER_FONTS = [
     ('head', 'BarlowCondensed-SemiBold.ttf', 24, UPPER + DIGITS + '/°%>·.: -'),
     ('scale', 'BarlowCondensed-SemiBold.ttf', 30, DIGITS),
     ('badge', 'BarlowCondensed-SemiBold.ttf', 30, UPPER + LOWER + DIGITS + ' -'),   # the model badge (shared/badges.js)
-    # M: the wide squared numbers (Michroma, SIL OFL) and Barlow for the small print
+    # M: the wide squared numbers (Orbitron, SIL OFL) and Barlow for the small print
     ('m_num', 'Orbitron[wght].ttf', 36, DIGITS, 0, 'Black', {'0': 'O'}),
     ('m_gear', 'Orbitron[wght].ttf', 125, 'PRNDSM-' + DIGITS, 3, 'Black', {'0': 'O'}),
     ('m_speed', 'Orbitron[wght].ttf', 78, DIGITS + '-', 3, 'Black', {'0': 'O'}),
@@ -117,7 +119,9 @@ CLUSTER_FONTS = [
     ('ru_title', 'RobotoCondensed[wght].ttf', 38, PRINTABLE + CYRILLIC + RU_MARKS, 0, 'SemiBold'),
     ('ru_artist', 'RobotoCondensed[wght].ttf', 26, PRINTABLE + CYRILLIC + RU_MARKS, 0, 'Medium'),
 ]
-FONTS = {'hud_widgets_ru': HUD_FONTS, 'cluster_themes_ru': CLUSTER_FONTS}
+# per target, the engine's data folder in the app: panel (the 1920x720 cluster) and hud (the 800x480 HUD)
+FONTS = {'panel': CLUSTER_FONTS, 'hud': HUD_FONTS}
+APP = 'cat_clusters'
 PAD = 2
 ATLAS_W = 1024
 
@@ -182,9 +186,13 @@ def bake(out, name, file, size, chars, stroke=0, weight=None, subs=None, tuck=''
 
 if __name__ == '__main__':
     import sys
-    for app in sys.argv[1:] or sorted(FONTS):
-        out = os.path.join(APPS, app, 'hud', 'fonts')
+    wanted = sys.argv[1:] or sorted(FONTS)
+    bad = [t for t in wanted if t not in FONTS]
+    if bad:
+        raise SystemExit('unknown target %s: one of %s' % (', '.join(bad), ', '.join(sorted(FONTS))))
+    for target in wanted:
+        out = os.path.join(APPS, APP, target, 'fonts')
         os.makedirs(out, exist_ok=True)
-        print(app)
-        for spec in FONTS[app]:
+        print(target)
+        for spec in FONTS[target]:
             bake(out, *spec)

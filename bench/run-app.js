@@ -41,14 +41,28 @@ const { spec, settings, ui } = hu;
 // a stand-in for BMW's guidance service (the HUD's directions), driven by POST /nav (fake-nav.js)
 const fakeNav = require('./fake-nav').install(hu, log);
 
-// the app's HudApp instance, for the values the page shows (hud.js is loaded by the app's main.js)
+// the app's HudApp instances (Cat Clusters runs two: the cluster on 'panel' and the HUD on 'hud'). The values the
+// page shows come from the first one (the cluster); demo and shift-test commands go to every engine.
 let hud = null;
+const huds = [], statuses = {};
 const realLoad = Module._load;
 Module._load = function (req) {
     const m = realLoad.apply(this, arguments);
     if (req === './hud' && typeof m === 'function' && !m.__bench) {
         // the status line: the engine's own (the page shows it on its Settings tab; there is no STATUS row any more)
-        const Wrapped = class extends m { constructor(ctx) { super(ctx); hud = this; this.onStatus((s) => { status = s; send({ t: 'status', s }); }); } };
+        const Wrapped = class extends m {
+            constructor(ctx) {
+                super(ctx);
+                huds.push(this);
+                if (!hud) hud = this;
+                const name = this.target === 'panel' ? 'Cluster' : 'HUD';
+                this.onStatus((s) => {
+                    statuses[name] = s;
+                    status = huds.length > 1 ? Object.keys(statuses).map((k) => k + ': ' + statuses[k]).join(' | ') : s;
+                    send({ t: 'status', s: status });
+                });
+            }
+        };
         Wrapped.__bench = true;
         return Wrapped;
     }
@@ -161,9 +175,13 @@ process.on('message', (m) => {
         if (settings.get('demo') !== want) press('demo', want);
     } else if (m.t === 'set') press(m.key, m.value);
     else if (m.t === 'drive') drive = m.value;
-    else if (m.t === 'shiftTest' && hud) hud.testShift();
+    else if (m.t === 'shiftTest') huds.forEach((h) => h.testShift());
     else if (m.t === 'nav') fakeNav.set(m.scenario);
-    else if (m.t === 'demo' && hud) { if (m.play) log.info('bench: play demo ' + (hud.playDemo(m.at) ? 'started' : 'refused (' + hud.demoBlocked() + ')')); else hud.stopDemo(); }
+    else if (m.t === 'demo') huds.forEach((h) => {
+        const name = h.target === 'panel' ? 'cluster' : 'hud';
+        if (m.play) log.info('bench: play demo on the ' + name + ' ' + (h.playDemo(m.at) ? 'started' : 'refused (' + h.demoBlocked() + ')'));
+        else h.stopDemo();
+    });
 });
 process.on('disconnect', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));

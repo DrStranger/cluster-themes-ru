@@ -576,7 +576,11 @@ function probe(ctx, note, tap, opts) {
             if (elProxy) {
                 callFailedAt = mono();
                 // failing again and again: drop the connection, made again after PROXY_RETRY_MS
-                if (++callFails >= FAILS_RECONNECT) { elProxy = null; callFails = 0; proxyFailedAt = mono(); }
+                if (++callFails >= FAILS_RECONNECT) {
+                    elProxy = null; callFails = 0; proxyFailedAt = mono();
+                    // under Cat Clusters' signal hub the proxy is shared and kept: let the next ask build a new one
+                    if (typeof ctx.signals.forget === 'function') ctx.signals.forget(EVENT_LIST.iface, EVENT_LIST.inst);
+                }
             }
             tapped('events', 'error', m);
             if (m !== elErr) { elErr = m; note('events error: ' + m); }
