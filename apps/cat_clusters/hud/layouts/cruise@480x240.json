@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 2,
+  "name": "Cruise",
+  "theme": "cruise",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "_about": "Cruise HUD: calm, the four trip figures in soft white in one row along the top: range, outside temperature, the average moving speed this drive (from its first minute) and the time; the directions under them on the right. Nothing else. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from cruise.json. The visible window (x 22..446, y 54..199) and BMW's items are approximate (about 15 px) until a calibration photo (wincal@480x240). Everything keeps 6 px inside that window and 6 px off BMW's gear letter, speed-limit sign, the bar under it and its speed, which KOMBI draws over this scene: the top band x 102..440, y 60..129 (to y 134 from x 116) and the right block x 228..440, y 60..193; nothing left of x 102 or under the speed (BMW's column). To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "range_head",
+      "type": "text",
+      "z": 10,
+      "x": 108,
+      "y": 62,
+      "w": 82,
+      "h": 20,
+      "text": "RANGE {{u:dist}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "center",
+      "spacing": 1,
+      "class": "overlay"
+    },
+    {
+      "id": "range",
+      "type": "text",
+      "z": 10,
+      "x": 108,
+      "y": 82,
+      "w": 82,
+      "h": 30,
+      "text": "{{range}}",
+      "font": "big@30",
+      "color": "fg",
+      "align": "center",
+      "fit": [
+        "mid@24"
+      ],
+      "class": "overlay"
+    },
+    {
+      "id": "ambient_head",
+      "type": "text",
+      "z": 10,
+      "x": 192,
+      "y": 62,
+      "w": 80,
+      "h": 20,
+      "text": "OUTSIDE",
+      "font": "label@15",
+      "color": "dim",
+      "align": "center",
+      "spacing": 1,
+      "class": "overlay"
+    },
+    {
+      "id": "ambient",
+      "type": "text",
+      "z": 10,
+      "x": 192,
+      "y": 82,
+      "w": 80,
+      "h": 30,
+      "text": "{{ambientN}}°",
+      "font": "big@30",
+      "color": "fg",
+      "align": "center",
+      "fit": [
+        "mid@24"
+      ],
+      "class": "overlay"
+    },
+    {
+      "id": "avg_head",
+      "type": "text",
+      "z": 10,
+      "x": 274,
+      "y": 62,
+      "w": 82,
+      "h": 20,
+      "text": "AVG {{u:speed}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "center",
+      "spacing": 1,
+      "class": "overlay"
+    },
+    {
+      "id": "avg",
+      "type": "text",
+      "z": 10,
+      "x": 274,
+      "y": 82,
+      "w": 82,
+      "h": 30,
+      "text": "{{avgSpeed}}",
+      "font": "big@30",
+      "color": "fg",
+      "align": "center",
+      "fit": [
+        "mid@24"
+      ],
+      "class": "overlay"
+    },
+    {
+      "id": "time_head",
+      "type": "text",
+      "z": 10,
+      "x": 358,
+      "y": 62,
+      "w": 80,
+      "h": 20,
+      "text": "TIME",
+      "font": "label@15",
+      "color": "dim",
+      "align": "center",
+      "spacing": 1,
+      "class": "overlay"
+    },
+    {
+      "id": "time",
+      "type": "text",
+      "z": 10,
+      "x": 358,
+      "y": 82,
+      "w": 80,
+      "h": 30,
+      "text": "{{time}}",
+      "font": "big@30",
+      "color": "fg",
+      "align": "center",
+      "fit": [
+        "mid@24"
+      ],
+      "class": "overlay"
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 236,
+      "y": 116,
+      "w": 200,
+      "h": 76,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20
+    },
+    {
+      "id": "greeting",
+      "type": "text",
+      "z": 10,
+      "x": 236,
+      "y": 150,
+      "w": 200,
+      "h": 20,
+      "text": "{{greeting}}",
+      "font": "label@15",
+      "color": "greet",
+      "align": "center",
+      "spacing": 1,
+      "navHide": true,
+      "class": "overlay"
+    }
+  ]
+}

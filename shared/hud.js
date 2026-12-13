@@ -14,6 +14,17 @@
  * Which display: app.json config.target, "hud" (800x480, the windshield HUD; the default) or
  * "panel" (1920x720, the whole instrument cluster, drawn over BMW's own gauges).
  * config.statusName names it on the status row ("HUD", "Cluster").
+ * The HUD's size (docs/F_SERIES_HUD.md): the layouts are drawn for 800x480, the design size (TARGET_SIZES), what
+ * G-series cars have (slot 0x323). cluster-render's hello says the real size ("hud:480x240": an F-series car with the
+ * HUD Mid 1.5, the F40, moved to slot 0x373 about 10 s after the service starts; it closes our connections and the
+ * reconnect's hello says so). _sizeFrom drops whatever was made for the old size before any of its pixels go up again,
+ * and the layout is built for the new one (hud_fit.js resolve): a hand-made <name>@WxH.json (data folder first, then
+ * built in: "size": [W, H] and "k", the shaders' px scale, u_k), else the 800x480 layout fitted (one scale k and a
+ * shift that put the X3's visible window into this HUD's, fonts as "<base>@<px>": hud_text.js bakes or derives them;
+ * logged once as "not adapted"); a calibration layout without its own version is not drawn. What the driver sees of
+ * each size (window, BMW's own items drawn over ours) is visible.js hudGeometry; the 480x240 numbers are estimated
+ * until a calibration photo. The Position settings stay in 800x480 px, scaled by k; the first time a size other than
+ * the design one is seen a moved HUD goes back to the middle once (<data>/hud_size.json). The panel stays 1920x720.
  * Which layout: with the "byMode" setting on and the car's drive mode known (FES
  * statusFESVehicleDynamicSwitchHMI), the "inComfort" / "inSport" / "inEco" setting; otherwise "hudLayout".
  * The layout name "off" draws nothing, so BMW's own HUD or cluster shows (and the other engine can have the
@@ -49,7 +60,8 @@
  * whole-sheet writes; the status row names the layer count, not the widget count; and two seconds after a
  * rebuild cluster-render's own status text is asked for and logged.
  *
- * Widget types (<target>/layouts/*.json, panel/ or hud/, or <data>/layouts/ overrides, see layouts.js):
+ * Widget types (<target>/layouts/*.json, panel/ or hud/, or <data>/layouts/ overrides, see layouts.js; <name>@WxH.json
+ * for another HUD size, in that size's px; a font name may be "<base>@<px>", e.g. "big@26"):
  *   text      image layer; template tokens below, a font from <target>/fonts, colour role
  *   scale     image layer; the shift bar's rpm numbers (0 .. bar max / 1000), evenly spread
  *   stripe    image layer; the M tricolour stripe
@@ -167,7 +179,11 @@
  *             nav.js and hud_nav.js are loaded only when a layout has a nav widget (Cluster Themes never does).
  *             Proven by Redline with CarPlay / Apple Maps only; Waze over CarPlay sends the car no turns.
  *             Any text or badge with "navHide": true is drawn empty while the nav widget shows a turn (a layout with no
- *             free corner puts the directions over something less needed then).
+ *             free corner puts the directions over something less needed then); an effect widget with "navHide": true
+ *             (a gauge under the nav on the F-series 480x240 HUD) has its layer hidden then, without a rebuild.
+ *             Nav "nearOnly": true (a nav laid over other parts, on the 480x240 HUD): it shows a turn only where
+ *             "navDirections" near would (under 1 km, or lanes), also when the setting is route, so what it covers is
+ *             hidden only near a turn and not for the whole route.
  * Any image widget: "own": true gives it its own image layer instead of a place in a packed sheet (above).
  * Any widget: "conn": 0..3 puts its layer (or its sheet) on that connection to cluster-render. The 8-layer limit
  *   is per connection, so a second socket from the same app gets another 8 (DukeAPenguin saw 28 layers over four
@@ -267,6 +283,7 @@ const path = require('path');
 const sensors = require('./sensors');
 const { ClusterRender, DEFAULT_PATH } = require('./cluster_render_client.js');
 const Layouts = require('./layouts');
+const hudFit = require('./hud_fit');               // a layout for the HUD's real size (the F-series 480x240 HUD)
 const { THEMES, M_STRIPE, LIGHTS, VERDICT, color } = require('./hud_themes');
 const ShiftScore = require('./shift_score');
 const visible = require('./visible');
@@ -307,6 +324,7 @@ const STATUS_ASK_MS = 2000;      // after a rebuild: ask cluster-render for its 
 // through the upload budget: normal. Only one still stalled this long is logged as a problem (and its recovery)
 const STALL_WARN_MS = 5000;
 const LAYER_BUDGET = 8;          // cluster-render's limit per client connection (CompositorLimits.per_client; confirmed on the car Nov 5 2026)
+const NAV_PIC = [200, 76];       // the nav widget's picture, whatever its box (hud_nav.js NW x NH)
 const MAX_CONN = 4;              // connections a layout may ask for ("conn"): 32 layers service-wide / 8 per connection
 // The map (Waze on Cluster, 1088x480) where "start panel" put it on the panel, BMW's own map view (the calibration
 // theme's window): the themes' windows were drawn around it, so a hosted map shows that same part, 1:1 where it fits.
@@ -536,13 +554,20 @@ class HudApp {
         this.stallTimers = new Map();    // "<conn>:<ref>" -> timer: warns if the layer is still stalled after STALL_WARN_MS
         this.client = this._clientAt(0);
         this.target = TARGET_SIZES[this.config.target] ? this.config.target : 'hud';
-        this.size = TARGET_SIZES[this.target];
+        // the size the layouts are drawn for, and the target's real size: the design size until cluster-render's hello
+        // says another (an F-series HUD Mid 1.5: hud 480x240), see _sizeFrom
+        this.design = TARGET_SIZES[this.target].slice();
+        this.size = this.design.slice();
+        this.geo = this.target === 'hud' ? visible.hudGeometry(this.size) : null;   // what the driver sees of it (visible.js)
+        this.fitPlan = null;             // how a design-size layout goes onto this.size (hud_fit.js plan), null at the design size
+        this.layoutK = 1;                // the layout's "k": the px scale of the shaders' own lengths (u_k)
+        this.resolved = null;            // { name, source, size, fitK, file } of the layout drawn (_resolveLayout)
         // the target's fonts and built-in layouts (panel/ or hud/, hud_data.js): the cluster's and the HUD's share
         // names (big, small; track, sport...) with different things behind them, and both engines run in one process
         this.text = hudText.of(this.target);
         this.label = this.config.statusName || 'HUD';
         this.layoutTheme = null;         // the active layout's own theme, if it has one
-        this.layouts = new Layouts(ctx.dataDir, this.log, this.size, this.target);
+        this.layouts = new Layouts(ctx.dataDir, this.log, this.design, this.target);
         // BMW's own warnings as the theme's notifications (cluster only, bmw_alerts.js): the cluster's names for its
         // Check Control messages are read for a few seconds when a number is new, and kept in the data folder
         const ccNames = path.join(ctx.dataDir || '.', 'cc_names.json');
@@ -635,7 +660,7 @@ class HudApp {
         ctx.settings.onChange((key) => {
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
             if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'inHybrid', 'inElectric', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
-            if (PLACE_KEYS.indexOf(key) >= 0) this._guard('place', () => this._place());
+            if (PLACE_KEYS.indexOf(key) >= 0) { if (!this.placeHold) this._guard('place', () => this._place()); }
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (key === 'autoStart') { /* read by main.js at the next start only */ }
             else if (key !== 'demo') this._rebuild(); else this._status();
@@ -657,7 +682,8 @@ class HudApp {
     /** The slots of `layout` ([{ id, where, default }]), [] when it has none or can't be read. */
     slotsOf(layout) {
         if (layout === this.activeName) return this.layoutSlots;
-        try { return this.layouts.load(layout).slots || []; } catch (e) { return []; }
+        // as _resolveLayout picks it (a fit keeps the slots, so a layout without a version for this size is read as it is)
+        try { return ((this.fitPlan && this.layouts.loadSized(layout, this.size)) || this.layouts.load(layout)).slots || []; } catch (e) { return []; }
     }
     /** Show `sensorId` in slot `id` of `layout` (null: back to its default); saved in <data>/slots.json, shown at once. */
     setSlot(layout, id, sensorId) {
@@ -737,10 +763,15 @@ class HudApp {
         const v = this.setting('hudScale');
         return isNum(v) && v >= 50 && v <= 150 ? v / 100 : 1;
     }
-    /** The move asked for, cut so the layout (at its scale) stays on the target. */
+    /**
+     * The move asked for, cut so the layout (at its scale) stays on the target. The settings are in px of the design
+     * size (800x480): on another HUD they are scaled by the fit's k (whatever the layout's source), so a step moves the
+     * same share of the picture.
+     */
     _offset() {
         if (!this.ctx.settings.item('hudX')) return { x: 0, y: 0 };
-        const want = { x: this.setting('hudX') || 0, y: this.setting('hudY') || 0 };
+        const pk = this._placeK(), sx = this.setting('hudX') || 0, sy = this.setting('hudY') || 0;
+        const want = pk === 1 ? { x: sx, y: sy } : { x: Math.round(sx * pk), y: Math.round(sy * pk) };
         if (!this.placed.length) return want;
         const b = this._placedBox(), sc = this._scale();
         const cx = b.x + b.w / 2, cy = b.y + b.h / 2, hw = b.w * sc / 2, hh = b.h * sc / 2;
@@ -750,8 +781,25 @@ class HudApp {
             y: Math.round(clamp(want.y, hh - cy, this.size[1] - hh - cy)),
         };
     }
-    /** Where the HUD sits now, for the page: { x, y, scale, box } (box: the layout's own, unmoved). */
-    placeInfo() { return { x: this._offset().x, y: this._offset().y, scale: this._scale(), box: this._placedBox() }; }
+    /** The Position settings' scale onto the target: the fit's k at another size than the design one, else 1. */
+    _placeK() { return this.fitPlan ? this.fitPlan.k : 1; }
+    /**
+     * Where the HUD sits now, for the page: { x, y, scale, box } (x, y: the move applied, target px; box: the layout's
+     * own, unmoved), and the target's size, design size, visible window, BMW's items (bmw, column), whether those are
+     * estimated, the layout's source ('design' | 'hand' | 'fit') and k, the settings' scale (placeK) and the settings
+     * themselves (setX, setY; design px).
+     */
+    placeInfo() {
+        const off = this._offset(), g = this.geo;
+        return {
+            x: off.x, y: off.y, scale: this._scale(), box: this._placedBox(),
+            size: this.size.slice(), design: this.design.slice(),
+            window: g ? Object.assign({}, g.window) : null, bmw: g ? g.bmw.map((b) => ({ id: b.id, name: b.name, box: b.box.slice() })) : [],
+            column: g ? g.column.slice() : null, estimated: !!(g && g.estimated),
+            source: this.resolved ? this.resolved.source : null, k: this.layoutK, placeK: this._placeK(),
+            setX: this.ctx.settings.item('hudX') ? this.setting('hudX') || 0 : 0, setY: this.ctx.settings.item('hudY') ? this.setting('hudY') || 0 : 0,
+        };
+    }
 
     /** Whether `kind` ('temp', 'pressure', 'power', else speed and the rest) shows in US units (sensors.imperial). */
     _us(kind) { return sensors.imperial((k) => this.setting(k), kind); }
@@ -923,6 +971,8 @@ class HudApp {
             if (ci === 0 && this.waze && this.target === 'panel') this.waze.hosting(c.hostLayers === true);
             if (ci === 0) this._rebuild(); else this._status();
         });
+        // the targets' sizes, before 'ready' and before the client sends any pixels again (_sizeFrom)
+        c.on('hello', (sizes) => this._guard('hello', () => this._sizeFrom(sizes, ci)));
         // cluster-render's loss guard holds the app back (the cluster went down right after its layers): nothing of
         // it is drawn until the next ignition, and BMW's own cluster shows
         c.on('quarantine', (reason) => {
@@ -1013,6 +1063,125 @@ class HudApp {
             if (st.long) this.log.info('layer ' + key.slice(key.indexOf(':') + 1) + (ci ? ' [connection ' + (ci + 1) + ']' : '') + ' shown (cluster-render status)');
             this.layerStates.set(key, { state: 'shown', reason: null, since: Date.now(), long: false });
         });
+    }
+
+    /* ---------------- the target's size (cluster-render's hello) ---------------- */
+
+    /**
+     * A connection's hello said the targets' sizes ({ hud: [480, 240], ... }; the client's parseTargets). cluster-render
+     * moves an F-series car's HUD (HUD Mid 1.5) to slot 0x373 with a 480x240 scene about 10 s after it starts, closes
+     * every client that has anything on hud, and the reconnecting client's hello says hud:480x240 (G-series cars keep
+     * 800x480). Called before 'ready' and before the client sends any pixels again: every layer, glyph atlas and
+     * G-meter asset made for the old size is dropped here, so none of their pixels go up again, and the layout is
+     * built for the new size (connection 0's 'ready' rebuilds; another connection's hello rebuilds here when
+     * connection 0 is already up). Works either way and for any size; the panel keeps its design size.
+     */
+    _sizeFrom(sizes, ci) {
+        const s = sizes && sizes[this.target];
+        if (!Array.isArray(s) || s.length < 2 || !isNum(s[0]) || !isNum(s[1])) return;   // an older service or bench: no sizes
+        if (this.target !== 'hud') {
+            if ((s[0] !== this.design[0] || s[1] !== this.design[1]) && !this.sizeWarned) {
+                this.sizeWarned = true;
+                this.log.warn('target ' + this.target + ' is ' + s[0] + 'x' + s[1] + '; the cluster themes are drawn for ' + this.design[0] + 'x' + this.design[1] + ' anyway');
+            }
+            return;
+        }
+        this._placeMigrate(s);
+        if (s[0] === this.size[0] && s[1] === this.size[1]) return;
+        const geo = visible.hudGeometry(s), win = geo.window, key = visible.sizeKey(s);
+        this.log.info('target hud is ' + key + ' now (was ' + visible.sizeKey(this.size) + '): layouts for ' + key + ', visible window ' +
+            win.x + ',' + win.y + ' ' + win.w + 'x' + win.h + (geo.estimated ? ' (approximate)' : ''));
+        // everything made for the old size goes before the client can send it again (its replay went at connect,
+        // its pixels go after this): the layers first, so no bind holds an atlas or an envelope back
+        this._layerRefs().forEach((r) => r.c.drop(r.ref));
+        this.atlases.forEach((a) => a.c.drop(a.ref));
+        this.atlases.clear();
+        if (this.gEnvTex) {
+            this.gEnvTex.forEach((ref, k) => { const c = this.clients[Number(k.slice(0, k.indexOf(':')))]; if (c) c.drop(ref); });
+            this.gEnvTex.clear();
+        }
+        this.widgets.clear();
+        this.sheets = [];
+        this.placed = [];
+        this.pixelBytes = 0;
+        this.layerStates.clear();
+        this.stallTimers.forEach((t) => clearTimeout(t)); this.stallTimers.clear();
+        this.size = s.slice();
+        this.geo = geo;
+        this.fitPlan = hudFit.plan(this.design, this.size);
+        this.resolved = null;
+        // connection 0's 'ready' comes right after its hello and rebuilds (a status now would name no layout yet)
+        if (ci !== 0 && this.client.ready) this._rebuild();
+        else if (ci !== 0) this._status();
+    }
+
+    /**
+     * The Position settings were chosen for the old size (the F40's x -200, y -120, 80 % worked round the HUD being cut):
+     * the first time a HUD size other than the design one is seen, a moved or scaled HUD goes back to the middle at
+     * 100 %, once. <data>/hud_size.json remembers the sizes seen ({ seen, last, reset }); an unwritable file is
+     * remembered in memory (at most one reset per run).
+     */
+    _placeMigrate(size) {
+        const key = visible.sizeKey(size), file = path.join(this.ctx.dataDir || '.', 'hud_size.json');
+        if (!key) return;
+        if (!this.sizeMemo) {
+            let m = null;
+            try { m = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { m = null; }
+            this.sizeMemo = {
+                seen: m && Array.isArray(m.seen) ? m.seen.filter((x) => typeof x === 'string') : [],
+                last: m && typeof m.last === 'string' ? m.last : null,
+                reset: m && typeof m.reset === 'string' ? m.reset : null,
+            };
+        }
+        const m = this.sizeMemo;
+        let changed = m.last !== key;
+        m.last = key;
+        if (m.seen.indexOf(key) < 0) {
+            const S = this.ctx.settings, dk = visible.sizeKey(this.design);
+            if (key !== dk && !this.placeReset && S.item('hudX')) {
+                const x = this.setting('hudX') || 0, y = this.setting('hudY') || 0;
+                const sc = S.item('hudScale') ? this.setting('hudScale') : 100;
+                if (x !== 0 || y !== 0 || (isNum(sc) && sc !== 100)) {
+                    this.placeReset = true;
+                    this.log.info('HUD position reset to the middle at 100 % (was x ' + x + ', y ' + y + ', ' + sc + ' %): first time on a ' + key +
+                        ' HUD, the old place was set for ' + dk);
+                    m.reset = new Date().toISOString();
+                    // the layers up now are the old size's and go in a moment: not moved first
+                    this.placeHold = true;
+                    try { S.set('hudX', 0); S.set('hudY', 0); if (S.item('hudScale')) S.set('hudScale', 100); } finally { this.placeHold = false; }
+                }
+            }
+            m.seen.push(key);
+            changed = true;
+        }
+        if (!changed) return;
+        try { fs.writeFileSync(file, JSON.stringify(m)); } catch (e) {
+            if (!this.sizeMemoWarned) { this.sizeMemoWarned = true; this.log.warn('cannot save ' + file + ' (' + e.message + '); the HUD sizes seen are kept until the app stops'); }
+        }
+    }
+
+    /**
+     * The layout to draw for `name` at the target's size now (hud_fit.js resolve): { layout, source: 'design' | 'hand' |
+     * 'fit', fit, file, notes }. At the design size layouts.load; at another the hand-made <name>@WxH.json (the data
+     * folder's, else the built-in one), else the design layout fitted; a calibration layout without its own file
+     * throws. No side effects but its notes, each logged once per run. Throws when the layout can't be used.
+     */
+    _resolveLayout(name) {
+        const r = hudFit.resolve({ name, layouts: this.layouts, text: this.text, design: this.design, size: this.size, geo: this.geo,
+            plan: this.fitPlan, cal: !!CAL_LAYOUTS[name] });
+        // a fitted layout's grown text boxes overlap, and overlapping image widgets never share a sheet: spread over more
+        // connections ("conn") where one would need more layers than cluster-render draws, one left for the DEMO tag
+        // every layout gets. Here, on every widget (any toggle or theme), so the copy is fine as it is wherever it goes:
+        // the rebuild, and the Studio's constructor (IPC resolve), whose saved <name>@WxH.json is drawn as hand-made
+        if (r.source === 'fit' && r.layout && Array.isArray(r.layout.widgets)) {
+            const L = r.layout;
+            r.spread = hudFit.spread(L.widgets, (l) => HudApp.planBudget(l, this.size, L.packWaste).counts, LAYER_BUDGET - 1, MAX_CONN);
+        }
+        if (r.notes && r.notes.length && r.source === 'hand') {
+            if (!this.resolveNoted) this.resolveNoted = new Set();
+            r.notes.forEach((n) => { if (!this.resolveNoted.has(n)) { this.resolveNoted.add(n); this.log.info(n); } });
+        }
+        return r;
     }
 
     start() {
@@ -1400,7 +1569,9 @@ class HudApp {
         if (this.activeName === 'off' && this.claimBy) return this.label + ' off: ' + this.claimBy.charAt(0).toUpperCase() + this.claimBy.slice(1) + ' has the HUD; it comes back when that app lets go';
         if (this.activeName === 'off' && this.screen.yielded) return this.label + ' off: ' + this.screen.otherName + ' has the screen, pick one here to take it back';
         if (this.activeName === 'off') return this.label + ' off' + mode + ": BMW's own " + what + ' shows';
-        const name = this._layoutLabel(this.activeName);
+        // at another size than the design one: the size, and whether the layout is the design one fitted
+        const r = this.resolved;
+        const name = this._layoutLabel(this.activeName) + (this.fitPlan ? ' · ' + visible.sizeKey(this.size) : '') + (r && r.source === 'fit' ? ' · fitted' : '');
         const d = this.car.data();
         const demo = d.demoShow ? ', playing the demo' : d.demo ? ', demo data' : '';
         const drawn = this._drawnNote();
@@ -2052,20 +2223,28 @@ class HudApp {
         this.mapLayout = false;
         this.mapRect = null;
         this.mapShown = this.setting('mapUp');
+        this.resolved = null;
+        this.layoutK = 1;
         if (name === 'off') {
             this._wazeWant();
             this.problem = null; this.layoutTheme = null; this.needsBoost = false; this.needsIntake = false; this.needsHv = false; this.needsFuel = false;
             this.log.info('off: nothing drawn, BMW\'s own ' + (this.target === 'panel' ? 'cluster' : 'HUD') + ' shows');
             return;
         }
-        let layout;
-        try { layout = this.layouts.load(name); } catch (e) {
+        // the layout for the target's size now (hud_fit.js): the design one, a hand-made <name>@WxH.json, or the design
+        // one fitted; a calibration layout without its own version for this size is not drawn
+        let layout, res;
+        try { res = this._resolveLayout(name); layout = res.layout; } catch (e) {
             this.problem = e.message;
-            this.log.warn('layout "' + name + '" unusable (' + e.message + '); showing nothing');
+            if (CAL_LAYOUTS[name] && this.fitPlan && /has no version for/.test(e.message)) this.log.warn(e.message + '; showing nothing');
+            else this.log.warn('layout "' + name + '" unusable (' + e.message + '); showing nothing');
             this._wazeWant();
             return;
         }
         this.problem = null;
+        this.resolved = { name, source: res.source, size: this.size.slice(), fitK: res.fit ? res.fit.k : null, file: res.file };
+        this.layoutK = isNum(layout.k) && layout.k > 0 ? layout.k : 1;
+        if (res.source === 'fit') this._fitWarn(name, layout, res);
         this.mapLayout = layout.widgets.some((w) => w.holeWhen === 'mapUp');
         this.mapRect = this.mapLayout ? this._mapHostRect(layout) : null;
         // "mapLive" holds only while nothing else changes with the map (a widget toggled on mapUp needs the rebuild)
@@ -2079,7 +2258,7 @@ class HudApp {
         if (this.hudHoliday) this.theme = hudHoliday.theme(this.theme, this.hudHoliday);
         this.nightOn = this._nightDim();
         if (this.nightOn) this.theme = dimTheme(this.theme, NIGHT_DIM);
-        this.log.info('layout "' + layout.name + '", theme ' + this.theme.name + (this.layoutTheme ? '' : ' (' + this.setting('hudTheme') + ')'));
+        this.log.info('layout "' + layout.name + '"' + this._sourceNote() + ', theme ' + this.theme.name + (this.layoutTheme ? '' : ' (' + this.setting('hudTheme') + ')'));
         // full screen (Nov 14 2026): the layout's strip widgets (design/genlib.py full_screen) cover BMW's strip except a
         // window over its gear letter, and the theme's own strip row ("stripRow" l / r) shows the clock, range and outside
         // temperature. With the gear letter uncovered BMW draws no black box on our X3 (car test of 0.17.6), but M cars and
@@ -2093,6 +2272,13 @@ class HudApp {
             .map((w) => (w.stripRow ? Object.assign({}, w) : w));
         this.shown = shown;              // for a scale to find its rev bar (driver camera wings)
         this._setNeeds(shown);
+        // a fitted layout's grown text boxes overlap, and overlapping image widgets never share a sheet: spread over more
+        // connections when one would need more layers than cluster-render draws (the fitted copy is our own to change)
+        // (_resolveLayout spread every widget already; this only acts if the shown ones still need it)
+        if (res.source === 'fit') {
+            const moved = (res.spread || 0) + hudFit.spread(shown, (l) => HudApp.planBudget(l, this.size, layout.packWaste).counts, LAYER_BUDGET, MAX_CONN);
+            if (moved) this.log.info('layout "' + layout.name + '" (fitted): ' + moved + ' widget' + (moved > 1 ? 's' : '') + ' on more connections, its overlapping texts take more layers');
+        }
         // plan the layers first (a sheet's size is only known once every member is placed), then make them
         // in that order: within a class and z, cluster-render puts the newer layer on top. Small sheets
         // first; a bigger limit only when the layer budget needs it (see the header).
@@ -2128,7 +2314,7 @@ class HudApp {
             // an empty model badge (Badge tab "none") is not in the string's way
             const noBadge = !this._token('badge');
             const gs = Garland.place(this.target, shown.filter((w) => !(noBadge && w.type === 'text' && w.text === '{{badge}}')), { camera: this._cameraOn(), colors: hudHoliday.garland(gk, this.target, this.nightOn),
-                cost: (l) => ({ counts: this._connCounts(this._plan(l, Math.floor(area / SHEET_AREA_FRAC), waste)) }) });
+                cost: (l) => ({ counts: this._connCounts(this._plan(l, Math.floor(area / SHEET_AREA_FRAC), waste)) }), geo: this.geo, k: this.layoutK });
             gs.forEach((g) => shown.push(g));
             this.log.info('holiday lights (' + gk + '): ' + (gs.length ? gs.length + ' stretch' + (gs.length > 1 ? 'es' : '') + ', ' +
                 gs.reduce((a, g) => a + g.g.bulbs.length, 0) + ' bulbs (' + gs.map((g) => g.w + 'x' + g.h + ' at ' + g.x + ',' + g.y + ' scale ' + g.g.s).join(', ') + ')' +
@@ -2138,15 +2324,11 @@ class HudApp {
         // layout (drawn empty until the show plays), so pressing Play changes one small image and rebuilds nothing;
         // the calibration layouts only get it while the show plays (there it would cost a layer)
         if (this.demo && (this.demo.playing() || !CAL_LAYOUTS[name])) {
-            const tag = DemoShow.tagWidget(this.target, shown, (l) => { const p = this._plan(l, Math.floor(area / SHEET_AREA_FRAC), waste); return { over: over(p), layers: p.length, px: p.reduce((a, e) => a + (e.kind === 'sheet' ? e.w * e.h : 0), 0) }; });
+            const tag = DemoShow.tagWidget(this.target, shown, (l) => { const p = this._plan(l, Math.floor(area / SHEET_AREA_FRAC), waste); return { over: over(p), layers: p.length, px: p.reduce((a, e) => a + (e.kind === 'sheet' ? e.w * e.h : 0), 0) }; }, this.geo);
             if (tag) shown.push(tag);
         }
-        let maxPx = Math.floor(area / SHEET_AREA_FRAC), plan = this._plan(shown, maxPx, waste);
-        while (over(plan) && (maxPx !== Infinity || waste !== Infinity)) {
-            maxPx = maxPx * 2 >= area ? Infinity : maxPx * 2;
-            waste = waste * 2 > 64 ? Infinity : waste * 2;
-            plan = this._plan(shown, maxPx, waste);
-        }
+        const budget = HudApp.planBudget(shown, this.size, waste);
+        const maxPx = budget.maxPx, plan = budget.plan;
         let effects = 0, own = 0, sheets = 0, bytes = 0, px = 0;
         plan.forEach((e) => {
             if (e.kind === 'sheet') { sheets++; bytes += e.w * e.h * 4; px += e.w * e.h * 8; this._guard('sheet ' + e.members[0].id, () => this._createSheet(e)); }
@@ -2160,7 +2342,7 @@ class HudApp {
         px += atlasBytes;
         this.pixelBytes = px;
         const n = this._layerRefs().length, counts = this._connCounts(plan);
-        this.log.info('layout "' + layout.name + '": ' + shown.length + ' widgets, ' + this._layerCount(n) + ' (' + effects + ' effects, ' +
+        this.log.info('layout "' + layout.name + '"' + this._sourceNote() + ': ' + shown.length + ' widgets, ' + this._layerCount(n) + ' (' + effects + ' effects, ' +
             sheets + ' image sheets' + (own ? ', ' + own + ' own image layers' : '') + ')' +
             (counts.length > 1 ? ' on ' + counts.length + ' connections (' + counts.join(' + ') + ')' : '') + ', sheet limit ' +
             (maxPx === Infinity ? 'unlimited' : maxPx + ' px') + ', whole-sheet writes ' + bytes + ' bytes, pixel memory ' + mib(px) + ' of 16 MiB' +
@@ -2170,6 +2352,58 @@ class HudApp {
         });
         if (px > PIXEL_BYTES) this.log.warn('layout "' + layout.name + '" needs ' + mib(px) + ' of pixel memory; cluster-render has 16 MiB for every app together (each image counts twice)');
         this.statusAskT = setTimeout(() => { this.statusAskT = null; this._guard('status request', () => this.client.status()); }, STATUS_ASK_MS);
+    }
+
+    /**
+     * The layers a layout needs (the rebuild's plan, and tools/hud_fit_check.js): small sheets first, the sheet size limit
+     * (a quarter of the target's area) and the layout's packWaste doubled while a connection needs more than
+     * LAYER_BUDGET layers (see the header). Returns { plan, counts (layers per connection), maxPx, waste, imageBytes }:
+     * imageBytes what the sheets and own image layers cost of cluster-render's pixel memory (w * h * 8; the nav's
+     * picture is always 200x76), the glyph atlases not counted.
+     */
+    static planBudget(widgets, size, packWaste) {
+        const self = { _connOf: HudApp.prototype._connOf };
+        const area = size[0] * size[1];
+        const planOf = (mp, ws) => HudApp.prototype._plan.call(self, widgets, mp, ws);
+        const countsOf = (p) => HudApp.prototype._connCounts.call(self, p);
+        const over = (p) => countsOf(p).some((k) => k > LAYER_BUDGET);
+        let waste = isNum(packWaste) ? packWaste : Infinity;
+        let maxPx = Math.floor(area / SHEET_AREA_FRAC), plan = planOf(maxPx, waste);
+        while (over(plan) && (maxPx !== Infinity || waste !== Infinity)) {
+            maxPx = maxPx * 2 >= area ? Infinity : maxPx * 2;
+            waste = waste * 2 > 64 ? Infinity : waste * 2;
+            plan = planOf(maxPx, waste);
+        }
+        let imageBytes = 0;
+        plan.forEach((e) => {
+            if (e.kind === 'sheet') imageBytes += e.w * e.h * 8;
+            else if (e.w.type === 'nav') imageBytes += NAV_PIC[0] * NAV_PIC[1] * 8;
+            else if (IMAGE_TYPES[e.w.type]) imageBytes += e.w.w * e.w.h * 8;
+        });
+        return { plan, counts: countsOf(plan), maxPx, waste, imageBytes };
+    }
+
+    /** ' (hand-made for 480x240)' / ' (fitted from 800x480, k 0.52)' for the log lines; '' at the design size. */
+    _sourceNote() {
+        const r = this.resolved;
+        if (!r || r.source === 'design') return '';
+        return r.source === 'hand' ? ' (hand-made for ' + visible.sizeKey(this.size) + ')'
+            : ' (fitted from ' + visible.sizeKey(this.design) + ', k ' + (r.fitK || 0).toFixed(2) + ')';
+    }
+
+    /** A fitted layout (no hand-made one for this size): one warning per name and size per run. */
+    _fitWarn(name, layout, res) {
+        const key = visible.sizeKey(this.size), seen = this.fitWarned || (this.fitWarned = new Set());
+        if (seen.has(name + '@' + key)) return;
+        seen.add(name + '@' + key);
+        const fonts = [];
+        layout.widgets.forEach((w) => [w.font].concat(Array.isArray(w.fit) ? w.fit : []).forEach((f) => { if (typeof f === 'string' && fonts.indexOf(f) < 0) fonts.push(f); }));
+        const ids = {};
+        visible.checkItems(layout.widgets, 'hud', this.size).forEach((x) => { if (x.kind === 'bmw' || x.kind === 'near') ids[x.id] = true; });
+        const n = Object.keys(ids).length;
+        this.log.warn('layout "' + name + '": no hand-made version for ' + key + ', drawn fitted from ' + visible.sizeKey(this.design) + ' (k ' +
+            (res.fit ? res.fit.k : 1).toFixed(2) + (fonts.length ? ', fonts ' + fonts.join(' ') : '') + '); not adapted to this HUD: ' + n + ' part' + (n === 1 ? '' : 's') +
+            ' under or near BMW\'s own items');
     }
 
     /**
@@ -2277,7 +2511,9 @@ class HudApp {
         else {
             c = this._clientAt(this._connOf(w));
             const base = { target: this.target, klass: w.class || 'content', z: w.z || 0, x: w.x, y: w.y, w: w.w, h: w.h };
-            if (w.showWhen && w.type !== 'text') base.visible = this._shownNow(w);   // shown or hidden from the start
+            // an effect with "navHide" (a gauge under the nav on a small HUD) is hidden while the nav shows a turn
+            const navFx = w.navHide === true && !IMAGE_TYPES[w.type] && w.type !== 'atext';
+            if ((w.showWhen || navFx) && w.type !== 'text') base.visible = this._shownNow(w) && !(navFx && this.navShown);   // shown or hidden from the start
             if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h }, w.type === 'nav' ? this._navImage(w) : null, base));
             else ref = c.effect(Object.assign({ fs: w.type === 'swatch' ? calibration.SWATCH : shaders[w.type] }, base));
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
@@ -2444,6 +2680,7 @@ class HudApp {
             c.uniform(ref, 'u_highAt', [(red - 500) / max]);
             c.uniform(ref, 'u_track', rgba(t.track));
             c.uniform(ref, 'u_flash', [0]);
+            this._uk(c, ref);
         } else if (w.type === 'gmeter') {
             // 14 uniform vectors (shaders.js gmeter): u_geo [w, h, range, step] and u_dot [x, y, trail points, envelope
             // on] go from the update below; the dot's amber [255, 176, 40] and its 0.5 / 0.8 g marks are constants in the shader;
@@ -2456,6 +2693,7 @@ class HudApp {
             c.uniform(ref, 'u_trail', new Array(32).fill(0), { type: 'vec4' });
             x.gEnv = this._gEnvAsset(x);
             if (x.gEnv) c.bind(ref, 'u_env', x.gEnv);
+            this._uk(c, ref);
         } else if (w.type === 'revarc') {
             const max = this._barMax(), red = this.setting('redline');
             const midAt = t.bar.midAt === 'shift' ? (red - 1500) / max : t.bar.midAt;
@@ -2517,6 +2755,7 @@ class HudApp {
             c.uniform(ref, 'u_track', rgba(t.track));
             c.uniform(ref, 'u_tick', rgba(t.dim));
             c.uniform(ref, 'u_fg', rgba(t.fg));
+            this._uk(c, ref);
         } else if (w.type === 'lights') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
             // driver camera wings: half the lights (and the blue tail) on each side, filling in towards the camera
@@ -2533,6 +2772,7 @@ class HudApp {
             c.uniform(ref, 'u_red', rgb(B ? B[0] : LIGHTS.red));
             c.uniform(ref, 'u_blue', rgb(B ? B[3] : LIGHTS.blue));
             c.uniform(ref, 'u_off', [w.off === undefined ? 0.14 : w.off]);
+            this._uk(c, ref);
         } else if (w.type === 'ribbon') {
             const R = t.ribbon || { stops: [t.fg, t.fg, t.fg, t.hot, t.hot], at: [0.5, 0.8, 0.9, 1] };
             c.uniform(ref, 'u_size', [w.w, w.h]);
@@ -2625,6 +2865,10 @@ class HudApp {
         }
         this._update(x, Date.now(), true);
     }
+
+    /** The layout's px scale ("k", a fitted layout's k) to a shader that draws lengths of its own in px (shiftbar,
+     *  lights, revbar, gmeter: u_k); nothing at 1, the shaders' default. */
+    _uk(c, ref) { if (this.layoutK !== 1) c.uniform(ref, 'u_k', [this.layoutK]); }
 
     /** A tiles widget's tiles in use: [{ x, y, w, h, slot, bar }], the ones with a valid rect, toggles on, TILE_MAX at most. */
     _tiles(w) {
@@ -2795,9 +3039,11 @@ class HudApp {
 
     _update(x, now, force) {
         const w = x.w;
-        // "showWhen" on a widget with a layer of its own (a box, a fill): the layer shown or hidden, without a rebuild
-        if (w.showWhen && !x.sheet && w.type !== 'text' && w.type !== 'atext') {
-            const on = this._shownNow(w);
+        // "showWhen" on a widget with a layer of its own (a box, a fill), or "navHide" on an effect while the nav shows a
+        // turn: the layer shown or hidden, without a rebuild
+        const navFx = w.navHide === true && !IMAGE_TYPES[w.type] && w.type !== 'atext';
+        if ((w.showWhen || navFx) && !x.sheet && w.type !== 'text' && w.type !== 'atext') {
+            const on = this._shownNow(w) && !(navFx && this.navShown);
             if (on !== x.vis) { x.vis = on; x.c.set(x.ref, { visible: on }); }
         }
         if (w.type === 'atext') {
@@ -3128,7 +3374,10 @@ class HudApp {
     _navUpdate(x, now, force) {
         if (!force && now - x.lastPaint < TEXT_MS) return;
         x.lastPaint = now;
-        const M = this._navMods(), v = this._navSource().view(this._navMode()), m = v && v.show;
+        // "nearOnly": a nav laid over other parts (the F-series 480x240 HUD) shows a turn only where the 'near' setting
+        // would (under 1 km, or lanes), also when the setting is 'route': what it covers ("navHide") goes only then
+        const mode = this._navMode();
+        const M = this._navMods(), v = this._navSource().view(mode === 'route' && x.w.nearOnly === true ? 'near' : mode), m = v && v.show;
         const opts = { color: color(this.theme, x.w.color || 'fg'), align: x.w.align === 'left' ? 'left' : 'right' };
         this.navShown = !!m;
         const key = m ? M.Pic.navKey(m, opts) : '';
@@ -3248,5 +3497,9 @@ function dimTheme(theme, k) {
 
 function pad2(n) { return n < 10 ? '0' + n : String(n); }
 function mib(bytes) { return (bytes / 1048576).toFixed(1) + ' MiB'; }
+
+HudApp.LAYER_BUDGET = LAYER_BUDGET;
+HudApp.IMAGE_TYPES = IMAGE_TYPES;
+HudApp.TARGET_SIZES = TARGET_SIZES;
 
 module.exports = HudApp;

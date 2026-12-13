@@ -2,10 +2,13 @@
 /**
  * «Проверка для машины» (bench/studio/API.md §9): one display's verdict in plain words from the engine's own report
  * (problem, layers per connection against 8, pixel memory of both engines against 16 MiB), the shader budget of its
- * effect layers (tools/shader_budget.js) and the visibility check (shared/visible.js), counting only warnings the
- * built-in theme it came from doesn't already have, and none for backgrounds, ambient layers or strip covers.
- * Bench only.
+ * effect layers (tools/shader_budget.js) and the visibility check (shared/visible.js, at the size the engine draws
+ * the HUD at: lib/hudgeo.js), counting only warnings the built-in theme it came from doesn't already have, and none
+ * for backgrounds, ambient layers or strip covers. On a HUD of another size than 800x480 (the F40's 480x240) also:
+ * a theme drawn fitted from its 800x480 version, the window and BMW's items being estimates, and fonts outside the
+ * size's palette (docs/F_SERIES_HUD.md §11). Bench only.
  */
+const hudgeo = require('./hudgeo');
 
 const LIMIT = 8, BOTH_LIMIT = 96, CAP_MIB = 16;
 const EXCLUDE_TYPES = {};
@@ -22,41 +25,63 @@ function plural(n) {
     return 'замечаний';
 }
 
-/** The visibility warnings of a layout's widgets: [{ id, kind, d }], one per (id, kind), excluded ones left out. */
-function visibility(visible, widgets, target) {
+const KIND = { hood: 'hood', belt: 'belt', window: 'window', bmw: 'hud_bmw', near: 'near_bmw' };
+
+/**
+ * The visibility warnings of a layout's widgets on target at size ([w, h]; the HUD's design size when not given):
+ * [{ id, kind: 'hood'|'belt'|'window'|'hud_bmw'|'near_bmw', d, item, estimated, margin }], one per (id, kind, BMW item),
+ * excluded ones left out.
+ */
+function visibility(visible, widgets, target, size) {
     const list = Array.isArray(widgets) ? widgets.filter((w) => w && typeof w === 'object') : [];
     const byId = new Map();
     list.forEach((w) => byId.set(String(w.id), w));
     const out = [], seen = {};
-    let lines = [];
-    try { lines = visible.check(list, target); } catch (e) { return out; }
-    lines.forEach((line) => {
-        const i = line.indexOf(': ');
-        if (i < 0) return;
-        let id = line.slice(0, i);
-        const what = line.slice(i + 2);
+    const at = target === 'panel' ? hudgeo.DESIGN.panel : (Array.isArray(size) ? size : hudgeo.DESIGN.hud);
+    const g = target === 'hud' ? hudgeo.geometry(visible, at) : null;
+    hudgeo.items(visible, list, target, at).forEach((it) => {
+        let id = String(it.id);
         let w = byId.get(id);
         if (!w) {           // a box of a "boxes" / "tiles" widget: "<id>.<box>"
             const parent = list.find((x) => id.indexOf(String(x.id) + '.') === 0);
             if (parent) { w = parent; id = String(parent.id); }
         }
         if (!w || w.class === 'ambient' || EXCLUDE_TYPES[w.type] || w.stripRow || /^strip_cover/.test(id)) return;
-        const kind = /under the hood/.test(what) ? 'hood' : /seat-belt/.test(what) ? 'belt'
-            : /outside the visible HUD window/.test(what) ? 'window' : /BMW's own speed/.test(what) ? 'hud_bmw' : null;
-        if (!kind || seen[id + ' ' + kind]) return;
-        seen[id + ' ' + kind] = true;
-        const m = /(\d+) px/.exec(what) || /(\d+)/.exec(what);
-        out.push({ id, kind, d: m ? Number(m[1]) : 0 });
+        const kind = KIND[it.kind];
+        const item = it.item && typeof it.item === 'object' ? it.item : null;
+        const k = id + ' ' + kind + ' ' + (item ? item.id : '');
+        if (!kind || seen[k]) return;
+        seen[k] = true;
+        out.push({ id, kind, d: Number(it.d) || 0, item, estimated: !!(g && g.estimated), margin: g ? g.margin || 0 : 0 });
     });
     return out;
 }
 
+// BMW's own HUD items in Russian (visible.js HUD_GEOMETRY ids): what a widget goes under, and what it is too near to
+const UNDER = { gear: 'букву передачи', limit: 'знак', bar: 'полосу под знаком', speed: 'скорость' };
+const NEAR = { gear: 'букве передачи', limit: 'знаку', bar: 'полосе под знаком', speed: 'скорости' };
+const approx = (v) => (v.estimated ? ' (примерно)' : '');
 const VIS_TEXT = {
     hood: (v) => '«' + v.id + '» заходит под капот на ' + v.d + ' px: его не будет видно',
     belt: (v) => '«' + v.id + '» закрывает лампу ремня BMW',
-    window: (v) => '«' + v.id + '» выходит за окно HUD на ' + v.d + ' px',
-    hud_bmw: (v) => '«' + v.id + '» попадает под скорость BMW (в Sport и под её полосу оборотов)',
+    window: (v) => '«' + v.id + '» выходит за окно HUD на ' + v.d + ' px' + approx(v),
+    // the X3's one item is its speed with the Sport rev band (800x480: the words as before)
+    hud_bmw: (v) => (!v.item || /Sport/.test(v.item.name || '') ? '«' + v.id + '» попадает под скорость BMW (в Sport и под её полосу оборотов)'
+        : '«' + v.id + '» попадает под ' + (UNDER[v.item.id] || v.item.name || 'значок') + ' BMW') + approx(v),
+    near_bmw: (v) => '«' + v.id + '» ближе ' + (v.margin || 6) + ' px к ' + ((v.item && (NEAR[v.item.id] || v.item.name)) || 'значку') + ' BMW' + approx(v),
 };
+const sizeRu = (s) => (Array.isArray(s) ? s[0] + '×' + s[1] : String(s));
+const kRu = (k) => (typeof k === 'number' && isFinite(k) ? String(Math.round(k * 100) / 100).replace('.', ',') : null);
+/** Every font a layout's widgets name (font and fit[]): [{ id, font }]. */
+function fontsOf(json) {
+    const out = [];
+    ((json && Array.isArray(json.widgets)) ? json.widgets : []).forEach((w) => {
+        if (!w || typeof w !== 'object') return;
+        if (typeof w.font === 'string') out.push({ id: String(w.id), font: w.font });
+        if (Array.isArray(w.fit)) w.fit.forEach((f) => { if (typeof f === 'string') out.push({ id: String(w.id), font: f }); });
+    });
+    return out;
+}
 
 /** { id: level } of a layout's effect widgets, for "not in the base". */
 function shaderLevels(res, json, target) {
@@ -71,7 +96,8 @@ function shaderLevels(res, json, target) {
 /**
  * The verdict. o: { target, rep (engine report or null), vis (latest 'visible' or null), other (the other engine's
  * report or null), shaders ([{ id, type, level, text }]), json (the layout to check visibility on, or null),
- * base (name), baseJson (the built-in it came from, or null), res (resources) }.
+ * base (name), baseJson (the built-in it came from at this size, or null), res (resources), size (the size the HUD
+ * is drawn at: the report's, else the bench's), palette (the fonts of that size's hand-made layouts, or null) }.
  */
 function verdict(o) {
     const target = o.target, rep = o.rep;
@@ -100,6 +126,14 @@ function verdict(o) {
     const items = out.items;
     if (rep.problem) items.push({ level: 'bad', kind: 'problem', text: 'Тема не загружается: ' + rep.problem });
     if (refused) items.push({ level: 'bad', kind: 'refused', text: 'cluster-render отказал: ' + refused });
+    const size = Array.isArray(rep.size) ? rep.size : (Array.isArray(o.size) ? o.size : null);
+    const geo = target === 'hud' && size ? hudgeo.geometry(o.res.fresh('visible'), size) : null;
+    // a theme without a hand-made version for this HUD: the engine drew its 800x480 version made smaller
+    if (target === 'hud' && rep.source === 'fit') {
+        const k = kRu(rep.fitK);
+        items.push({ level: 'warn', kind: 'fit', text: 'Тема не переделана под HUD ' + sizeRu(size || '?') + ': показана уменьшенная версия ' +
+            sizeRu(Array.isArray(rep.design) ? rep.design : hudgeo.DESIGN.hud) + (k ? ' (k ' + k + ')' : '') });
+    }
     const counts = rep.counts || [];
     let over = false;
     counts.forEach((n, ci) => {
@@ -116,11 +150,27 @@ function verdict(o) {
     });
     if (o.json) {
         const visible = o.res.fresh('visible');
+        const at = target === 'hud' ? size || undefined : undefined;
         const base = {};
-        if (o.baseJson) visibility(visible, o.baseJson.widgets, target).forEach((v) => { base[v.id + ' ' + v.kind] = true; });
-        visibility(visible, o.json.widgets, target).forEach((v) => {
-            if (!base[v.id + ' ' + v.kind]) items.push({ level: 'warn', kind: v.kind, text: VIS_TEXT[v.kind](v), widget: v.id });
+        const keyOf = (v) => v.id + ' ' + v.kind + ' ' + (v.item ? v.item.id : '');
+        if (o.baseJson) visibility(visible, o.baseJson.widgets, target, at).forEach((v) => { base[keyOf(v)] = true; });
+        visibility(visible, o.json.widgets, target, at).forEach((v) => {
+            if (!base[keyOf(v)]) items.push({ level: 'warn', kind: v.kind, text: VIS_TEXT[v.kind](v), widget: v.id });
         });
+        // the hand-made layouts of this size use the palette's fonts only (the legibility guess until a photo); a font the
+        // base already has there (its fit picks fonts by the same minimum) is not new
+        if (Array.isArray(o.palette) && size) {
+            const seen = {};
+            fontsOf(o.baseJson).forEach((f) => { seen[f.id + ' ' + f.font] = true; });
+            fontsOf(o.json).forEach((f) => {
+                if (o.palette.indexOf(f.font) >= 0 || seen[f.id + ' ' + f.font]) return;
+                seen[f.id + ' ' + f.font] = true;
+                items.push({ level: 'warn', kind: 'font', text: 'Шрифт «' + f.font + '» у «' + f.id + '» не из набора для HUD ' + sizeRu(size) + ': может не читаться', widget: f.id });
+            });
+        }
+    }
+    if (geo && geo.estimated) {
+        items.push({ level: 'info', kind: 'estimated', text: 'Окно и значки BMW для HUD ' + sizeRu(size) + ' примерные (±15 px), пока нет замера на машине' });
     }
     const bad = items.find((i) => i.level === 'bad');
     const warns = items.filter((i) => i.level === 'warn').length;
@@ -129,4 +179,4 @@ function verdict(o) {
     return out;
 }
 
-module.exports = { verdict, visibility, plural, IMAGE_TYPES, EXCLUDE_TYPES };
+module.exports = { verdict, visibility, plural, IMAGE_TYPES, EXCLUDE_TYPES, VIS_TEXT };

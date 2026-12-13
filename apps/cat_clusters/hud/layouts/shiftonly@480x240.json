@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 2,
+  "name": "Shift only",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "_about": "Shift-only HUD: twelve round shift lights across the top (from 3000 rpm to the shift point), the gear big in the top pocket (red at the shift point) with SHIFT beside it, the holiday greeting on the right while the car stands, the directions under it. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from shiftonly.json. The visible window (x 22..446, y 54..199 of the 480x240 scene) and BMW's own gear letter, speed-limit sign, the bar under it and the speed (drawn over ours, in the column left of x 228 from y 134 down and left of x 102 above) are approximate (about ±15 px) until a calibration photo (wincal@480x240); everything here keeps 6 px inside that window and 6 px off BMW's items: the top band x 102..440, y 60..129 (to y 134 right of x 116) and the right block x 228..440, y 60..193. To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "lights",
+      "type": "lights",
+      "x": 102,
+      "y": 60,
+      "w": 338,
+      "h": 20,
+      "count": 12,
+      "round": true,
+      "class": "overlay",
+      "z": 10
+    },
+    {
+      "id": "gear",
+      "type": "text",
+      "z": 10,
+      "x": 140,
+      "y": 82,
+      "w": 72,
+      "h": 45,
+      "text": "{{gearnum}}",
+      "font": "hero@56",
+      "color": "fg",
+      "align": "center",
+      "hotWhen": "now",
+      "glow": true,
+      "class": "overlay"
+    },
+    {
+      "id": "shift",
+      "type": "text",
+      "z": 10,
+      "x": 216,
+      "y": 88,
+      "w": 60,
+      "h": 27,
+      "text": "{{shiftPrompt}}",
+      "font": "mid@24",
+      "color": "hot",
+      "align": "center",
+      "class": "overlay"
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 236,
+      "y": 116,
+      "w": 200,
+      "h": 76,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20
+    },
+    {
+      "id": "greeting",
+      "type": "text",
+      "z": 10,
+      "x": 280,
+      "y": 90,
+      "w": 158,
+      "h": 20,
+      "text": "{{greeting}}",
+      "font": "label@15",
+      "color": "greet",
+      "align": "center",
+      "navHide": true,
+      "class": "overlay"
+    }
+  ]
+}

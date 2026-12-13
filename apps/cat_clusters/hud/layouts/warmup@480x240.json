@@ -1,0 +1,227 @@
+{
+  "schemaVersion": 2,
+  "name": "Warm-up",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "_about": "Warm-up HUD: oil (blue under 80 C), coolant (blue under 75 C) and intake air (from the engine unit, config.dme.intake) as rows along the top, each a label, a bar (red near the top) and the figure; WARMING UP until the oil reaches 80 C, then ENGINE WARM, under them on the right; the directions (full size, 200x76) over the intake row and WARMING UP, which hide while a turn shows, and only near one (under 1 km, or lanes: \"nearOnly\"). Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from warmup.json. The visible window (x 22..446, y 54..199) and BMW's items are approximate (about 15 px) until a calibration photo (wincal@480x240). Everything keeps 6 px inside that window and 6 px off BMW's gear letter, speed-limit sign, the bar under it and its speed, which KOMBI draws over this scene: the top band x 102..440, y 60..129 (to y 134 from x 116) and the right block x 228..440, y 60..193; nothing left of x 102 or under the speed (BMW's column). To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "oil_label",
+      "type": "text",
+      "z": 10,
+      "x": 116,
+      "y": 62,
+      "w": 70,
+      "h": 20,
+      "text": "OIL",
+      "font": "label@15",
+      "color": "dim",
+      "align": "left",
+      "spacing": 0.5,
+      "class": "overlay"
+    },
+    {
+      "id": "oil_bar",
+      "type": "meter",
+      "x": 192,
+      "y": 68,
+      "w": 182,
+      "h": 10,
+      "signal": "oil",
+      "min": 20,
+      "max": 130,
+      "segments": 18,
+      "gap": 2,
+      "colors": [
+        [
+          110,
+          175,
+          255,
+          255
+        ],
+        "fg",
+        "hot"
+      ],
+      "at": [
+        0.5454545454545454,
+        0.9545454545454546
+      ],
+      "class": "overlay",
+      "z": 10
+    },
+    {
+      "id": "oil",
+      "type": "text",
+      "z": 10,
+      "x": 380,
+      "y": 61,
+      "w": 58,
+      "h": 23,
+      "text": "{{oil}}°",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay"
+    },
+    {
+      "id": "coolant_label",
+      "type": "text",
+      "z": 10,
+      "x": 116,
+      "y": 86,
+      "w": 70,
+      "h": 20,
+      "text": "COOLANT",
+      "font": "label@15",
+      "color": "dim",
+      "align": "left",
+      "spacing": 0.5,
+      "class": "overlay"
+    },
+    {
+      "id": "coolant_bar",
+      "type": "meter",
+      "x": 192,
+      "y": 92,
+      "w": 182,
+      "h": 10,
+      "signal": "coolant",
+      "min": 20,
+      "max": 120,
+      "segments": 18,
+      "gap": 2,
+      "colors": [
+        [
+          110,
+          175,
+          255,
+          255
+        ],
+        "fg",
+        "hot"
+      ],
+      "at": [
+        0.55,
+        0.9
+      ],
+      "class": "overlay",
+      "z": 10
+    },
+    {
+      "id": "coolant",
+      "type": "text",
+      "z": 10,
+      "x": 380,
+      "y": 85,
+      "w": 58,
+      "h": 23,
+      "text": "{{coolant}}°",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay"
+    },
+    {
+      "id": "intake_label",
+      "type": "text",
+      "z": 10,
+      "x": 116,
+      "y": 110,
+      "w": 70,
+      "h": 20,
+      "text": "INTAKE",
+      "font": "label@15",
+      "color": "dim",
+      "align": "left",
+      "spacing": 0.5,
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "intake_bar",
+      "type": "meter",
+      "x": 192,
+      "y": 116,
+      "w": 182,
+      "h": 10,
+      "signal": "intake",
+      "min": -20,
+      "max": 80,
+      "segments": 18,
+      "gap": 2,
+      "colors": [
+        "fg",
+        "fg",
+        "hot"
+      ],
+      "at": [
+        1,
+        0.8
+      ],
+      "class": "overlay",
+      "z": 10,
+      "navHide": true
+    },
+    {
+      "id": "intake",
+      "type": "text",
+      "z": 10,
+      "x": 380,
+      "y": 109,
+      "w": 58,
+      "h": 23,
+      "text": "{{intake}}°",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "warm",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 134,
+      "w": 206,
+      "h": 23,
+      "text": "{{warm}}",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "right",
+      "navHide": true,
+      "class": "overlay"
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 236,
+      "y": 116,
+      "w": 200,
+      "h": 76,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20,
+      "nearOnly": true
+    },
+    {
+      "id": "greeting",
+      "type": "text",
+      "z": 10,
+      "x": 236,
+      "y": 162,
+      "w": 200,
+      "h": 20,
+      "text": "{{greeting}}",
+      "font": "label@15",
+      "color": "greet",
+      "align": "center",
+      "spacing": 1,
+      "navHide": true,
+      "class": "overlay"
+    }
+  ]
+}

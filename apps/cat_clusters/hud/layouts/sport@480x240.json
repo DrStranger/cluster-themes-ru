@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 2,
+  "name": "Sport",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "slots": [
+    {
+      "id": "1",
+      "where": "right, top",
+      "default": "oil"
+    },
+    {
+      "id": "2",
+      "where": "right, bottom",
+      "default": "coolant"
+    }
+  ],
+  "_about": "Sport: a shift bar and its scale across the top (scale and colour zones follow the Redline setting), the gear big in the top pocket (the M stripe under it in the M theme), oil and coolant (readout slots, shown when not normal) and a boost arc in the right block. The directions (full size, 200x76) take the right block below the scale while a turn shows, and only near one (under 1 km, or lanes: \"nearOnly\"), so the slots and the boost arc are hidden only then; the holiday greeting has no room here. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from sport.json. The visible window (x 22..446, y 54..199 of the 480x240 scene) and BMW's own gear letter, speed-limit sign, the bar under it and the speed (drawn over ours, in the column left of x 228 from y 134 down and left of x 102 above) are approximate (about ±15 px) until a calibration photo (wincal@480x240); everything here keeps 6 px inside that window and 6 px off BMW's items: the top band x 102..440, y 60..129 (to y 134 right of x 116) and the right block x 228..440, y 60..193. To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "shiftbar",
+      "type": "shiftbar",
+      "x": 102,
+      "y": 60,
+      "w": 338,
+      "h": 12,
+      "segments": 40,
+      "class": "overlay",
+      "z": 10
+    },
+    {
+      "id": "rpm_scale",
+      "type": "scale",
+      "font": "label@15",
+      "x": 102,
+      "y": 74,
+      "w": 338,
+      "h": 20,
+      "color": "dim",
+      "class": "content",
+      "z": 5
+    },
+    {
+      "id": "oil_label",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 100,
+      "w": 104,
+      "h": 20,
+      "text": "{{slotHeadU:1}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "left",
+      "spacing": 1,
+      "toggle": "showOil",
+      "class": "content",
+      "showWhen": "abnormal",
+      "navHide": true,
+      "ellipsis": true
+    },
+    {
+      "id": "oil",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 120,
+      "w": 96,
+      "h": 23,
+      "text": "{{slot:1}}{{slotSuffix:1}}",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "left",
+      "toggle": "showOil",
+      "slot": "1",
+      "fit": [
+        "label@15"
+      ],
+      "class": "overlay",
+      "showWhen": "abnormal",
+      "navHide": true
+    },
+    {
+      "id": "coolant_label",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 146,
+      "w": 104,
+      "h": 20,
+      "text": "{{slotHeadU:2}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "left",
+      "spacing": 1,
+      "toggle": "showCoolant",
+      "class": "content",
+      "showWhen": "abnormal",
+      "navHide": true,
+      "ellipsis": true
+    },
+    {
+      "id": "coolant",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 166,
+      "w": 96,
+      "h": 23,
+      "text": "{{slot:2}}{{slotSuffix:2}}",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "left",
+      "toggle": "showCoolant",
+      "slot": "2",
+      "fit": [
+        "label@15"
+      ],
+      "class": "overlay",
+      "showWhen": "abnormal",
+      "navHide": true
+    },
+    {
+      "id": "gear",
+      "type": "text",
+      "z": 10,
+      "x": 116,
+      "y": 96,
+      "w": 110,
+      "h": 35,
+      "text": "{{gearnum}}",
+      "font": "hero@44",
+      "color": "fg",
+      "align": "center",
+      "glow": true,
+      "class": "overlay"
+    },
+    {
+      "id": "m_stripe",
+      "type": "stripe",
+      "x": 151,
+      "y": 131,
+      "w": 40,
+      "h": 3,
+      "themes": [
+        "m"
+      ],
+      "class": "content",
+      "z": 5
+    },
+    {
+      "id": "boost_arc",
+      "type": "arc",
+      "signal": "boost",
+      "min": 0,
+      "max": 1.6,
+      "width": 4,
+      "x": 340,
+      "y": 97,
+      "w": 96,
+      "h": 96,
+      "toggle": "showBoost",
+      "class": "content",
+      "z": 5,
+      "navHide": true
+    },
+    {
+      "id": "boost",
+      "type": "text",
+      "z": 10,
+      "x": 344,
+      "y": 127,
+      "w": 88,
+      "h": 23,
+      "text": "{{boost}}",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "center",
+      "toggle": "showBoost",
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "boost_unit",
+      "type": "text",
+      "z": 10,
+      "x": 344,
+      "y": 151,
+      "w": 88,
+      "h": 20,
+      "text": "{{u:boost}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "center",
+      "spacing": 1,
+      "toggle": "showBoost",
+      "class": "content",
+      "navHide": true
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 236,
+      "y": 116,
+      "w": 200,
+      "h": 76,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20,
+      "nearOnly": true
+    }
+  ]
+}

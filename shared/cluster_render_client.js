@@ -13,6 +13,7 @@
  *   cr.on('target', (name, state, holder, reason, guideDisabled, disabled) => { ... });
  *   cr.on('budget', (capKb, maxKb, reason) => { ... });
  *   cr.on('fps_cap', (fps, app) => { ... });   // another app holds this one's videos (0: released)
+ *   cr.on('hello', (sizes) => { ... });   // Cat Clusters change: { hud: [480, 240], ... } before 'ready'
  *   cr.on('ready', () => cr.pixels(badge, null, rgba));   // after every (re)connect
  *   cr.connect();
  *   ...
@@ -78,6 +79,22 @@ function setLook(kept, opts) {
     if (kept.blend === 'none') BLEND_KEYS.forEach((k) => { delete kept[k]; });
 }
 const MIPMAPPED = ['nearest_mips', 'bilinear_mips', 'trilinear'];
+
+/* Cat Clusters change: the targets' sizes from the hello's "targets" ("hud:480x240,map:1088x480,panel:1920x720",
+ * src/server.cpp; an F-series HUD Mid 1.5 says hud:480x240 once cluster-render moved it to slot 0x373) as
+ * { name: [w, h] }. A name without a size (an older service, an older bench), a bad item, '' or a non-string give
+ * no entry. */
+function parseTargets(s) {
+    const out = {};
+    if (typeof s !== 'string') return out;
+    s.split(',').forEach((item) => {
+        const m = /^([a-z0-9_]+):(\d{1,4})x(\d{1,4})$/i.exec(item.trim());
+        if (!m) return;
+        const w = Number(m[2]), h = Number(m[3]);
+        if (w >= 1 && w <= 4096 && h >= 1 && h <= 4096) out[m[1]] = [w, h];
+    });
+    return out;
+}
 
 /* Bytes of an asset's pixels: with mips, its mip levels too, a compressed
  * one's down to the last level of whole 4x4 blocks (PROTOCOL.md
@@ -200,6 +217,7 @@ class ClusterRender extends EventEmitter {
         this.hostLayers = false;
         this.layerHosts = new Map();   /* hosts from this app's layers: hosted target -> { into, msg } */
         this.cutouts = new Map();   /* Cluster Themes RU change (from upstream 0.8.19+): this app's cut-outs: target and id -> message */
+        this.sizes = {};   /* Cat Clusters change: the targets' sizes from the last hello (parseTargets) */
     }
 
     connect() {
@@ -318,6 +336,7 @@ class ClusterRender extends EventEmitter {
         if (ev.ev === 'hello') {
             this.backend = ev.backend;
             this.targets = ev.targets;
+            this.sizes = parseTargets(ev.targets);   /* Cat Clusters change: { name: [w, h] } from the targets */
             this.hostEdge = ev.host_edge === 1;   /* takes a host's edge_* */
             this.preload = ev.preload === 1;      /* knows a layer's preload */
             this.othersFps = ev.others_fps === 1;   /* knows a layer's others_fps */
@@ -337,6 +356,10 @@ class ClusterRender extends EventEmitter {
             this.cuts = ev.cutout === 1;   /* Cluster Themes RU change (from upstream): takes cut-outs (cutout()) */
             this.ready = true;
             this.backoff = 0;
+            /* Cat Clusters change: the sizes before anything else goes. A listener may drop() layers made for another
+             * size here: they leave this.layers, so the _pump() below never uploads their pixels. 'ready' still comes
+             * last. */
+            this.emit('hello', this.sizes);
             /* after the layers, which went at connect */
             if (this.hostLayers) this.layerHosts.forEach((h) => this._send(h.msg));
             if (this.cuts) this.cutouts.forEach((m) => this._send(m));   /* Cluster Themes RU change (from upstream) */
@@ -1070,4 +1093,4 @@ class ClusterRender extends EventEmitter {
     status() { this._send({ op: 'status' }); }
 }
 
-module.exports = { ClusterRender, DEFAULT_PATH };
+module.exports = { ClusterRender, DEFAULT_PATH, parseTargets };   /* Cat Clusters change: parseTargets */

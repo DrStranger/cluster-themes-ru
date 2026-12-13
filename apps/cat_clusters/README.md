@@ -252,6 +252,23 @@ BMW keeps drawing its own HUD content over ours, bottom left: the speed and spee
 
 **Window calibration** (a 50 px grid over the whole HUD with a frame where the visible window is assumed to be) and **Calibration grid** (lines every 50 px with labels) are layouts for checking on a photo which part of the HUD shows; take a new one if the HUD height or the seat changes a lot.
 
+**F-series HUD (the F40's HUD Mid 1.5, 480x240).** cluster-render's hello says the HUD's size, and on these cars it is
+a 480x240 picture. Its visible part is estimated at **x 22, y 54, 424 x 145** (from upstream issue #85 and a photo,
+about ±15 px, not measured yet), and BMW draws its own items over ours on the left: the gear letter (x 50..92, y
+40..78), the speed-limit sign (x 30..96, y 76..138), the bar under it (x 37..110, y 135..172) and the speed with room
+for three digits and km/h (x 100..222, y 140..201). Each layout has a hand-made 480x240 version
+(`hud/layouts/<name>@480x240.json`) that keeps 6 px from the window's edges and from BMW's items: a row across the top
+(x 102..440, y 60..129), the pocket above BMW's speed for the gear (x 102..228) and the right block (x 228..440, y
+60..193) for gauges, readouts and the directions. They use a set of smaller fonts whose digits are at least 11 px
+tall (`label@15` .. `hero@56`, baked by `tools/bake_fonts.py hud@480x240`). BMW's own turn arrow is removed while our
+HUD shows, so every layout keeps the directions. Where they have no free corner (Sport, Track, Redline, M view,
+Retro, Vector, Warm-up) they show only near a turn (under 1 km, or lanes, also with "While a route runs"), over the
+right block, and the gauge and readouts under them hide only then. Window calibration's 480x240 version has a 10 px
+grid, a cyan frame at the estimated window, amber frames at BMW's items and a ladder of text sizes (13, 14, 15 and
+20 px; 14 is about the street name of a 150x57 nav) to read the smallest legible one; how to shoot it is
+in the repo's [README](../../README.md#f-series-hud-f40-and-similar). The Position settings stay in 800x480 pixels
+(scaled by 0.52 on this HUD), and the first 480x240 HUD the app sees puts a moved HUD back to the middle once.
+
 ## Off and drive modes
 
 - **Off:** pick Off as the cluster's theme (BMW's own cluster) or the HUD's layout (BMW's own HUD, the first card on the Layouts tab) and that display draws nothing in any drive mode, so BMW's own comes back. The other display carries on.

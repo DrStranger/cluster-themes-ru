@@ -44,6 +44,12 @@ header.top h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .0
 .pill.click { cursor: pointer; text-decoration: underline dotted; }
 .btn-link { color: var(--dim); text-decoration: none; border: 1px solid var(--line2); border-radius: 8px; padding: 7px 12px; }
 .btn-link:hover { color: var(--text); border-color: var(--accent); }
+/* the HUD's size: a G-series HUD or the F40's (POST /api/bench/hud) */
+.hud-size { align-items: center; }
+.hud-size .hs-label { padding: 0 10px; color: var(--dim); font-size: 12.5px; border-right: 1px solid var(--line2); align-self: stretch; display: flex; align-items: center; }
+.hud-size button { padding: 5px 11px; font-size: 13px; }
+.size-tag { margin-left: 0; }
+.size-tag[hidden] { display: none; }
 
 /* layout */
 main { display: grid; grid-template-columns: minmax(0, 1fr) 370px; gap: 16px; padding: 16px 18px 40px; align-items: start; }
@@ -77,7 +83,7 @@ body.editing .simple-only { display: none; }
 .stage { position: relative; background: #000; border-radius: 8px; overflow: hidden; line-height: 0; }
 canvas.view { display: block; width: 100%; height: auto; touch-action: none; outline: none; }
 .card[data-target=hud] .stage { max-width: 780px; margin: 0 auto; }
-.card.editing[data-target=hud] .stage { max-width: calc((100vh - 270px) * 1.6); }
+.card.editing[data-target=hud] .stage { max-width: calc((100vh - 270px) * var(--aspect, 1.6)); }
 .card.editing[data-target=panel] .stage { max-width: calc((100vh - 270px) * 2.66); margin: 0 auto; }
 .card.mini .stage { max-width: none; }
 .stage-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; text-align: center;
@@ -116,6 +122,8 @@ canvas.view { display: block; width: 100%; height: auto; touch-action: none; out
 .theme img, .theme .nopic { width: 100%; border-radius: 5px; display: block; background: #000; }
 .gallery.panel .theme img, .gallery.panel .nopic { aspect-ratio: 280 / 105; object-fit: cover; }
 .gallery.hud .theme img, .gallery.hud .nopic { aspect-ratio: 300 / 187; object-fit: cover; }
+/* a HUD of another size (the F40's 480x240): its own pictures are wider; an 800x480 one shows letterboxed */
+.gallery.hud.sized .theme img, .gallery.hud.sized .nopic { aspect-ratio: 300 / 112; object-fit: contain; }
 .theme .nopic { display: flex; align-items: center; justify-content: center; color: #6b7380; font-size: 13px; font-weight: 600; background: #07090c; }
 .theme.off .nopic { color: #9aa3b0; background: repeating-linear-gradient(135deg, #0a0c10 0 8px, #0f1217 8px 16px); }
 .theme-name { font-size: 12.5px; line-height: 1.25; padding: 0 2px 1px; }

@@ -20,6 +20,12 @@
  * manual values (with waves evaluated here every 50 ms), and start the demo or the shift-light test on both engines
  * with the speed held at 0. No car code is changed: the engine class is wrapped as it is loaded.
  *
+ * The HUD's size comes from cluster-render's hello (the F40's is 480x240, docs/F_SERIES_HUD.md): an engine reports
+ * its size, its design size and where its layout came from (design, hand-made "@WxH", or fitted), a draft for
+ * another size than the design's carries "size" and is served by the engine's loadSized, and the studio asks the
+ * engine how it resolves a theme at the size now (IPC resolve). Engines from before 0.25.0 have none of that: they
+ * report their fixed size and the design source.
+ *
  * Run by bench/server.js as a forked child: node bench/run-app.js <stage dir> <data dir>
  * Node 8.16.2 compatible (the car's Node; .cache/node8 when it exists): no ?., ??, object spread, catch without a
  * binding, flat, Object.fromEntries, Promise finally, mkdirSync recursive, trimStart, global URL or class fields.
@@ -65,6 +71,21 @@ const IMAGE_TYPES = { text: true, scale: true, stripe: true, badge: true, gridla
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
 const PHEV_KEY = { hybrid: 'inHybrid', electric: 'inElectric' };
 const engineMade = (id) => id === 'demo_tag' || /^garland_/.test(String(id));
+const isNum = (v) => typeof v === 'number' && isFinite(v);
+const sameSize = (a, b) => Array.isArray(a) && Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
+const keyOf = (s) => (Array.isArray(s) ? s[0] + 'x' + s[1] : String(s));
+/** The size the engine draws at now (from the hello; its design size before one, or on an engine before 0.25.0). */
+const sizeOf = (eng) => (Array.isArray(eng.size) ? eng.size.slice() : [0, 0]);
+/** The size its layouts are made for without "@" (TARGET_SIZES: 800x480 for the HUD, 1920x720 for the cluster). */
+const designOf = (eng) => (Array.isArray(eng.design) ? eng.design.slice() : sizeOf(eng));
+/** A my_ theme the engine can draw now: a file for its size ("<name>@<WxH>.json") or a design file (fitted then). */
+function hasFile(eng, name) {
+    if (!/^my_[a-z0-9_]+$/.test(name)) return false;
+    if (fs.existsSync(path.join(eng.layouts.dir, name + '.json'))) return true;
+    return !sameSize(sizeOf(eng), designOf(eng)) && fs.existsSync(path.join(eng.layouts.dir, name + '@' + keyOf(sizeOf(eng)) + '.json'));
+}
+/** A draft served for `size`: one without "size" for the design size, one with it for that size. */
+const draftFor = (eng, d, size) => (d.layout && d.layout.size !== undefined ? sameSize(d.layout.size, size) : sameSize(size, designOf(eng)));
 
 // the engine's own modules (the same instances it loaded: one resolved file, one module)
 const JS = path.join(stage, 'source', 'javascript');
@@ -120,6 +141,8 @@ function reportOf(eng, ms) {
         shown.push(w.id);
     });
     const sheets = eng.sheets || [], widgets = [];
+    const res = eng.resolved && eng.resolved.name === active ? eng.resolved : null;
+    const geo = eng.geo && eng.geo.window ? eng.geo : null;
     eng.widgets.forEach((x, id) => {
         if (engineMade(id)) added.push(id);
         const w = (x && x.w) || {};
@@ -144,6 +167,11 @@ function reportOf(eng, ms) {
         effects: widgets.filter((w) => w.sheet === -1 && !IMAGE_TYPES[w.type]).map((w) => ({ id: w.id, type: w.type, w: w.w, h: w.h })),
         counts, layers: refs.length, pixelBytes: eng.pixelBytes || 0, place: eng.placeInfo(),
         editHud: editHud && target === 'hud', notes: (eng.__notes || []).slice(0, 50),
+        // the size it draws at, its layouts' design size, and where the layout came from: 'design', 'hand' (an "@WxH"
+        // file) or 'fit' (the design one made smaller, fitK); layoutK: the layout's "k" (the shaders' px scale)
+        size: sizeOf(eng), design: designOf(eng), source: res ? res.source || 'design' : (drawn ? 'design' : null),
+        fitK: res && isNum(res.fitK) ? res.fitK : null, layoutK: isNum(eng.layoutK) ? eng.layoutK : 1,
+        geometry: geo ? { window: geo.window, estimated: !!geo.estimated } : null,
     };
 }
 
@@ -169,14 +197,35 @@ function wrapEngine(Base) {
                     return real.apply(this, arguments);
                 };
             });
-            // the studio's draft is served from memory under its name; everything else as the engine loads it
+            // the studio's draft is served from memory under its name; everything else as the engine loads it. A draft
+            // with "size" (a HUD of another size) is served by loadSized for that size, one without by load
             const L = this.layouts, realLoad = L.load.bind(L), realOn = L.onChange.bind(L);
             L.load = function (name) {
                 const d = drafts[self.target];
-                const raw = d && name === d.name ? JSON.parse(JSON.stringify(d.layout)) : realLoad(name);
+                const raw = d && name === d.name && draftFor(self, d, designOf(self)) ? JSON.parse(JSON.stringify(d.layout)) : realLoad(name);
                 if (self.__capture) self.__loaded = { name, title: raw && raw.name };
                 return raw;
             };
+            const sizedDraft = (name, size) => {
+                const d = drafts[self.target];
+                return d && name === d.name && d.layout && d.layout.size !== undefined && sameSize(d.layout.size, size) ? d : null;
+            };
+            if (typeof L.loadSized === 'function') {
+                const realSized = L.loadSized.bind(L);
+                L.loadSized = function (name, size) {
+                    const d = sizedDraft(name, size);
+                    const raw = d ? JSON.parse(JSON.stringify(d.layout)) : realSized(name, size);
+                    if (self.__capture && raw) self.__loaded = { name, title: raw.name };
+                    return raw;
+                };
+            }
+            // the engine asks where a sized layout is before it loads one (hud_fit.resolve): the draft is "in the data folder"
+            if (typeof L.sizedFile === 'function') {
+                const realWhere = L.sizedFile.bind(L);
+                L.sizedFile = function (name, size) {
+                    return sizedDraft(name, size) ? { where: 'data', file: name + '@' + keyOf(size) + '.json' } : realWhere(name, size);
+                };
+            }
             // a save from the studio writes the file the draft already shows: skip the folder watch's rebuild for it
             const quiet = (cb) => function () { if (Date.now() < quietUntil[self.target]) return undefined; return cb.apply(this, arguments); };
             L.changeListeners.forEach((cb, i) => { L.changeListeners[i] = quiet(cb); });
@@ -189,8 +238,8 @@ function wrapEngine(Base) {
                 status = all;
                 send({ t: 'status', s: all, byTarget: Object.assign({}, statuses) });
             });
-            send({ t: 'engineUp', target: this.target, app: this.ctx.spec.id, label: this.label, size: this.size,
-                prefix: this.ctx.settings.prefix, layoutsDir: this.layouts.dir });
+            this.__upSize = keyOf(sizeOf(this));
+            engineUp(this, false);
         }
         _chosenName() { return force[this.target] || super._chosenName(); }
         _offset() { return editHud && this.target === 'hud' ? { x: 0, y: 0 } : super._offset(); }
@@ -213,12 +262,20 @@ function wrapEngine(Base) {
                 this.__capture = false;
                 this.__ms = Date.now() - t0;
                 this.__seq++;
+                // a new size from a hello: engineUp again first, so the server knows it before the report
+                try { if (keyOf(sizeOf(this)) !== this.__upSize) { this.__upSize = keyOf(sizeOf(this)); engineUp(this, true); } } catch (e) { /* the report still goes */ }
                 try { send(reportOf(this, this.__ms)); } catch (e) { log.warn('bench: engine report failed: ' + (e && e.stack || e)); }
             }
         }
     }
     Wrapped.__bench = true;
     return Wrapped;
+}
+
+/** engineUp (API.md §7.3): who the engine is, its size now and its design size; again: sent after a size change. */
+function engineUp(eng, again) {
+    send({ t: 'engineUp', target: eng.target, app: eng.ctx.spec.id, label: eng.label, size: sizeOf(eng), design: designOf(eng),
+        prefix: eng.ctx.settings.prefix, layoutsDir: eng.layouts.dir, again: !!again });
 }
 
 const realModuleLoad = Module._load;
@@ -413,12 +470,21 @@ function releaseHold() {
 
 const reply = (m, o) => { if (m.rid !== undefined) send(Object.assign({ t: 'reply', rid: m.rid }, o)); };
 
-/** The engine's own checks of a layout, without applying it: [] or the errors (English, as the engine words them). */
+/**
+ * The engine's own checks of a layout, without applying it: [] or the errors (English, as the engine words them). A
+ * layout with "size" is for a HUD of that size: it must be the size the engine draws at now, and is validated against
+ * it (one without, against the design size).
+ */
 function validate(eng, name, layout) {
     const errors = [];
     let copy;
     try { copy = JSON.parse(JSON.stringify(layout)); } catch (e) { return ['layout "' + name + '": ' + e.message]; }
-    try { eng.layouts._validate(copy, name); } catch (e) { errors.push(e && e.message || String(e)); }
+    const said = copy && typeof copy === 'object' ? copy.size : undefined;
+    if (Array.isArray(said) && said.length === 2 && !sameSize(said, sizeOf(eng))) {
+        return ['layout "' + name + '": this layout is for ' + keyOf(said) + ', the HUD is ' + keyOf(sizeOf(eng)) + ' now'];
+    }
+    const size = said !== undefined ? said : designOf(eng);
+    try { eng.layouts._validate(copy, name, size); } catch (e) { errors.push(e && e.message || String(e)); }
     const icons = engineModule('icons'), ICONS = (icons && icons.ICONS) || {};
     const list = copy && Array.isArray(copy.widgets) ? copy.widgets : [];
     list.forEach((w) => {
@@ -462,7 +528,7 @@ function onDraft(m) {
         return out({ errors: broke });
     }
     const visible = engineModule('visible');
-    const warnings = (visible ? visible.check(m.layout.widgets, eng.target) : []).concat(notes.map((n) => n.text));
+    const warnings = (visible ? visible.check(m.layout.widgets, eng.target, sizeOf(eng)) : []).concat(notes.map((n) => n.text));
     out({ ok: true, warnings, ms: eng.__ms, seq: eng.__seq });
 }
 
@@ -471,7 +537,7 @@ function onDraftEnd(m) {
     if (!eng) return reply(m, { ok: false, error: 'no engine draws on ' + m.target });
     const d = drafts[eng.target], name = d ? d.name : String(m.name || '');
     drafts[eng.target] = null;
-    force[eng.target] = /^my_[a-z0-9_]+$/.test(name) && fs.existsSync(path.join(eng.layouts.dir, name + '.json')) ? name : null;
+    force[eng.target] = hasFile(eng, name) ? name : null;
     eng._rebuild();
     reply(m, { ok: true, showing: eng._chosenName() });
 }
@@ -488,7 +554,9 @@ function onLook(m) {
     const eng = engineOf(m.target), name = String(m.name || '');
     if (!eng) return reply(m, { ok: false, error: 'no engine draws on ' + m.target });
     if (/^my_/.test(name)) {
-        if (!/^my_[a-z0-9_]+$/.test(name) || !fs.existsSync(path.join(eng.layouts.dir, name + '.json'))) return reply(m, { ok: false, error: 'no ' + name + '.json in ' + eng.layouts.dir });
+        if (!hasFile(eng, name)) {
+            return reply(m, { ok: false, error: 'no ' + name + '.json' + (sameSize(sizeOf(eng), designOf(eng)) ? '' : ' or ' + name + '@' + keyOf(sizeOf(eng)) + '.json') + ' in ' + eng.layouts.dir });
+        }
         force[eng.target] = name;
         eng._rebuild();
         return reply(m, { ok: true, how: 'force', name });
@@ -504,6 +572,32 @@ function onLook(m) {
     // pressing the value that is already set changes nothing: rebuild when the theme shown is not the one chosen
     setImmediate(() => { if (eng._layoutName() !== eng.activeName) eng._rebuild(); });
     reply(m, { ok: true, how: 'setting', key: full });
+}
+
+/**
+ * How the engine resolves a theme at its size now (hud.js _resolveLayout: the design file, a hand-made "@WxH" one,
+ * or the design one fitted), without drawing it. Reply { ok, layout (a copy, without _fit), source, size, fitK, file }.
+ */
+function onResolve(m) {
+    const eng = engineOf(m.target), name = String(m.name || '');
+    if (!eng) return reply(m, { ok: false, error: 'no engine draws on ' + m.target });
+    if (!/^[a-z0-9_]{1,48}$/.test(name)) return reply(m, { ok: false, error: 'bad layout name "' + name + '"' });
+    let r;
+    try {
+        r = typeof eng._resolveLayout === 'function' ? eng._resolveLayout(name) : { layout: eng.layouts.load(name), source: 'design', fit: null };
+    } catch (e) { return reply(m, { ok: false, error: String((e && e.message) || e) }); }
+    if (!r || !r.layout) return reply(m, { ok: false, error: 'layout "' + name + '": nothing resolved' });
+    const layout = JSON.parse(JSON.stringify(r.layout));
+    delete layout._fit;
+    reply(m, { ok: true, layout, source: r.source || 'design', size: sizeOf(eng), fitK: r.fit && isNum(r.fit.k) ? r.fit.k : null, file: r.file || null });
+}
+
+/** The studio's forced theme set without a rebuild (the HUD's size switch: its clients reconnect and rebuild anyway). */
+function onForce(m) {
+    const eng = engineOf(m.target);
+    if (!eng) return;
+    const name = typeof m.name === 'string' && /^my_[a-z0-9_]+$/.test(m.name) ? m.name : null;
+    force[eng.target] = name;
 }
 
 function onDemo(m) {
@@ -562,6 +656,8 @@ process.on('message', (m) => {
         else if (m.t === 'draft') onDraft(m);
         else if (m.t === 'draftEnd') onDraftEnd(m);
         else if (m.t === 'save') onSave(m);
+        else if (m.t === 'resolve') onResolve(m);
+        else if (m.t === 'force') onForce(m);
         else if (m.t === 'editHud') {
             editHud = !!m.on;
             huds.forEach((h) => { if (h.target === 'hud') h._guard('place', () => h._place()); });

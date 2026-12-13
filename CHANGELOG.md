@@ -4,6 +4,41 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 13 2026
 
+- **Cat Clusters 0.25.0: the HUD fits the F40's 480x240 HUD.** F-series cars with BMW's HUD Mid 1.5 (the F40 M135i)
+  have a 480x240 HUD: cluster-render moves it to slot 0x373 about 10 s after it starts and says `hud:480x240` in its
+  hello. The app drew the 800x480 layout 1:1 into it, so most of it was cut off. Now:
+  - **The size comes from the hello** (`shared/cluster_render_client.js` reads `name:WxH`); when the HUD's size changes,
+    everything made for the old one is dropped before any of its pixels go up again and the HUD is laid out for the
+    new one. G-series cars (800x480) draw exactly as in 0.24.0; the cluster stays 1920x720.
+  - **Hand-made 480x240 layouts** for all twelve HUD layouts and both calibration layouts (`hud/layouts/<name>@480x240.json`),
+    kept out of the column where BMW draws its gear letter, speed-limit sign and speed over ours, with the directions in
+    every layout (BMW removes its own arrow while ours shows). Where they have no free corner (Sport, Track, Redline,
+    M view, Retro, Vector, Warm-up) they show only near a turn (under 1 km, or lanes: the nav widget's new `"nearOnly"`),
+    and what they cover there (a gauge, readouts) is hidden only then, not for the whole route; most draw them full
+    size, 200x76. A readout slot's heading has room for any reading's name and unit (cut with "..." if not). They use
+    eight new fonts baked for this size (`big@26`, `hero@44`... `tools/bake_fonts.py hud@480x240`), every digit at least
+    11 px tall, and pictures of their own on the page (`tools/previews.py hud@480x240`).
+  - **Any other layout** (your own `my_*` without a 480x240 version) is drawn shrunk from 800x480 into the visible
+    part, its fonts never under the legible minimum, texts the bigger fonts made overlap moved apart, the directions
+    never smaller than 150x57 and put where they cover least (what they cover hides near a turn), over more connections
+    when it needs more layers; the log says it is "not adapted" and how many parts land under BMW's items. A
+    `<name>@480x240.json` in `data/hud/layouts/` overrides the built-in one.
+  - **Position:** the tab shows the real 480x240 picture with BMW's items in grey and what a step moves on it; the
+    settings stay in 800x480 pixels. The first time the app sees a 480x240 HUD it puts a moved or resized HUD back to
+    the middle at 100 %, once (`data/hud/hud_size.json`): the F40 owners' x -200 / y -120 / 80 % worked round the
+    cut-off picture and would now push the layout off the glass.
+  - **Bench and studio:** `BENCH_HUD=480x240` or the studio's «HUD: G-серия 800×480 | F40 480×240» switch, which closes
+    the HUD's connections as cluster-render does (the cluster is left alone); the window and BMW's items drawn dashed,
+    the check («ближе 6 px к знаку BMW», «Тема не переделана под HUD 480×240»), «Изменить» of the 480x240 version
+    saving `my_<name>@480x240.json` (of a shrunk `my_*` too: the copy keeps the connections its layers need), the
+    inspector knowing the fonts the engine derives (`label@14`). `node tools/hud_fit_check.js` checks every layout at
+    both sizes.
+  - **Shaders:** the shift bar, lights, rev bar and G-meter scale their pixel lengths by a new uniform `u_k` (0.6 on the
+    480x240 layouts). Their source changed for every car, also at 800x480, where `u_k` is never sent and they draw as
+    before; all of them compile as GLSL ES 1.00 (WebGL 1 in Chrome).
+  - **All 480x240 numbers are approximate** (about ±15 px) until a photo of the 480x240 Window calibration from a car:
+    the README's "F-Series HUD" section says how to take it.
+  Not yet tested on a car (on an F40 or on the X3).
 - **Bench: Cat Clusters Studio v1** (bench only, nothing for the car): `node bench/server.js` or a double-click on `bench/Cat Clusters Studio.command` builds the app, starts the fake Waze and opens a simple Russian page: the cluster above the HUD with the road and the view from the seat, a gallery of themes (a click picks one the car's way), Comfort / Sport / Eco, six situations (Как на картинках, Стоянка, Город, Трасса ночью, Трек, Предупреждение) and toggles (night, music, directions, Waze map, warnings), the 60 s demo and the shift-light test on both displays, and «Проверка для машины» from the engine's own numbers (layers per connection, pixel memory, shaders, parts under the hood or outside the HUD window). «Изменить» makes a copy `my_<theme>` and opens a constructor: select, drag, arrows, resize, texts with value tokens, fonts and colours, duplicate, delete, undo; every change is drawn by the real engine, and «Сохранить как мою» writes only what it drew, into the bench's data folder. Two windows can't overwrite each other's edit («Продолжить» takes it over with its unsaved changes). The old bench page is at `/engineer`. Every POST must be JSON from the page itself; files are written only as `my_*.json`. The contract is `bench/studio/API.md`.
 - **Cat Clusters 0.24.0** (this fork): Cluster Themes RU and HUD Widgets RU are now one app, **Cat Clusters**, id `cat_clusters` (folder apps/cat_clusters, log tag OACC). It replaces both:
   - **Remove the old apps before installing it:** Cluster Themes RU (`cluster_themes_ru`), HUD Widgets RU (`hud_widgets_ru`), the old CarPlay mirror probe (`cluster-themes-ru-mirror`), and bimmer-lab's Cluster Themes and HUD Widgets if they are on the car. Next to Cat Clusters, two theme apps would draw over each other on the cluster and two HUD apps would both draw on the glass. The source no longer lists the old ones; the Store still offers to remove them.

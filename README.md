@@ -30,6 +30,48 @@ if they are on the car. Left beside Cat Clusters, two theme apps draw over each 
 both draw on the glass. Settings start from the defaults above: the old apps' settings, readout picks and own layouts
 don't come across (they can be copied by hand, see [apps/cat_clusters/README.md](apps/cat_clusters/README.md)).
 
+## F-Series HUD (F40 and similar)
+
+The layouts were made for the G-series HUD (an 800x480 picture, the 2020 X3 they were tested on). F-series cars with
+BMW's **HUD Mid 1.5**, such as the **F40 M135i**, have a smaller one: about 10 s after it starts, cluster-render moves
+the HUD to another slot with a **480x240** picture and reconnects the apps, and its hello says `hud:480x240`. Since
+0.25.0 Cat Clusters reads that size and lays the HUD out for it (before, the 800x480 layout was drawn 1:1 into the
+smaller picture and cut off; `docs/F_SERIES_HUD.md` is the technical side).
+
+- **What you see on an F40:** BMW keeps drawing its own items **over** ours on the left: the gear letter (D / M), the
+  speed-limit sign with the bar under it, and the speed. Every layout keeps out of that column. BMW's own turn arrow
+  goes away while our HUD shows, so **keep Directions on** (the HUD's Alerts tab): our arrow is then the only one on
+  the glass. BMW's pop-ups (calls, lists) still push our HUD aside as before.
+- **Directions on the small HUD:** Daily, Minimal, Cruise, Shift only and Boost keep a free corner for them and show
+  the next turn for the whole route, as before. In Sport, Track, Redline, M view, Retro, Vector and Warm-up there is no
+  free corner, so the directions take the right block (over the gauge or the readouts there) only **near a turn**:
+  under 1 km, or with lanes, as the "near turns" choice does, even when Directions says "while a route runs". Far from
+  a turn you see the whole layout; near one, the turn. They are full size (200x76) except in Boost, Redline and M view
+  (150x57, a smaller street name: the 14 row of the Window calibration shows that size).
+- **Hand-made for 480x240:** all twelve layouts (Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track,
+  Cruise, Retro, M view, Vector) and both calibration layouts have their own `<name>@480x240.json` with the same
+  idea in the space the F40 leaves: a row across the top, the gear in the pocket above BMW's speed, the gauges and
+  the directions on the right. Fewer parts than at 800x480 where there is no room (no greeting on some, readouts that
+  show only when out of range). A layout of your own without a 480x240 version is drawn shrunk from its 800x480 one
+  and the log says it is "not adapted".
+- **Your own version:** put `<name>@480x240.json` (480x240 pixels, `"size": [480, 240]`) into the HUD's data folder
+  on the car, `data/hud/layouts/` (`TARGET=hud ./scripts/deploy.sh root@<car> track@480x240.json`); it wins over the
+  built-in one. An 800x480 `<name>.json` there is used only on an 800x480 HUD. The bench draws both sizes
+  (`BENCH_HUD=480x240`, or the studio's «HUD: G-серия 800×480 | F40 480×240» switch) and its «Изменить» saves
+  `my_<name>@480x240.json`.
+- **Position:** the HUD's Position tab shows the real 480x240 picture with BMW's items in grey. The x / y settings
+  stay in 800x480 pixels and move the small picture by about half as much. The first time the app sees a 480x240 HUD
+  it puts a moved or resized HUD back to the middle at 100 %, once (a place set to work round the old cut-off picture
+  would now push the layout off the glass); `data/hud/hud_size.json` remembers that it did.
+- **The numbers are approximate** (about ±15 px): the visible part of the 480x240 picture (x 22..446, y 54..199), BMW's
+  items and the smallest readable text (11 px digits) come from one owner's report and a photo, not from a measurement.
+  To measure your car, pick **Window calibration** on the HUD's Layouts tab (its 480x240 version): a 10 px grid with
+  labels, a cyan frame where the layouts think the visible window is, amber frames where they think BMW's items are,
+  and a ladder of text sizes. In P with the ignition on, Position at 0 / 0 / 100 %, HUD brightness up, against a plain
+  background, take photos from the driver's eye height: one with iDrive's HUD height adjustment open (BMW's frame shows
+  the real edges) and one without, in Comfort and in Sport, and one in D with the speed-limit sign showing. Please send
+  them in an issue: the numbers then go into `shared/visible.js` and the layouts are checked again.
+
 The original README follows, its app sections changed to this fork's one app.
 
 ---

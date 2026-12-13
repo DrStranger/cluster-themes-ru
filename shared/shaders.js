@@ -3,6 +3,9 @@
  * The HUD's GLSL ES 1.00 fragment shaders for cluster-render "effect" layers, drawn on the
  * car's GPU. Kept as JS strings because the kit's build ships an app's top-level .js files
  * as they are (a data folder becomes a JSON-only pack). hud.js sends the uniforms.
+ * u_k (shiftbar, lights, revbar, gmeter): the layout's px scale (its "k"; a smaller HUD, docs/F_SERIES_HUD.md 8): the
+ * shader's own lengths in px (gaps, corner radii, offsets, tick lengths) are times k, its anti-aliasing widths stay, and
+ * its stroke half-widths become max(0.6, w * k). Not sent (0) = 1, as before.
  */
 const SHIFTBAR = `// Segmented shift bar for a cluster-render "effect" layer (GLSL ES 1.00).
 // v_uv is 0..1 across the layer, (0,0) at the top-left as on the car. Uniforms come from hud.js:
@@ -15,6 +18,7 @@ const SHIFTBAR = `// Segmented shift bar for a cluster-render "effect" layer (GL
 //   u_flash   1 = at the redline: every lit segment shows the high colour
 //   u_skip    driver camera wings: px from the layer's left (from, to) left empty; then u_segs segments on each
 //             side, mirrored, filling from the outer ends in towards the gap. to <= from: one bar as usual
+//   u_k       px scale of the gap and the corner radius (0 = 1)
 // Output is straight alpha. Whether cluster-render blends effect layers as
 // straight or premultiplied alpha is not confirmed yet: check the edges on the car.
 precision mediump float;
@@ -30,9 +34,11 @@ uniform float u_highAt;
 uniform vec4 u_track;
 uniform float u_flash;
 uniform vec2 u_skip;
+uniform float u_k;
 
 void main() {
-    float gapPx = 3.0;
+    float k = u_k > 0.0 ? u_k : 1.0;
+    float gapPx = 3.0 * k;
     float px = v_uv.x * u_size.x;
     float slot = u_size.x / u_segs;                 // px per segment incl. gap
     float local = px;                               // px from where the fill starts
@@ -46,11 +52,12 @@ void main() {
     float segW = slot - gapPx;
     float py = v_uv.y * u_size.y;           // px from the top
 
-    // rounded-rect coverage for this segment, radius 2px, 1px soft edge
+    // rounded-rect coverage for this segment, radius 2px (times k), 1px soft edge
+    float rr = 2.0 * k;
     vec2 hs = vec2(segW, u_size.y) * 0.5;
     vec2 p = vec2(inSeg, py) - hs;
-    vec2 q = abs(p) - (hs - vec2(2.0));
-    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 2.0;
+    vec2 q = abs(p) - (hs - vec2(rr));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr;
     float cover = clamp(0.5 - d, 0.0, 1.0);
     if (inSeg > segW) cover = 0.0;
     if (cover <= 0.0) { gl_FragColor = vec4(0.0); return; }
@@ -130,6 +137,7 @@ const REVBAR = `// G20 Live Cockpit style rev bar for a cluster-render "effect" 
 //   u_max, u_value, u_shift, u_red, u_peak   rpm
 //   u_from, u_to, u_hot   rgb 0..1;  u_track, u_tick, u_fg   rgba (straight alpha)
 //   u_shiftNow   1 = at or past the shift point
+//   u_k   px scale of the marks' band and widths, the 500 rpm gaps, the needle, the ticks' offset and lengths (0 = 1)
 precision mediump float;
 varying vec2 v_uv;
 uniform vec2 u_size;
@@ -148,6 +156,7 @@ uniform vec4 u_track;
 uniform vec4 u_tick;
 uniform vec4 u_fg;
 uniform float u_shiftNow;
+uniform float u_k;
 
 vec4 over(vec4 top, vec4 under) {           // straight-alpha "top over under"
     float a = top.a + under.a * (1.0 - top.a);
@@ -156,6 +165,7 @@ vec4 over(vec4 top, vec4 under) {           // straight-alpha "top over under"
 }
 
 void main() {
+    float ks = u_k > 0.0 ? u_k : 1.0;         // px scale
     float px = v_uv.x * u_size.x;
     float py = v_uv.y * u_size.y;   // px from the top
     float bw = u_size.x - u_slant;            // bar length along the bottom edge
@@ -163,11 +173,12 @@ void main() {
     vec4 c = vec4(0.0);
 
     // marks above the bar: shift point (amber) and redline (red), at the bar's top edge
-    if (py < u_top - 2.0) {
+    float mw = max(0.6, 2.0 * ks);            // a mark's half-width
+    if (py < u_top - 2.0 * ks) {
         float ds = abs(px - (u_shift * perRpm + u_slant));
         float dr = abs(px - (u_red * perRpm + u_slant));
-        if (ds < 2.0) c = vec4(1.0, 0.76, 0.1, clamp(2.0 - ds, 0.0, 1.0));
-        if (dr < 2.0) c = vec4(u_hot, clamp(2.0 - dr, 0.0, 1.0));
+        if (ds < mw) c = vec4(1.0, 0.76, 0.1, clamp(mw - ds, 0.0, 1.0));
+        if (dr < mw) c = vec4(u_hot, clamp(mw - dr, 0.0, 1.0));
         gl_FragColor = c; return;
     }
 
@@ -181,7 +192,7 @@ void main() {
         // slanted 3 px gap every 500 rpm
         float seg = floor(rpm / 500.0);
         float dGap = abs(s - floor(rpm / 500.0 + 0.5) * 500.0 * perRpm);
-        float gap = rpm > 250.0 && rpm < u_max - 250.0 ? clamp(dGap - 1.0, 0.0, 1.0) : 1.0;
+        float gap = rpm > 250.0 && rpm < u_max - 250.0 ? clamp(dGap - 1.0 * ks, 0.0, 1.0) : 1.0;
         vec4 bar;
         if (rpm <= u_value) {
             float f = clamp((seg * 500.0 + 250.0) / u_shift, 0.0, 1.0);
@@ -194,25 +205,26 @@ void main() {
         if (u_peak > u_value + 60.0) {
             float dp = abs(s - u_peak * perRpm);
             vec3 pc = u_peak >= u_shift ? u_hot : mix(u_from, u_to, clamp(u_peak / u_shift, 0.0, 1.0));
-            c = over(vec4(pc, clamp(1.5 - dp, 0.0, 1.0) * inside), c);
+            c = over(vec4(pc, clamp(max(0.6, 1.5 * ks) - dp, 0.0, 1.0) * inside), c);
         }
         // needle: the bright leading edge of the fill
         if (u_value > 50.0) {
             float dn = abs(s - min(u_value, u_max) * perRpm);
-            c = over(vec4(1.0, 1.0, 1.0, clamp(2.5 - dn, 0.0, 1.0) * clamp(by + 2.5, 0.0, 1.0) * clamp(u_barH - by + 2.5, 0.0, 1.0)), c);
+            float nw = max(0.6, 2.5 * ks);
+            c = over(vec4(1.0, 1.0, 1.0, clamp(nw - dn, 0.0, 1.0) * clamp(by + nw, 0.0, 1.0) * clamp(u_barH - by + nw, 0.0, 1.0)), c);
         }
         gl_FragColor = c; return;
     }
 
     // scale ticks under the bar: every 500 rpm, longer every 1000, red from the redline
-    float ty = by - u_barH - 4.0;
+    float ty = by - u_barH - 4.0 * ks;
     if (ty >= 0.0) {
         float rpm = px / perRpm;
         float k = floor(rpm / 500.0 + 0.5);
         float d = abs(px - k * 500.0 * perRpm);
         bool major = mod(k, 2.0) < 0.5;
-        float len = major ? 10.0 : 5.0;
-        float hw = major ? 1.25 : 0.75;
+        float len = (major ? 10.0 : 5.0) * ks;
+        float hw = max(0.6, (major ? 1.25 : 0.75) * ks);
         float a = clamp(hw + 0.5 - d, 0.0, 1.0) * (ty <= len ? 1.0 : 0.0);
         vec4 tc = k * 500.0 >= u_red ? vec4(u_hot, 1.0) : (major ? u_fg : u_tick);
         c = vec4(tc.rgb, tc.a * a);
@@ -228,7 +240,8 @@ const LIGHTS = `// Shift lights for a cluster-render "effect" layer (GLSL ES 1.0
 // holiday bulbs: round, coloured red, green, yellow (gold), blue in turn by their own uniforms (hud_holiday.js).
 //   u_size px, u_n count, u_lit count (0..u_n), u_tail count, u_strobe 0/1, u_green/u_yellow/u_red/u_blue rgb,
 //   u_off (alpha when off), u_skip driver camera wings: px from the layer's left (from, to) left empty, then u_n
-//   lights on each side, mirrored, filling from the outer ends in towards the gap (to <= from: one row as usual)
+//   lights on each side, mirrored, filling from the outer ends in towards the gap (to <= from: one row as usual),
+//   u_k px scale of the gap and the corner cap (0 = 1)
 precision mediump float;
 varying vec2 v_uv;
 uniform vec2 u_size;
@@ -243,9 +256,11 @@ uniform vec3 u_red;
 uniform vec3 u_blue;
 uniform float u_off;
 uniform vec2 u_skip;
+uniform float u_k;
 
 void main() {
-    float gapPx = 6.0;
+    float k = u_k > 0.0 ? u_k : 1.0;
+    float gapPx = 6.0 * k;
     float slot = (u_size.x + gapPx) / u_n;
     float px = v_uv.x * u_size.x;
     float py = v_uv.y * u_size.y;
@@ -261,7 +276,7 @@ void main() {
     if (inSeg > segW || idx >= u_n) { gl_FragColor = vec4(0.0); return; }
     vec2 hs = vec2(segW, u_size.y) * 0.5;
     vec2 p = vec2(inSeg, py) - hs;
-    float r = u_round > 0.5 ? min(hs.x, hs.y) : min(4.0, hs.y);
+    float r = u_round > 0.5 ? min(hs.x, hs.y) : min(4.0 * k, hs.y);
     if (u_round > 0.5) hs = vec2(r);
     p = vec2(inSeg, py) - vec2(segW, u_size.y) * 0.5;
     vec2 q = abs(p) - (hs - vec2(r));
@@ -984,13 +999,14 @@ const GMETER = `// A G-meter for a cluster-render "effect" layer (GLSL ES 1.00):
 // each of 48 directions, as an outline round a faint fill), a fading trail of the last moments, and the dot,
 // white (u_c1), then amber from 0.5 g, then red (u_c3) from 0.8 g (pinned to the bezel past u_geo.z). Positions in g
 // as drawn: + x right, + y down (hud.js maps the car's signs).
-// 14 uniform vectors (HUD rule: 20 at most; it was 32 before Nov 13 2026): scalars packed into vec4s, the amber and
+// 16 uniform vectors declared (HUD rule: 20 at most; it was 32 before Nov 13 2026): scalars packed into vec4s, the amber and
 // its two thresholds are constants here, and the envelope is an R8 asset instead of 12 vec4s:
 //   u_geo       layer w, h px, range u_max g, ring step g
 //   u_dot       the dot's g (x, y), trail points in use (0..16), envelope on (0 / 1)
 //   u_trail[i]  two trail points (x, y, x, y), newest first (sent with type vec4)
 //   u_env       64 x 1 R8 asset: texel k (0..47) = sector k's radius / u_max, sector k centred on k * 7.5 degrees
 //               counter-clockwise from + x; read at texel centres, so nearest or bilinear sampling reads the same
+//   u_k         px scale of the bezel's insets, the scale's inset, the ticks' reach and the crosshair's gap (0 = 1)
 // The loops have constant bounds and the arrays are indexed by the loop counter only, as GLSL ES 1.00 requires.
 // The dial fills the smaller side of the layer. v_uv (0,0) is the top-left.
 precision mediump float;
@@ -1003,6 +1019,7 @@ uniform vec3 u_c3;
 uniform vec3 u_envC;
 uniform vec4 u_trail[8];
 uniform sampler2D u_env;
+uniform float u_k;
 
 const float TAU = 6.2831853;
 const vec3 AMBER = vec3(1.0, 0.6901961, 0.1568627);      // [255, 176, 40]: the dot between 0.5 and 0.8 g
@@ -1030,19 +1047,20 @@ vec4 over(vec4 top, vec4 under) {
 void main() {
     vec2 size = u_geo.xy;
     float u_max = u_geo.z, u_step = u_geo.w;
+    float ks = u_k > 0.0 ? u_k : 1.0;                    // px scale of the dial's own lengths
     vec2 p = vec2(v_uv.x - 0.5, 0.5 - v_uv.y) * size;     // px from the centre, +y up
-    float R = min(size.x, size.y) * 0.5 - 2.0;
+    float R = min(size.x, size.y) * 0.5 - 2.0 * ks;
     float d = length(p);
     if (d > R + 1.5) { gl_FragColor = vec4(0.0); return; }
-    float k = (R - 5.0) / u_max;                           // px per g (the scale ends inside the bezel)
+    float k = (R - 5.0 * ks) / u_max;                      // px per g (the scale ends inside the bezel)
     vec4 col = vec4(0.0);
     // the bezel and its ticks (longer at 12, 3, 6 and 9 o'clock)
-    float bez = clamp(1.8 - abs(d - (R - 1.0)), 0.0, 1.0);
+    float bez = clamp(max(0.6, 1.8 * ks) - abs(d - (R - 1.0 * ks)), 0.0, 1.0);
     float ang = atan(p.y, p.x);
     float t30 = abs(fract(ang / (TAU / 12.0) + 0.5) - 0.5) * (TAU / 12.0) * d;   // px from the nearest tick line
     float t90 = abs(fract(ang / (TAU / 4.0) + 0.5) - 0.5) * (TAU / 4.0) * d;
-    float tick = d > R - 9.0 ? clamp(1.3 - t30, 0.0, 1.0) * 0.8 : 0.0;
-    if (d > R - 15.0) tick = max(tick, clamp(1.6 - t90, 0.0, 1.0));
+    float tick = d > R - 9.0 * ks ? clamp(max(0.6, 1.3 * ks) - t30, 0.0, 1.0) * 0.8 : 0.0;
+    if (d > R - 15.0 * ks) tick = max(tick, clamp(max(0.6, 1.6 * ks) - t90, 0.0, 1.0));
     col = vec4(u_line.rgb, u_line.a * max(bez, tick));
     // rings every u_step g; the 0.5 g ones brighter
     for (int i = 1; i <= 10; i++) {
@@ -1053,8 +1071,9 @@ void main() {
         col = max(col, vec4(u_line.rgb, u_line.a * c));
     }
     // the crosshair, with a gap round the centre
-    float cx = clamp(1.2 - abs(p.x), 0.0, 1.0), cy = clamp(1.2 - abs(p.y), 0.0, 1.0);
-    if (d > 6.0) col = max(col, vec4(u_line.rgb, u_line.a * 0.4 * max(cx, cy)));
+    float chw = max(0.6, 1.2 * ks);
+    float cx = clamp(chw - abs(p.x), 0.0, 1.0), cy = clamp(chw - abs(p.y), 0.0, 1.0);
+    if (d > 6.0 * ks) col = max(col, vec4(u_line.rgb, u_line.a * 0.4 * max(cx, cy)));
     // the grip envelope: radius between the two nearest sectors
     if (u_dot.w > 0.5) {
         float f = fract(ang / TAU + 1.0) * 48.0;

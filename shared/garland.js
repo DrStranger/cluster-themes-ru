@@ -13,9 +13,13 @@
  * own HUD area. Where a widget is in the way the string stops and starts again past it (split); when the top is too
  * tight the bulbs get smaller (down to about half) or the string hangs a little lower. Too little room: no string.
  *
+ * The HUD's size (docs/F_SERIES_HUD.md): opts.geo is the HUD's geometry (visible.js hudGeometry: its visible window
+ * and BMW's own items) and opts.k the layout's px scale; the string hangs along that window's top, keeps off those items,
+ * and its HUD sizes (bulbs, swags, spacing, pads) are times k. Without geo it is the 800x480 HUD at k 1, as before.
+ *
  * Plain Node 8 (the car's 8.16.2): no optional chaining, no ??, no dependencies but visible.js.
  *
- *   place(target, shown, opts)     the garland widgets for a layout ([] for none); opts { camera, colors, cost }
+ *   place(target, shown, opts)     the garland widgets for a layout ([] for none); opts { camera, colors, cost, geo, k }
  *   paint(w, lvl, rect)             RGBA pixels of widget w (rect in widget px, null = all) at bulb levels lvl
  *   Twinkle                         per widget: step(now, standing) -> the bulbs that changed; rects(list)
  */
@@ -41,19 +45,44 @@ const LAYERS_ALL = 28;          // a layout with its string stays within this ma
 
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 
-/** The string's top line (where it hangs from) at x. */
-function topY(target, x) {
-    return target === 'panel' ? visible.hoodY(x) + SIZE.panel.margin : visible.HUD_WINDOW.y + SIZE[target].margin;
+// the HUD's lengths (px) that follow the layout's k; pad and wire stay at least 1
+const HUD_LENGTHS = ['sag', 'swag', 'sp', 'bl', 'bw', 'capH', 'capW', 'wire', 'glow', 'margin', 'minSpan', 'pad'];
+
+/**
+ * Where a string of `kind` ('panel', 'hud', 'micro') hangs: { kind, P (its sizes), top(x) (the line it hangs from),
+ * lim [x0, y0, x1, y1] (what its boxes stay within), bmw (BMW's own HUD boxes) and bmwPad, full (half the target: a backdrop),
+ * gap, apart (fit's spacing) }. opts.geo / opts.k: the HUD's geometry and the layout's px scale (see the header).
+ */
+function geomOf(kind, opts) {
+    const o = opts || {};
+    if (kind === 'panel') {
+        return { kind, P: SIZE.panel, top: (x) => visible.hoodY(x) + SIZE.panel.margin, lim: [0, 0, 1920, 720], bmw: [], bmwPad: 0, full: 1920 * 720 / 2, gap: 30, apart: 140 };
+    }
+    const g = o.geo, k = isNum(o.k) && o.k > 0 ? o.k : 1;
+    const win = g && g.window ? g.window : visible.HUD_WINDOW;
+    const P = Object.assign({}, SIZE[kind]);
+    if (k !== 1) HUD_LENGTHS.forEach((key) => { P[key] = P[key] * k; });
+    P.wire = Math.max(1, P.wire); P.pad = Math.max(1, P.pad); P.margin = Math.max(1, P.margin);
+    P.x0 = win.x + 4; P.x1 = win.x + win.w - 4; P.bottom = win.y + win.h - 2;
+    const size = g && Array.isArray(g.size) ? g.size : [800, 480];
+    const bmw = g && Array.isArray(g.bmw) ? g.bmw.map((b) => b.box) : [visible.HUD_BMW];
+    // BMW's items: padded as everything else, or by the geometry's margin when that is more (480x240: 6 px)
+    const bmwPad = Math.max(P.pad, g && isNum(g.margin) ? g.margin : 0);
+    return { kind, P, top: () => win.y + P.margin, lim: [win.x, win.y, win.x + win.w, win.y + win.h], bmw, bmwPad, full: size[0] * size[1] / 2,
+        gap: 12 * k, apart: 40 * k };
 }
 
 /** Height a string needs below its top line at scale s (sag, socket, bulb, a little glow). */
 function need(P, s) { return P.tight ? P.sag + P.capH + P.bl + 0.5 : (P.sag + P.capH + P.bl + P.glow * 0.8) * s + 2; }
 
-/** What the string must stay off: [x0, y0, x1, y1] boxes, padded. */
-function obstacles(target, shown, camera) {
-    const P = SIZE[target], full = (target === 'panel' ? 1920 * 720 : 800 * 480) / 2, out = [];
+/** What the string must stay off: [x0, y0, x1, y1] boxes, padded. opts: { geo, k } on the HUD (see the header). */
+function obstacles(target, shown, camera, opts) {
+    return obstaclesOf(geomOf(target, opts), shown, camera);
+}
+function obstaclesOf(G, shown, camera) {
+    const P = G.P, full = G.full, out = [];
     const add = (x0, y0, x1, y1) => out.push([x0 - P.pad, y0 - P.pad, x1 + P.pad, y1 + P.pad]);
-    const panel = target === 'panel';
+    const panel = G.kind === 'panel';
     (shown || []).forEach((w) => {
         if (!w || w.type === 'garland') return;
         if (w.type === 'revarc' && Array.isArray(w.center) && isNum(w.r)) {
@@ -109,7 +138,7 @@ function obstacles(target, shown, camera) {
         });
     });
     if (panel && camera) add(visible.CAMERA[0], visible.CAMERA[1], visible.CAMERA[2], visible.CAMERA[3]);
-    if (!panel) add(visible.HUD_BMW[0], visible.HUD_BMW[1], visible.HUD_BMW[2], visible.HUD_BMW[3]);
+    if (!panel) G.bmw.forEach((b) => out.push([b[0] - G.bmwPad, b[1] - G.bmwPad, b[2] + G.bmwPad, b[3] + G.bmwPad]));
     // on the cluster the string is hung the same on both sides (Nov 22 2026: one-sided stubs looked broken): whatever
     // is in the way on one side keeps the string off the other side too
     if (panel) out.slice().forEach((o) => out.push([1920 - o[2], o[1], 1920 - o[0], o[3]]));
@@ -133,11 +162,11 @@ function pathPoints(path, arcs, step) {
 }
 
 /** Runs of free columns [x0, x1] for a band of height h starting off px under the top line. */
-function spans(target, obs, h, off) {
-    const P = SIZE[target], out = [];
+function spans(G, obs, h, off) {
+    const P = G.P, out = [];
     let start = null, last = null;
     for (let x = P.x0; x <= P.x1; x += STEP) {
-        const slack = P.tight ? 1 : 2, y0 = topY(target, x) + off - slack, y1 = y0 + h + slack;
+        const slack = P.tight ? 1 : 2, y0 = G.top(x) + off - slack, y1 = y0 + h + slack;
         let free = y1 <= P.bottom;
         for (let i = 0; free && i < obs.length; i++) {
             const o = obs[i];
@@ -155,13 +184,16 @@ function spans(target, obs, h, off) {
  * left are filled with smaller ones (down to 60 % of the biggest used, and only well away from a bigger stretch), each
  * stretch a little apart from the others.
  */
-function fit(target, obs, deep) {
-    const P = SIZE[target], taken = [], gap = target === 'panel' ? 30 : 12, apart = target === 'panel' ? 140 : 40;
+function fit(target, obs, deep, opts) {
+    return fitOf(geomOf(target, opts), obs, deep);
+}
+function fitOf(G, obs, deep) {
+    const P = G.P, taken = [], gap = G.gap, apart = G.apart;
     // deep: a theme that fills the top edge (M view) gets its string lower down, between its scales under the M stripes
     const offs = deep ? P.offs.concat([60, 72, 84, 96, 108, 120]) : P.offs;
     P.scales.forEach((s) => {
         if (taken.length && s < taken[0][2] * 0.6) return;
-        offs.forEach((off) => spans(target, obs, need(P, s), off).forEach((r) => {
+        offs.forEach((off) => spans(G, obs, need(P, s), off).forEach((r) => {
             // what of r is not taken yet (and keeps clear of the stretches already placed)
             let pieces = [[r[0], r[1]]];
             taken.forEach((t) => {
@@ -184,11 +216,11 @@ function fit(target, obs, deep) {
 }
 
 /** One stretch of string over [x0, x1]: the wire (points) and the bulbs, in target px. */
-function stretch(target, x0, x1, s, off, first) {
-    const P = SIZE[target];
+function stretch(G, x0, x1, s, off, first) {
+    const P = G.P;
     const n = Math.max(1, Math.round((x1 - x0) / (P.swag * s)));
     const hang = [];
-    for (let i = 0; i <= n; i++) { const x = x0 + (x1 - x0) * i / n; hang.push([x, topY(target, x) + off]); }
+    for (let i = 0; i <= n; i++) { const x = x0 + (x1 - x0) * i / n; hang.push([x, G.top(x) + off]); }
     const sag = P.sag * s, wire = [], bulbs = [];
     const at = (k, t) => {
         const a = hang[k], b = hang[k + 1];
@@ -221,23 +253,23 @@ function stretch(target, x0, x1, s, off, first) {
  * connection has the room, the stretches share one image layer (their union box: more pixels, one layer).
  */
 function place(target, shown, opts) {
-    if (!SIZE[target] || !opts || !opts.colors) return [];
+    if (!SIZE[target] || target === 'micro' || !opts || !opts.colors) return [];
     const deep = target === 'panel' && (shown || []).some((w) => w && w.type === 'mview');
-    let f = fit(target, obstacles(target, shown, !!opts.camera), deep), kind = target;
+    let G = geomOf(target, opts);
+    let f = fitOf(G, obstaclesOf(G, shown, !!opts.camera), deep);
     if (target === 'hud') {
         // the fairy lights when the full-size string gets less than half as much of the window's top
-        const m = fit('micro', obstacles('micro', shown, false)), len = (q) => (q ? q.len : 0);
-        if (m && len(m) > 2 * len(f)) { kind = 'micro'; f = m; }
+        const GM = geomOf('micro', opts);
+        const m = fitOf(GM, obstaclesOf(GM, shown, false)), len = (q) => (q ? q.len : 0);
+        if (m && len(m) > 2 * len(f)) { G = GM; f = m; }
     }
     if (!f) return [];
-    const P = SIZE[kind], parts = [];
-    const lim = target === 'panel' ? [0, 0, 1920, 720]
-        : [visible.HUD_WINDOW.x, visible.HUD_WINDOW.y, visible.HUD_WINDOW.x + visible.HUD_WINDOW.w, visible.HUD_WINDOW.y + visible.HUD_WINDOW.h];
+    const P = G.P, parts = [], lim = G.lim;
     let first = 0;
     f.spans.forEach((r) => {
         // a stretch from the first to the last free column, its ends a little in from the obstacles
         const s = r[2], glowR = P.glow * s * GLOW_R;
-        const st = stretch(kind, r[0] + 4, r[1] - 4, s, r[3], first);
+        const st = stretch(G, r[0] + 4, r[1] - 4, s, r[3], first);
         first += st.bulbs.length;
         if (!st.bulbs.length) return;
         // its box: the wire, the bulbs and their glow, kept within the free columns (and on the HUD the window)

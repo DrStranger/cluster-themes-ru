@@ -8,6 +8,14 @@
  * the engine picks it up without a restart. The engines have data folders of their own (data/panel, data/hud), so
  * an edit reaches only the one it is for. Which layout shows is the "hudLayout"
  * setting. Every layout is checked before use; a bad one is refused with the reason.
+ *
+ * Sized layouts (the F-series 480x240 HUD, docs/F_SERIES_HUD.md 5): <name>@<W>x<H>.json, hand-made in that target's
+ * px, with "size": [W, H]; the data folder's wins over the built-in one. They are never theme names (a name has no
+ * "@"): the engine asks for one by the layout's name and the HUD's size from cluster-render's hello (hud_fit.js).
+ *   load(name)                the design-size layout (a file whose "size" is another one is refused)
+ *   loadSized(name, size)     the <name>@WxH layout checked for that size, null when there is none
+ *   sizedFile(name, size)     { where: 'data' | 'builtin', file: '<name>@WxH.json' } or null (not read)
+ * Optional layout keys: "size" [W, H] (must be the size it is checked for) and "k" (0.25..2, the shaders' px scale).
  */
 const fs = require('fs');
 const path = require('path');
@@ -49,6 +57,9 @@ const TYPES = {
     nav: [],
 };
 const CLASSES = ['ambient', 'content', 'overlay', 'alert'];
+// a layout's name: never an "@" (a sized file's suffix is ours, not part of the name)
+const NAME = /^[a-z0-9_-]+$/i;
+const sameSize = (a, b) => Array.isArray(a) && Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
 
 class Layouts {
     /**
@@ -65,9 +76,9 @@ class Layouts {
         this._watch();
     }
 
-    /** The layout called `name`, checked; throws with the reason when it can't be used. */
+    /** The layout called `name`, checked for the design size; throws with the reason when it can't be used. */
     load(name) {
-        if (!/^[a-z0-9_-]+$/i.test(String(name))) throw new Error('bad layout name "' + name + '"');
+        if (!NAME.test(String(name))) throw new Error('bad layout name "' + name + '"');
         const own = path.join(this.dir, name + '.json');
         let raw;
         if (fs.existsSync(own)) {
@@ -95,11 +106,65 @@ class Layouts {
         return raw;
     }
 
-    _validate(p, name) {
+    /** Whether the data folder has its own <name>.json (an override of the design-size layout). */
+    ownFile(name) {
+        return NAME.test(String(name)) && fs.existsSync(path.join(this.dir, name + '.json'));
+    }
+
+    /** '<name>@WxH.json' and where it is (the data folder's first), or null when neither has one. Not read. */
+    sizedFile(name, size) {
+        const key = visible.sizeKey(size);
+        if (!NAME.test(String(name)) || !key) return null;
+        const file = name + '@' + key + '.json';
+        if (fs.existsSync(path.join(this.dir, file))) return { where: 'data', file };
+        let builtin = false;
+        try { builtin = this.data.has ? !!this.data.has('layouts/' + file) : false; } catch (e) { builtin = false; }
+        return builtin ? { where: 'builtin', file } : null;
+    }
+
+    /**
+     * The layout `name` made for a target of `size` ([w, h]): <data>/layouts/<name>@WxH.json, else the built-in one,
+     * checked for that size (it must say "size": [w, h]); null when there is none. Throws like load().
+     */
+    loadSized(name, size) {
+        if (!NAME.test(String(name))) throw new Error('bad layout name "' + name + '"');
+        const where = this.sizedFile(name, size);
+        if (!where) return null;
+        let raw;
+        if (where.where === 'data') {
+            try {
+                raw = JSON.parse(fs.readFileSync(path.join(this.dir, where.file), 'utf8'));
+            } catch (e) {
+                throw new Error('layouts/' + where.file + ' is not valid JSON (' + e.message + ')');
+            }
+        } else {
+            raw = this.data.json('layouts/' + where.file);
+            if (!raw || !Object.keys(raw).length) return null;
+        }
+        this._validate(raw, name, size);
+        if (!sameSize(raw.size, size)) throw new Error('layout "' + name + '": ' + where.file + ' needs "size": [' + size[0] + ', ' + size[1] + ']');
+        if (!this._warned) this._warned = new Set();
+        visible.check(raw.widgets, this.target, size).forEach((w) => {
+            const line = 'layout "' + name + '" (' + where.file + '): ' + w;
+            if (this._warned.has(line)) return;
+            this._warned.add(line);
+            this.log.warn(line);
+        });
+        return raw;
+    }
+
+    /** Checks a layout for a target of `size` (default the design size); throws with the reason. */
+    _validate(p, name, size) {
+        const sz = Array.isArray(size) && size.length >= 2 ? size : this.size;
         const bad = (why) => { throw new Error('layout "' + name + '": ' + why); };
         if (!p || typeof p !== 'object') bad('not an object');
         if (p.schemaVersion !== 2) bad('schemaVersion must be 2 (got ' + p.schemaVersion + ')');
         if (!Array.isArray(p.widgets)) bad('missing widgets array');
+        if (p.size !== undefined) {
+            if (!(Array.isArray(p.size) && p.size.length === 2 && p.size.every((n) => Number.isInteger(n) && n > 0))) bad('"size" must be [width, height] in px');
+            if (!sameSize(p.size, sz)) bad('this layout is for ' + p.size[0] + 'x' + p.size[1] + ', not the ' + sz[0] + 'x' + sz[1] + ' display');
+        }
+        if (p.k !== undefined && !(typeof p.k === 'number' && isFinite(p.k) && p.k >= 0.25 && p.k <= 2)) bad('"k" must be a number 0.25..2');
         if (p.slots !== undefined) {
             if (!Array.isArray(p.slots)) bad('"slots" must be a list');
             p.slots.forEach((sl, i) => {
@@ -115,7 +180,7 @@ class Layouts {
             ids[w.id] = true;
             if (!TYPES[w.type]) bad(at + ' has unknown type "' + w.type + '"');
             ['x', 'y', 'w', 'h'].forEach((k) => { if (typeof w[k] !== 'number' || w[k] < 0) bad(at + ' needs a number ' + k); });
-            if (w.x + w.w > this.size[0] || w.y + w.h > this.size[1]) bad(at + ' runs off the ' + this.size[0] + 'x' + this.size[1] + ' display');
+            if (w.x + w.w > sz[0] || w.y + w.h > sz[1]) bad(at + ' runs off the ' + sz[0] + 'x' + sz[1] + ' display');
             if (w.class && CLASSES.indexOf(w.class) < 0) bad(at + ' has unknown class "' + w.class + '"');
             if (w.exclusive) bad(at + ' sets exclusive, which would hide everything under it (the CarPlay / Android Auto map too)');
             if (w.conn !== undefined && !(Number.isInteger(w.conn) && w.conn >= 0 && w.conn <= 3)) bad(at + ' "conn" must be 0..3 (the connection to cluster-render)');

@@ -32,6 +32,11 @@
  * - Flags protocol mistakes (bad sizes, unknown refs, ops before hello) in
  *   the log instead of silently drawing something.
  *
+ * - BENCH_HUD=800x480 (default) or 480x240: the size of target hud, as cluster-render says it in its hello
+ *   ("hud:480x240,map:1088x480,panel:1920x720"): a G-series HUD (800x480, slot 0x323) or the F-series HUD of an F40
+ *   (480x240, slot 0x373; docs/F_SERIES_HUD.md). POST /api/bench/hud {size} switches it live: like cluster-render when
+ *   it moves the HUD, the bench closes every client with anything on hud (or with nothing yet after its hello), and
+ *   they connect again with the new size in their hello. The value lives until the server stops.
  * - BENCH_HOST_LAYERS=1: the hello says host_layers 1 and the bench takes "host" with "into" and "unhost" (PROTOCOL.md
  *   "Hosting from layers", cluster-render 0.8.2): a host is live while a layer of its connection is drawn over its rect,
  *   and the bench sends the "hosting" and "host" events. With WAZE_STATUS set it writes "hosted" (1 or 0) next to that
@@ -61,8 +66,12 @@ if (OWN_WAZE) {
 }
 if (process.env.BENCH_HOST_LAYERS === undefined) process.env.BENCH_HOST_LAYERS = '1';
 // What the driver sees of each target (hood curve, BMW's gear box and belt light, the HUD window):
-// one source of truth, shared with the app's layout check. The page gets it in the 'hello' event.
-const visible = require('../shared/visible');
+// one source of truth, shared with the app's layout check. The page gets it in the 'hello' event. Read again on each
+// app start (startApp), so an edit of shared/visible.js shows without restarting the bench.
+const VISIBLE = path.join(__dirname, '..', 'shared', 'visible.js');
+let visible = require(VISIBLE);
+// the HUD's window and BMW's own items at any hello size (visible.hudGeometry, or the contract's copy until it has one)
+const hudgeo = require('./studio/lib/hudgeo');
 // what each effect shader asks of the KOMBI's GPU against shaders that ran or failed on cars (tools/shader_budget.js)
 const shaderBudget = require('../tools/shader_budget');
 
@@ -95,6 +104,19 @@ if (!fs.existsSync(path.join(APP_DIR, 'app.json'))) { console.error('no app ' + 
 const DATA_DIR = path.join(__dirname, '.data', APP_ID);   // the app's data/ on the bench (settings.json; panel/ and hud/ per engine)
 const STAGE = path.join(ROOT, 'dist', APP_ID);
 const TARGETS = { hud: [800, 480], map: [1088, 480], panel: [1920, 720] };
+// BENCH_HUD: the HUD's size in the hello (a G-series HUD or the F40's); POST /api/bench/hud changes it live
+// a lookup without Object.prototype under it: 'toString' or '__proto__' is not a size
+const HUD_SIZES = Object.assign(Object.create(null), { '800x480': [800, 480], '480x240': [480, 240] });
+const hudSizeOk = (v) => typeof v === 'string' && Object.prototype.hasOwnProperty.call(HUD_SIZES, v);
+{
+    const want = process.env.BENCH_HUD === undefined || process.env.BENCH_HUD === '' ? '800x480' : process.env.BENCH_HUD;
+    if (!hudSizeOk(want)) { console.error('BENCH_HUD must be 800x480 or 480x240'); process.exit(2); }
+    TARGETS.hud = HUD_SIZES[want].slice();
+}
+const hudKey = () => TARGETS.hud[0] + 'x' + TARGETS.hud[1];
+const hudGeo = () => hudgeo.geometry(visible, TARGETS.hud);
+/** The hello's targets as cluster-render words them (server.cpp: "name:WxH" joined by commas). */
+const targetsText = () => Object.keys(TARGETS).map((t) => t + ':' + TARGETS[t][0] + 'x' + TARGETS[t][1]).join(',');
 const CLASSES = ['ambient', 'content', 'overlay', 'alert'];
 const MAX_MSG = 5529664;
 // The car runs Node 8.16.2, so run the app on that by default when it's in the drive cache.
@@ -135,6 +157,7 @@ let nextConn = 1;
 // hosting from layers (BENCH_HOST_LAYERS=1): the map's host { conn, sock, app, m, state, reason }, one at most
 const HOST_LAYERS = process.env.BENCH_HOST_LAYERS === '1';
 const renderSocks = new Map();   // conn -> socket, for the "host" event every client gets
+const renderSt = new Map();      // conn -> { conn, app, hello, closing }: who it is (closing the HUD's clients on a size switch)
 let mapHost = null;
 const HOSTED_FILE = process.env.WAZE_STATUS ? path.join(path.dirname(process.env.WAZE_STATUS), 'hosted') : null;
 function hostEval() {
@@ -169,10 +192,12 @@ function hostEnd(why) {
     if (live) hostBroadcast(null);
 }
 
-/** The visibility warnings for one layer's rect on its target (the same check layouts.js runs per widget). */
+/** The visibility warnings for one layer's rect on its target (the same check layouts.js runs per widget), the HUD's
+ *  at its size now (visible.check(..., 'hud', TARGETS.hud)). */
 function layerWarnings(l) {
-    return visible.check([{ id: '#' + l.ref, x: l.x, y: l.y, w: l.w, h: l.h }], l.target === 'panel' ? 'panel' : 'hud')
-        .map((w) => w.replace(/^#\d+: /, ''));
+    const r = [{ id: '#' + l.ref, x: l.x, y: l.y, w: l.w, h: l.h }];
+    const lines = l.target === 'panel' ? visible.check(r, 'panel') : hudgeo.items(visible, r, 'hud', TARGETS.hud).map((i) => i.text);
+    return lines.map((w) => w.replace(/^#\d+: /, ''));
 }
 // cut-outs (cluster-render 0.8.19+, PROTOCOL.md "Cut-outs"): a window through every layer on a target, where BMW's own
 // picture (the stock backdrop) shows. BENCH_CUTOUT=0: a service without them (its hello says nothing, the op is unknown)
@@ -195,10 +220,20 @@ function sceneMeta() {
         state: l.state, reason: l.reason, warnings: l.kind === 'asset' ? [] : layerWarnings(l),
     }));
 }
+/** What the pages draw the car view from: HUD_WINDOW and HUD_BMW (the union of BMW's items) as before, at the HUD's
+ *  size now, plus BMW's items one by one, the free zones, whether the numbers are estimates, the size and the margin. */
+function geometryMsg() {
+    const g = hudGeo();
+    return { HOOD: visible.HOOD, BELT: visible.BELT, HUD_WINDOW: g.window, HUD_BMW: g.column, CAMERA: visible.CAMERA,
+        HUD_BMW_BOXES: g.bmw || [], HUD_FREE: g.free || [], HUD_ESTIMATED: !!g.estimated, HUD_SIZE: TARGETS.hud.slice(), HUD_MARGIN: g.margin || 0 };
+}
+const hudInfo = () => ({ size: TARGETS.hud.slice(), key: hudKey(), estimated: !!hudGeo().estimated });
 function helloMsg() {
     return { t: 'hello', targets: TARGETS, view: appView(), views: appViews(), app: APP_ID, cap: layerCap, pixelCap: PIXEL_BYTES, layerTotal: TOTAL_LAYERS,
-        geometry: { HOOD: visible.HOOD, BELT: visible.BELT, HUD_WINDOW: visible.HUD_WINDOW, HUD_BMW: visible.HUD_BMW, CAMERA: visible.CAMERA } };
+        geometry: geometryMsg(), hud: hudInfo() };
 }
+/** The SSE 'hud' event: the HUD's size changed (POST /api/bench/hud), or the burst for a page that just connected. */
+function hudMsg() { return Object.assign({ t: 'hud' }, hudInfo(), { targets: TARGETS, geometry: geometryMsg() }); }
 let sceneTimer = null;
 function sceneChanged() {
     if (mapHost) setImmediate(hostEval);
@@ -248,8 +283,9 @@ function writeEv(sock, obj) {
 
 const renderServer = net.createServer((sock) => {
     const conn = nextConn++;
-    const st = { conn, app: '?', hello: false, buf: Buffer.alloc(0) };
+    const st = { conn, app: '?', hello: false, closing: false, buf: Buffer.alloc(0) };
     renderSocks.set(conn, sock);
+    renderSt.set(conn, st);
     const bad = (why) => { log('error', 'protocol [' + st.app + ']: ' + why); };
     const refuse = (op, ref, reason) => { bad(op + ' ref ' + ref + ': ' + reason); writeEv(sock, { ev: 'error', op, ref, reason }); };
 
@@ -273,6 +309,7 @@ const renderServer = net.createServer((sock) => {
         layers.forEach((l, k) => { if (l.conn === conn) { layers.delete(k); n++; } });
         log('info', 'renderer: ' + st.app + ' disconnected, dropped its ' + n + ' layer(s)');
         renderSocks.delete(conn);
+        renderSt.delete(conn);
         cuts.forEach((c, k) => { if (c.conn === conn) cuts.delete(k); });   // a client's cut-outs go with its connection
         if (mapHost && mapHost.conn === conn) hostEnd('client gone');
         sceneChanged();
@@ -294,10 +331,12 @@ const renderServer = net.createServer((sock) => {
             st.app = m.app || '?';
             if (m.proto !== 1) bad('hello proto ' + m.proto + ', service speaks 1');
             log('info', 'renderer: hello from ' + st.app + ' (proto ' + m.proto + ')');
-            writeEv(sock, Object.assign({ ev: 'hello', backend: 'bench', targets: Object.keys(TARGETS).join(',') }, HOST_LAYERS ? { host_layers: 1 } : {}, CUTOUTS ? { cutout: 1 } : {}));
+            // the targets with their sizes, as cluster-render says them (server.cpp): the HUD's is BENCH_HUD's or the live switch's
+            writeEv(sock, Object.assign({ ev: 'hello', backend: 'bench', targets: targetsText() }, HOST_LAYERS ? { host_layers: 1 } : {}, CUTOUTS ? { cutout: 1 } : {}));
             return;
         }
         if (!st.hello) return bad(m.op + ' before hello');
+        if (st.closing) return;      // closed by a HUD size switch: nothing more from it counts
         const key = conn + ':' + m.ref;
         const l = layers.get(key);
         switch (m.op) {
@@ -427,7 +466,7 @@ const renderServer = net.createServer((sock) => {
                 // the scene id lines as cluster-render 0.5.1+ writes them (the panel has its own scene): the engines read
                 // them (hud.js sceneIdsOf) and know the cluster and the HUD show at once, as on 0.9.6
                 writeEv(sock, { ev: 'status', text: 'bench: ' + layerCount() + ' layers' + (assets ? ' and ' + assets + ' asset' + (assets > 1 ? 's' : '') : '') + ' on ' + conns + ' connection(s), layer cap ' + (layerCap || 'off') + ', ' + overCap() + ' over it, pixel memory ' + mib(pixelBytes()) + ' of ' + (PIXEL_BYTES ? mib(PIXEL_BYTES) : 'unlimited') +
-                    '\ntarget panel: bench, scene 0x10004f8\ntarget hud: bench, scene 0x1000400' });
+                    '\ntarget panel: bench, scene 0x10004f8\ntarget hud: bench, scene 0x1000400' + (hudKey() === '800x480' ? '' : ' ' + hudKey() + ' (slot 0x373)') });
                 return;
             case 'host': {
                 // PROTOCOL.md "Hosting from layers": only "into" (no scene files on the bench), the map only
@@ -547,6 +586,8 @@ function build(done) {
 
 function startApp() {
     try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) { /* there */ }
+    // shared/visible.js read again (its geometry may have changed with the app); a broken one keeps the last good
+    try { delete require.cache[require.resolve(VISIBLE)]; visible = require(VISIBLE); } catch (e) { log('warn', 'bench: shared/visible.js does not load (' + e.message + '); keeping the last one'); }
     send(helloMsg());
     if (building) { buildAgain = true; return; }
     build((ok) => {
@@ -630,7 +671,41 @@ const studio = APP_ID === 'cat_clusters' ? require('./studio/routes')({
     restartApp: (why) => restartApp(why),
     settings: () => lastSettings,
     build: () => buildEv,
+    hudSize: () => TARGETS.hud.slice(),
+    hudInfo: () => Object.assign(hudInfo(), { targets: TARGETS, geometry: geometryMsg() }),
 }) : null;
+
+/**
+ * POST /api/bench/hud {size: '800x480' | '480x240'}: the HUD's size, live (docs/F_SERIES_HUD.md §11). Like cluster-render
+ * when it moves target hud to another slot (server.cpp close_clients_on), every client with a layer or an asset on hud,
+ * or that has said hello and has nothing yet, is closed; they connect again and their hello says the new size.
+ * Returns [status, body].
+ */
+function switchHud(b) {
+    const size = b && typeof b === 'object' && !Array.isArray(b) ? b.size : undefined;
+    if (!hudSizeOk(size)) return [400, { error: 'bad_request', message: 'Размер HUD: 800x480 или 480x240' }];
+    if (studio && studio.hudEditing()) return [409, { error: 'editing', message: 'Сначала закончите правку' }];
+    if (size === hudKey()) return [200, { ok: true, size, changed: false, closed: 0 }];
+    const was = hudKey();
+    TARGETS.hud = HUD_SIZES[size].slice();
+    log('info', 'bench: target hud is ' + size + ' now (was ' + was + ')' + (hudGeo().estimated ? '; its window and BMW\'s items are approximate' : ''));
+    if (studio) studio.onHudSize();          // before the clients go: a forced theme without a file for this size lets go first
+    let closed = 0;
+    renderSt.forEach((st, conn) => {
+        if (st.closing) return;
+        let onHud = false, any = false;
+        layers.forEach((l) => { if (l.conn === conn) { any = true; if (l.target === 'hud') onHud = true; } });
+        if (!onHud && !(st.hello && !any)) return;
+        st.closing = true;
+        closed++;
+        log('info', 'renderer: client ' + conn + ' (' + st.app + '): closed: target hud is ' + size + ' now; it connects again with that in its hello');
+        const sock = renderSocks.get(conn);
+        if (sock) sock.destroy();
+    });
+    send(hudMsg());
+    sceneChanged();
+    return [200, { ok: true, size, changed: true, closed }];
+}
 
 /* ---------- HTTP ---------- */
 
@@ -678,6 +753,10 @@ async function handleWeb(req, res) {
     }
     if (req.method === 'GET' && url === '/engineer') return pages.engineer(res);
     if (req.method === 'GET' && url.indexOf('/studio/') === 0) return pages.file(res, url.slice('/studio/'.length));
+    if (req.method === 'POST' && url === '/api/bench/hud') {
+        const [status, out] = switchHud(body);
+        return security.sendJson(res, status, out);
+    }
     if (url.indexOf('/api/') === 0) {
         if (!studio) return security.sendError(res, 404, 'no_studio');
         return studio.handle(req, res, url, query, body);
@@ -694,6 +773,7 @@ async function handleWeb(req, res) {
         clients.add(res);
         req.on('close', () => clients.delete(res));
         send(helloMsg(), res);
+        send(hudMsg(), res);
         logLines.forEach((e) => send(e, res));
         send({ t: 'scene', layers: sceneMeta(), pixels: pixelBytes(), cuts: Array.from(cuts.values()), bmw: bmwState() }, res);
         layers.forEach((l) => sendPixels(l, res));
@@ -791,6 +871,7 @@ renderServer.listen(SOCK, () => {
         log('info', 'bench renderer on ' + SOCK);
         log('info', 'open http://localhost:' + PORT + (studio ? ' (Cat Clusters Studio; the engineer page is /engineer)' : ''));
         if (layerCap) log('info', 'layer cap ' + layerCap + ' (BENCH_LAYER_CAP): layers past it get state waiting and are not drawn');
+        log('info', 'target hud: ' + hudKey() + (hudKey() === '800x480' ? ' (a G-series HUD; BENCH_HUD=480x240 for the F40\'s)' : ' (the F-series HUD of an F40, slot 0x373; its window and BMW\'s items are approximate)'));
         log('info', 'the service\'s limits: ' + LAYERS_PER_CLIENT + ' layers per connection, ' + TOTAL_LAYERS + ' across every connection, pixel memory ' + (PIXEL_BYTES ? mib(PIXEL_BYTES) : 'unlimited') + ' (every image counted twice)');
         if (waze) waze.start();
         else log('info', 'waze: ' + (process.env.BENCH_NO_WAZE === '1' ? 'no fake Waze (BENCH_NO_WAZE=1)' : 'WAZE_STATUS / WAZE_CTL set from outside: start bench/fake-waze.js yourself'));

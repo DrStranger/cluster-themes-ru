@@ -59,6 +59,7 @@
   <span id="appState" class="pill">app: ?</span>
   <span id="conn" class="pill">page: connecting</span>
   <label class="chk" title="Which target the stage draws: the cluster (panel), the HUD, or both, one under the other. Both engines draw all the time; this only picks what the page shows. ?view=panel|hud|both in the URL."><span>view</span> <select id="view"></select></label>
+  <label class="chk" title="The HUD's size in the bench's hello, as cluster-render says it: a G-series HUD (800x480, slot 0x323) or the F-series HUD of an F40 (480x240, slot 0x373; its window and BMW's items are approximate). Changing it closes the app's HUD connections as cluster-render does; they connect again with the new size. BENCH_HUD sets it at start."><span>HUD</span> <select id="hudSize"><option value="800x480">800x480 (G)</option><option value="480x240">480x240 (F40)</option></select></label>
   <span class="pill" id="target">target: ?</span>
   <span class="pill" id="layerCount" title="cluster-render's layer limit: 96 across every connection of every app (both engines count), 64 per connection">layers: ?</span>
   <span class="pill" id="pixels" title="cluster-render's pixel memory: 16 MiB for every image of every app together (both engines count), each image counted twice">pixels: ?</span>
@@ -229,11 +230,14 @@
     for (let i = 1; i < H.length; i++) { const a = H[i - 1], b = H[i]; if (x <= b[0]) return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]); }
     return H[H.length - 1][1];
   }
+  // labels on a HUD smaller than 800 px (the F40's 480x240) shrink with it; 12 px everywhere else
+  const labelPx = () => (view === 'hud' && VW < 800 ? Math.max(7, Math.round(12 * VW / 800)) : 12);
   function labelBox(text, x, y, color) {
-    ctx.font = '12px ui-monospace, Menlo, monospace';
-    const w = ctx.measureText(text).width + 8;
-    ctx.fillStyle = 'rgba(0,0,0,.7)'; ctx.fillRect(x, y, w, 16);
-    ctx.fillStyle = color; ctx.fillText(text, x + 4, y + 12);
+    const px = labelPx();
+    ctx.font = px + 'px ui-monospace, Menlo, monospace';
+    const w = ctx.measureText(text).width + 8 * px / 12;
+    ctx.fillStyle = 'rgba(0,0,0,.7)'; ctx.fillRect(x, y, w, Math.round(16 * px / 12));
+    ctx.fillStyle = color; ctx.fillText(text, x + 4 * px / 12, y + px);
   }
   // The car view: the parts of the target the driver can't see, drawn over the composited layers.
   function drawCarView() {
@@ -262,19 +266,21 @@
         labelBox('driver camera (newer cars)', cx0 + 4, cy1 + 4, '#ff8c1a');
       }
     } else if (view === 'hud') {
-      // only the window is visible through the windshield; mask the rest
+      // only the window is visible through the windshield; mask the rest (on the F40's 480x240 HUD: estimates)
       const w = geo.HUD_WINDOW;
       ctx.fillStyle = 'rgba(8,8,10,.78)';
       ctx.fillRect(0, 0, VW, w.y); ctx.fillRect(0, w.y + w.h, VW, VH - w.y - w.h);
       ctx.fillRect(0, w.y, w.x, w.h); ctx.fillRect(w.x + w.w, w.y, VW - w.x - w.w, w.h);
       ctx.strokeStyle = '#ff8c1a'; ctx.lineWidth = 1.5; ctx.strokeRect(w.x + .5, w.y + .5, w.w - 1, w.h - 1);
-      labelBox('visible window ' + w.x + ',' + w.y + ' ' + w.w + 'x' + w.h, w.x + 2, w.y + w.h - 18, '#ff8c1a');
-      // BMW's own speed, speed-limit sign and (Sport) rev band draw over ours here
-      if (geo.HUD_BMW) {
-        const [bx0, by0, bx1, by1] = geo.HUD_BMW;
+      labelBox('visible window ' + w.x + ',' + w.y + ' ' + w.w + 'x' + w.h + (geo.HUD_ESTIMATED === true ? ' (approximate)' : ''), w.x + 2, w.y + w.h - Math.round(18 * labelPx() / 12), '#ff8c1a');
+      // BMW's own items draw over ours here: its speed and speed-limit sign (and the X3's Sport rev band, the F40's gear letter)
+      const boxes = geo.HUD_BMW_BOXES && geo.HUD_BMW_BOXES.length ? geo.HUD_BMW_BOXES : geo.HUD_BMW ? [{ id: 'speed', name: 'speed / Sport rev band', box: geo.HUD_BMW }] : [];
+      const names = { gear: 'BMW gear', limit: 'BMW sign', bar: 'BMW bar', speed: 'BMW speed' };
+      boxes.forEach((b) => {
+        const [bx0, by0, bx1, by1] = b.box;
         ctx.setLineDash([5, 4]); ctx.strokeStyle = '#ff8c1a'; ctx.strokeRect(bx0 + .5, by0 + .5, bx1 - bx0 - 1, by1 - by0 - 1); ctx.setLineDash([]);
-        labelBox("BMW speed / Sport band", bx0 + 4, by0 + 4, '#ff8c1a');
-      }
+      });
+      boxes.forEach((b) => labelBox(b.id === 'speed' && /Sport/.test(b.name || '') ? 'BMW speed / Sport band' : names[b.id] || 'BMW ' + b.name, b.box[0] + 4, b.box[1] + 4, '#ff8c1a'));
     }
   }
   const viewEl = document.getElementById('view');
@@ -308,12 +314,24 @@
     applyView();
   }
   viewEl.addEventListener('change', () => { choice = viewEl.value; applyView(); });
+  // the HUD's size (POST /api/bench/hud): the server closes the app's HUD connections and sends 'hud' with the new size
+  const hudSizeEl = document.getElementById('hudSize');
+  hudSizeEl.addEventListener('change', () => {
+    const size = hudSizeEl.value;
+    fetch('/api/bench/hud', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ size }) })
+      .then((r) => r.json().then((j) => ({ ok: r.ok, j })))
+      .then(({ ok, j }) => { if (!ok) { addLog({ level: 'warn', text: 'bench page: HUD ' + size + ': ' + (j.message || j.error) }); showHudSize(); } })
+      .catch((e) => { addLog({ level: 'error', text: 'bench page: HUD ' + size + ': ' + (e && e.message || e) }); showHudSize(); });
+  });
+  function showHudSize() { if (targets.hud) hudSizeEl.value = targets.hud[0] + 'x' + targets.hud[1]; }
+  /** The road behind the windshield at the HUD's size (VW x VH): the horizon at 0.45 of the height, the centre line in the middle. */
   function drawRoad() {
-    const g = ctx.createLinearGradient(0, 0, 0, 480);
+    const s = VH / 480;
+    const g = ctx.createLinearGradient(0, 0, 0, VH);
     g.addColorStop(0, '#2a3340'); g.addColorStop(0.45, '#56606b'); g.addColorStop(0.46, '#2b2d30'); g.addColorStop(1, '#151618');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, 800, 480);
-    ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 4; ctx.setLineDash([30, 30]);
-    ctx.beginPath(); ctx.moveTo(400, 222); ctx.lineTo(400, 480); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH);
+    ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 4 * s; ctx.setLineDash([30 * s, 30 * s]);
+    ctx.beginPath(); ctx.moveTo(VW / 2, Math.round(VH * 222 / 480)); ctx.lineTo(VW / 2, VH); ctx.stroke(); ctx.setLineDash([]);
   }
   // a rough stand-in for BMW's own cluster: two angular gauges and the map window (416,120 1088x480, from the car photo of Nov 4)
   function drawStockCluster() {
@@ -401,7 +419,7 @@
       if (document.getElementById('outlines').checked) { ctx.setLineDash([8, 6]); ctx.strokeStyle = 'rgba(255,0,200,.8)'; ctx.lineWidth = 2; ctx.strokeRect(c.x + 1, c.y + 1, c.w - 2, c.h - 2); ctx.setLineDash([]); }
     });
     if (document.getElementById('outlines').checked) {
-      ctx.font = '11px ui-monospace, Menlo, monospace';
+      ctx.font = Math.round(11 * labelPx() / 12) + 'px ui-monospace, Menlo, monospace';
       hud.forEach((l) => {
         ctx.strokeStyle = 'rgba(79,163,255,.55)'; ctx.lineWidth = 1; ctx.strokeRect(l.x + .5, l.y + .5, l.w - 1, l.h - 1);
         ctx.fillStyle = 'rgba(79,163,255,.8)'; ctx.fillText('#' + l.conn + ':' + l.ref + ' ' + l.kind, l.x + 2, l.y - 3 < 9 ? l.y + l.h + 11 : l.y - 3);
@@ -430,7 +448,7 @@
     const firstConn = scene.length ? Math.min.apply(null, scene.map((l) => l.conn)) : 1;   // the app's own connection reads as 1
     document.getElementById('layers').innerHTML = scene.map((l) => {
       const warns = l.warnings || [];
-      const flag = warns.length ? '<td class="flag" title="' + esc(warns.join('\n')) + '">' + (warns.some((w) => /hood/.test(w)) ? 'hood ' : '') + (warns.some((w) => /gear box/.test(w)) ? 'box ' : '') + (warns.some((w) => /belt/.test(w)) ? 'belt ' : '') + (warns.some((w) => /HUD window/.test(w)) ? 'window' : '') + '</td>' : '<td></td>';
+      const flag = warns.length ? '<td class="flag" title="' + esc(warns.join('\n')) + '">' + (warns.some((w) => /hood/.test(w)) ? 'hood ' : '') + (warns.some((w) => /gear box/.test(w)) ? 'box ' : '') + (warns.some((w) => /belt/.test(w)) ? 'belt ' : '') + (warns.some((w) => /HUD window/.test(w)) ? 'window ' : '') + (warns.some((w) => /BMW's own/.test(w)) ? 'bmw' : '') + '</td>' : '<td></td>';
       const cls = l.state === 'waiting' ? ' class="waiting" title="' + esc(l.reason || 'waiting') + '"' : '';
       const what = l.kind === 'asset' ? 'asset ' + l.format : l.kind, where = l.kind === 'asset' ? l.w + 'x' + l.h + ' (not drawn)' : l.x + ',' + l.y + ' ' + l.w + 'x' + l.h;
       return '<tr' + cls + '><td title="' + esc(l.app) + '">' + (l.conn - firstConn + 1) + ':' + l.ref + (l.state === 'waiting' ? ' (waiting)' : '') + '</td><td>' + esc(l.target) + '</td><td>' + what + '</td><td>' + (l.kind === 'asset' ? '' : l.class + ' / ' + l.z) + '</td><td>' + where + '</td>' + flag + '</tr>';
@@ -475,7 +493,13 @@
       pixelCap = m.pixelCap === undefined ? pixelCap : m.pixelCap;
       if (document.activeElement !== capEl) capEl.value = m.cap || 0;
       layerTotal = m.layerTotal || layerTotal;
-      setViews(m); document.getElementById('title').textContent = 'Bench: ' + m.app;
+      setViews(m); showHudSize(); document.getElementById('title').textContent = 'Bench: ' + m.app;
+    }
+    else if (m.t === 'hud') {
+      // the HUD's size (on connect, and after a switch): its target size and the window and BMW's items at that size
+      geo = m.geometry || geo;
+      if (m.targets) targets = m.targets;
+      showHudSize(); applyView();
     }
     else if (m.t === 'scene') {
       scene = m.layers;

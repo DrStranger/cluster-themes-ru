@@ -4,6 +4,14 @@ This is the contract two implementers follow in parallel. It covers what each si
 event stream, the messages between `bench/server.js` and `bench/run-app.js`, data shapes, file names and the security
 rules. Line refs point at the code as of commit 72633f9 (Cat Clusters 0.24.0).
 
+**The HUD's size (Cat Clusters 0.25.0, `docs/F_SERIES_HUD.md` §11).** The bench's hello says the HUD's size as
+cluster-render does: 800x480 (a G-series HUD, the size the layouts without `@` are made for: the *design* size) or
+480x240 (the F-series HUD of an F40). `BENCH_HUD` sets it (§1), `POST /api/bench/hud` switches it live (§5.5). At 480x240
+the themes are their `<name>@480x240` versions in target px: hand-made files, else the engine's fit of the 800x480 one
+(the engine resolves it; the studio asks with IPC `resolve`). The constructor edits that version and saves
+`my_<name>@480x240.json` next to any `my_<name>.json`. The window and BMW's items at 480x240 are estimates (about
+±15 px): every screen says «примерно». Sections marked **(0.25.0)** below hold the additions; 800x480 behaves as before.
+
 - **(A) Backend** owns `bench/server.js`, `bench/run-app.js`, `bench/studio/routes.js`, `bench/studio/lib/*.js`,
   `bench/scenarios/*.json`, `bench/Cat Clusters Studio.command`, `/Users/cat/Projects/Own/bmw/.claude/launch.json`
   and `bench/README.md`.
@@ -19,7 +27,10 @@ previews shot from the page, shifting the clock, sliders for fine tuning, groupe
 
 1. **Car code does not change.** Nothing under `shared/`, `kit/`, `apps/` or `tools/` is edited. The bench only
    `require`s those files: `shared/visible.js`, `shared/hud_themes.js`, `shared/icons.js`, `shared/shaders.js`,
-   `shared/calibration.js` and `tools/shader_budget.js` from the server, and the built app from run-app.
+   `shared/calibration.js`, `shared/hud_fit.js` (its `PALETTE`, when the file exists) and `tools/shader_budget.js` from
+   the server, and the built app from run-app. `bench/studio/lib/hudgeo.js` gives the HUD's geometry and visibility items
+   at any size from `visible.hudGeometry` / `visible.checkItems`; a `visible.js` without them gets a copy of
+   `docs/F_SERIES_HUD.md` §2 (the same numbers and strings, checked equal on every built-in layout).
 2. **Node.** `server.js` and `bench/studio/lib/*` may use modern Node (v20 is installed). `run-app.js` must stay
    **Node 8.16.2 compatible**, because it runs on `.cache/node8` when that exists. So it may not use `?.`, `??`, object
    spread `{...x}`, `catch {}` without a binding, `Array.prototype.flat`, `Object.fromEntries`,
@@ -43,6 +54,9 @@ previews shot from the page, shifting the clock, sliders for fine tuning, groupe
      `bench/.data/waze-<port>`, so a second bench has a fake of its own. With `BENCH_NO_WAZE=1` neither is set (no fake,
      and the app isn't pointed at one).
    - `BENCH_HOST_LAYERS=1` (`BENCH_HOST_LAYERS=0` turns it off).
+   - **(0.25.0)** `BENCH_HUD=800x480` (unset or empty). `BENCH_HUD=480x240`: the F40's HUD. Any other value: the server
+     prints `BENCH_HUD must be 800x480 or 480x240` and exits 2. It sets `TARGETS.hud`, which the live switch (§5.5)
+     changes until the server stops. The log says `target hud: 480x240 (the F-series HUD of an F40, slot 0x373; ...)`.
 
    They are set on `process.env`, so the forked app inherits them through the existing `Object.assign({}, process.env, …)`
    (server.js:512).
@@ -122,7 +136,9 @@ These checks run in this order on **every** request, in one place (for example `
    - `target` is exactly `panel` or `hud`.
    - A layout name being read is `/^[a-z0-9_]{1,48}$/`. A name being **written** is `/^my_[a-z0-9_]{1,40}$/`.
    - Writes only ever go to `bench/.data/cat_clusters/<target>/layouts/<name>.json` and
-     `bench/.data/cat_clusters/history/<target>/<name>/<stamp>.json`. The path is built with `path.join(base, name + '.json')`
+     `bench/.data/cat_clusters/history/<target>/<name>/<stamp>.json`; **(0.25.0)** a layout for a HUD of another size goes
+     to `.../layouts/<name>@<WxH>.json` and `.../history/hud/<name>@<WxH>/<stamp>.json` (the server adds the suffix,
+     §5.3; `<WxH>` is the size now, never from the client). The path is built with `path.join(base, name + '.json')`
      and then checked: `path.dirname(file) === base`, and `base` must equal the engine's own `layouts.dir` as reported by
      run-app (`engineUp`, §7). If the destination exists and `fs.lstatSync(...).isSymbolicLink()`, refuse.
      Write atomically: write a temp file in `bench/.data/cat_clusters/history/` (outside the watched folder), then
@@ -151,7 +167,7 @@ studio = {
     alert: 'off'                    // 'off'|'amber'|'red'|'both'
   },
   drive: 'comfort' | 'sport' | 'eco' | null,
-  editing: { panel: null | { name, base, title, id }, hud: null | { name, base, title, id } },   // id: §5.3
+  editing: { panel: null | { name, base, title, id, size }, hud: null | { name, base, title, id, size } },   // id: §5.3; size: '480x240' | null (0.25.0)
   forced:  { panel: null | 'my_x', hud: null | 'my_x' },   // a my_* shown outside editing (look)
   hold: false,                      // run-app holds the manual speed at 0 (demo / shift test)
   demo: { playing: false }          // true while either engine plays the show
@@ -229,7 +245,9 @@ to 5 s for the reply (`504 timeout` otherwise). If no app child is running, the 
 ```js
 { app: 'cat_clusters', port: 8078, build: <last build event>, appState: 'running'|'stopped',
   studio: <studio>, engines: [<engineUp>...], reports: { panel: <engineReport>|null, hud: ... },
-  checks: { panel: <check>|null, hud: ... }, status: { panel: '…', hud: '…' } }
+  checks: { panel: <check>|null, hud: ... }, status: { panel: '…', hud: '…' },
+  hud: { size: [480, 240], key: '480x240', estimated: true },        // (0.25.0) the HUD's size in the bench's hello now
+  targets: { hud: [480, 240], map: [1088, 480], panel: [1920, 720] }, geometry: <as in the hello, §6.1> }
 ```
 
 **`GET /api/scenarios`** returns the scenarios sorted by `order`:
@@ -245,8 +263,18 @@ to 5 s for the reply (`504 timeout` otherwise). If no app child is running, the 
     mine:    [ { name: 'my_track', title: 'Моя Track', base: 'track', preview: '/api/preview/panel/track.png', mtime: 1765630000000 } ],
     current: { active, chosen, forced, lookKey, byMode, driveMode, modes: { comfort, sport, eco }, hudLayout } | null
   },
-  hud: { ...same, size: [800, 480] } }
+  hud: { ...same, size: [800, 480], key: '800x480', design: [800, 480] } }
 ```
+
+**(0.25.0)** `size` and `key` are the size each display is drawn at now (the HUD's: the bench's hello), `design` the size
+its layouts without `@` are made for. Each built-in also has `source`: `design` at the design size; at another size
+`hand` when a `<name>@<WxH>.json` exists (the data folder's or the built-in one) and `fit` otherwise (the engine draws the
+800x480 one fitted). `preview` is `/api/preview/hud/<name>@<WxH>.png` when that picture exists, else the design one.
+`overridden` at another size: a data `<name>@<WxH>.json`, or a data `<name>.json` while no `@` version exists anywhere
+(the engine fits that one). `mine` groups `my_x.json` and `my_x@<WxH>.json` under one name:
+`{ name, title, base, preview, mtime, sizes: ['800x480', '480x240'], sized, source }`, listed when it has a file for the
+size now (`sized: true`, `source: 'hand'`) or a design file (`sized: false`, `source: 'fit'` at another size, `design` at
+800x480); title and base come from the file for the size now, else the design one.
 
 - `builtin` is the option list of `<prefix>inSport` from `apps/cat_clusters/app.json`, which excludes the calibration
   layouts, without `off`. `off` is then appended with the title «Выключено». Titles are the option labels.
@@ -258,13 +286,18 @@ to 5 s for the reply (`504 timeout` otherwise). If no app child is running, the 
   one, else `null`.
 - `current` is taken from the latest engine report (§8).
 
-**`GET /api/layout/:target/:name`** returns `{ target, name, kind: 'builtin'|'mine'|'override', layout }`.
+**`GET /api/layout/:target/:name`** returns `{ target, name, kind: 'builtin'|'mine'|'override', layout, size, source,
+fitK, file }`: the theme as the display draws it at its size now (**0.25.0**: `size`, `source`, `fitK`, `file`).
 - For a `my_` name: the data file.
 - For a built-in name: the data override when one exists (`kind: 'override'`, which is what the engine shows), else
   `apps/cat_clusters/<target>/layouts/<name>.json`.
+- At another HUD size: the data `<name>@<WxH>.json` (`mine` / `override`), else the built-in one (`builtin`), all with
+  `source: 'hand'`; else `source: 'fit'`: IPC `resolve` (§7.2) answers the engine's fit, in target px, with `size` set and
+  `fitK` (`409 app_not_running` without an app); `kind` is then the design file's.
 - `404 not_found` otherwise.
 
-**`GET /api/preview/:target/:name.png?size=small|big|full`** returns a **PNG** (`image/png`, `cache-control: no-cache`,
+**`GET /api/preview/:target/:name.png?size=small|big|full`** (**0.25.0**: `:name` matches
+`/^[a-z0-9_]{1,48}(@\d{2,4}x\d{2,4})?$/`, so `track@480x240` reads `previews/track@480x240.json`) returns a **PNG** (`image/png`, `cache-control: no-cache`,
 `ETag` set from the file's mtime and the size). `size` defaults to `small`; `full` exists only for the HUD. The server
 reads `apps/cat_clusters/<target>/previews/<name>.json` (`{big, small[, full]: {w, h, z}}`, previews.py:7) and decodes it:
 `zlib.inflateSync(Buffer.from(z, 'base64'))` gives `w·h·4` RGBA bytes. It then encodes a PNG: signature; IHDR
@@ -286,6 +319,13 @@ the atlas:
 - `cyrillic` is `/[А-Яа-яЁё]/` tested against `glyphs`.
 
 The facts this gives today: HUD fonts have no Cyrillic at all. On the cluster, only `ru_title` and `ru_artist` have it.
+
+**(0.25.0)** The answer is `{ target, size, key, fonts, palette, paletteNow }`. Baked sized files (`big@26.json`) are
+listed like the rest. `palette` is `shared/hud_fit.js` `PALETTE` (`{ '480x240': [...] }`, null without the file);
+`paletteNow` the list for the HUD's size now (null at 800x480). Each palette name is in `fonts` with `palette: true`: a
+baked one as it is; one whose px is its base's size as the base under that name (`alias: 'label'`); any other as the
+engine derives it until it is baked (`derived: true, base`): the base's `cellHeight`, `baseline` and `adv` times
+`px / size`, rounded, plus `boxH = ceil(cellHeight * px / size) + 1`, the text box height that fits it baked too.
 
 **`GET /api/themes`** comes from `require('../../shared/hud_themes')`. Clear the require cache on each app restart.
 
@@ -326,7 +366,8 @@ reasons: `moving` «машина едет», `off` «тема выключена
 ### 5.3 Themes and the constructor
 
 **`POST /api/look {target, name}`**, a gallery click, sends IPC `look` (§7). If the target is being edited:
-`409 editing` «Сначала закончите правку». For a `my_` name whose file is missing: `404`. Response:
+`409 editing` «Сначала закончите правку». For a `my_` name whose file is missing: `404` (**0.25.0**: at another HUD size
+a `my_x@<WxH>.json` or a design `my_x.json` counts; at 800x480 only the design file). Response:
 `{ ok, how: 'setting', key: 'c_inComfort' }` or `{ ok, how: 'force', name: 'my_track' }`. The server sets
 `studio.forced[target]` to the name for `force` and to `null` for `setting`.
 
@@ -344,6 +385,11 @@ unknown names get `400`.
   the HUD, `editHud {on:true}`. `id` is a new number for every edit.
 - Starting a new edit on a target ends any edit already running on it.
 - Nothing is written to disk.
+- **(0.25.0) At another HUD size** the edit is of the theme's version for that size, in target px: the layout is what
+  `GET /api/layout` answers (hand-made file, else the engine's fit) with `"size": [W, H]` set, `_studio.size: 'WxH'` and
+  `_about` ending « (HUD 480×240)»; a copy's name is `my_<from>` unless `my_<from>@<WxH>.json` exists (`_2`, `_3`...), so a
+  `my_track.json` and a new `my_track@480x240.json` are one theme. A `my_` theme with no file for the size starts from its
+  fit under the same name. The response adds `size` and `source` (`design` | `hand` | `fit`).
 
 Response: `{ ok, target, id, name, title, base, layout, draft: <draftResult> }`. The browser keeps `id` and sends it as
 `edit` with every draft, save and «Готово». A `studio` event whose `editing[target].id` is another number means another
@@ -371,7 +417,9 @@ A save sent after the window lost its edit carries `edit: null` (a stranger's sa
 - `409 not_editing` if `name !== studio.editing[target].name`, or `edit` is given and is not the running edit's `id`.
 - Server-side shape check before the IPC, each failure answered `200 {ok:false, errors:[…]}`:
   - `layout` is a JSON object under 1 MiB with at most 400 widgets;
-  - no widget id is `demo_tag` or matches `/^garland_/` (error «id "<id>" занят движком»).
+  - no widget id is `demo_tag` or matches `/^garland_/` (error «id "<id>" занят движком»);
+  - **(0.25.0)** on the HUD, `layout.size` equals the size now when that is not 800x480, and is absent or `[800, 480]` when
+    it is; else «Тема для HUD 800×480, а сейчас HUD 480×240».
 - Then IPC `draft`. The response is the `draftResult` (§7): `{ ok, errors, warnings, ms, seq }`.
 - On `ok` the server stores `lastGood[target]` and recomputes the check.
 - The browser keeps **one draft in flight per target** and coalesces changes made meanwhile into the next one.
@@ -385,7 +433,9 @@ that saved file (forced). Otherwise it returns to the theme the settings pick. F
 **`POST /api/save {target, edit?, name, layout, overwrite?: bool}`** is «Сохранить как мою».
 A save whose `edit` is not the running edit's `id` is a stranger's: it belongs to no edit (steps 2 and 5 treat it so).
 
-1. `name` must match `/^my_[a-z0-9_]{1,40}$/`.
+1. `name` must match `/^my_[a-z0-9_]{1,40}$/`. **(0.25.0)** The HUD's size rule of `/api/draft` holds (`422 invalid`
+   otherwise). The file is `<name>@<WxH>.json` when `layout.size` is set and is not `[800, 480]` (it is then the size
+   now), else `<name>.json`; history goes under `history/hud/<name>@<WxH>/`; the response's `file` names the real file.
 2. If the file exists, `name !== editing[target].name` and `overwrite !== true`:
    `409 exists` «Тема с таким именем уже есть».
 3. Only what the engine drew goes to a file: during the edit, a layout that differs from `lastGood` (apart from `name` and
@@ -409,6 +459,24 @@ endpoint.
 `POST /signals /drive /shift-test /nav /demo /restart /cap /setting`, as in server.js:603-662. `/shift-test` and `/demo`
 still reach every engine (run-app.js:178-184) without `hold`.
 
+### 5.5 The HUD's size (0.25.0)
+
+**`POST /api/bench/hud {size: '800x480'|'480x240'}`** (server.js `switchHud`, before the studio's routes, so it works for
+any app; the security of §3 as every POST). A bad size: `400 bad_request` «Размер HUD: 800x480 или 480x240». While the
+HUD is being edited: `409 editing` «Сначала закончите правку». The same size: `{ok: true, size, changed: false, closed: 0}`.
+Else, as cluster-render does when it moves `hud` to another slot (`close_clients_on`, server.cpp:606-621):
+1. `TARGETS.hud` becomes the size; the log says `bench: target hud is 480x240 now (was 800x480); ...`.
+2. The studio drops the HUD's report and visible state, and a forced `my_` theme with no file the new size can draw lets
+   go (`studio.forced.hud = null`, IPC `force` with `name: null`).
+3. Every renderer client with a layer or an asset on `hud`, or that has said hello and has nothing yet, is closed, each
+   logged `renderer: client <conn> (<app>): closed: target hud is 480x240 now; it connects again with that in its hello`.
+   The cluster's connections have nothing on `hud` and are left alone. The closed ones reconnect; their hello says
+   `hud:480x240` and the engine lays the HUD out again (`docs/F_SERIES_HUD.md` §4.2).
+4. The SSE event `hud` (§6.2) goes to every page, then `{ok: true, size, changed: true, closed: n}`.
+
+The value lives until the server stops; `BENCH_HUD` gives the one at start. The studio's header has a two-way control
+«HUD: G-серия 800×480 | F40 480×240» (disabled while editing); `/engineer` has a select «HUD» beside «view».
+
 ## 6. The event stream `GET /events`
 
 There is one stream for both pages. Read it with `fetch` and a stream reader, as page.html:441-468 does; never use
@@ -419,8 +487,8 @@ already does).
 
 | `t` | Fields | Studio use |
 |---|---|---|
-| `hello` | `targets {hud:[800,480], map, panel:[1920,720]}`, `views ['panel','hud']`, `geometry {HOOD, BELT, HUD_WINDOW, HUD_BMW, CAMERA}`, `cap`, `pixelCap`, `layerTotal`, `app` | Sizes and car-view geometry. It is re-sent on every app start: reset per-app state then. |
-| `scene` | `layers[]` (server.js:171-179: `key conn ref app kind target class z x y w h visible opacity sx sy px py rotate exclusive iw ih fs time uniforms binds format state reason warnings`), `pixels`, `cuts[]`, `bmw {popup, warning}` | Compositing. |
+| `hello` | `targets {hud:[800,480], map, panel:[1920,720]}` (**0.25.0**: the HUD's size now), `views ['panel','hud']`, `geometry {HOOD, BELT, HUD_WINDOW, HUD_BMW, CAMERA}` plus (**0.25.0**) `HUD_BMW_BOXES [{id, name, box}]`, `HUD_FREE [{id, box}]`, `HUD_ESTIMATED`, `HUD_SIZE`, `HUD_MARGIN` (`HUD_WINDOW` is the window at the size now, `HUD_BMW` the union of BMW's items), `hud {size, key, estimated}`, `cap`, `pixelCap`, `layerTotal`, `app` | Sizes and car-view geometry. It is re-sent on every app start: reset per-app state then. |
+| `scene` | `layers[]` (server.js:171-179: `key conn ref app kind target class z x y w h visible opacity sx sy px py rotate exclusive iw ih fs time uniforms binds format state reason warnings`; a HUD layer's `warnings` are at the HUD's size now), `pixels`, `cuts[]`, `bmw {popup, warning}` | Compositing. |
 | `px` | `key iw ih x y w h` | Fetch `GET /px?key&x&y&w&h` into the layer's canvas (page.html:488-500). |
 | `settings` | `schema`, `values` (the whole store: `c_*`, `h_*`, shared) | `c_cameraNotch` for the car view; `c_byMode`, `h_byMode`. |
 | `status` | `s` (combined) **plus new `byTarget: { panel: '…', hud: '…' }`** | The status line under each display. |
@@ -431,7 +499,12 @@ already does).
 ### 6.2 New events
 
 On connect, the server sends the latest of each new event after the existing burst (server.js:594-600), in this order:
-`build`, `engines`, `engineReport` ×2, `visible` ×2, `check` ×2, `studio`.
+`build`, `engines`, `engineReport` ×2, `visible` ×2, `check` ×2, `studio`. **(0.25.0)** `hud` comes right after `hello`.
+
+- **(0.25.0)** `{t:'hud', size: [480, 240], key: '480x240', estimated: true, targets, geometry}`: the HUD's size, on
+  connect and after `POST /api/bench/hud`. `geometry` is the hello's at that size. A page takes the new size and
+  geometry, and when the size changed forgets the HUD's report and check (new ones follow the reconnect), its fonts and
+  its theme list.
 
 - `{t:'build', state:'building'|'ok'|'failed', since: ms, ms?: Number, error?: String}`. `error` is the last 4000 chars
   of stderr. Labels: «Собирается…», «Работает», «Ошибка сборки» (click shows `error`).
@@ -466,8 +539,10 @@ value for a key drops that key's wave, and `null` deletes the key.
 | `{t:'night', value: true|false|null}` | Set `nightForce = value`, then `h._rebuild()` on every engine at once (not deferred to a stop). |
 | `{t:'look', rid, target, name}` | See 7.4. Reply `{t:'reply', rid, ok, how, key?, name?, error?}`. |
 | `{t:'draft', rid, target, name, layout}` | See 7.5. Reply `{t:'draftResult', rid, target, ok, errors, warnings, ms, seq}`. |
-| `{t:'draftEnd', rid, target}` | Drop `drafts[target]`. If `<layouts.dir>/<name>.json` exists, keep `force[target] = name`, else `force[target] = null`. Then `_rebuild()`. Reply `{t:'reply', rid, ok, showing: eng._chosenName()}`. |
+| `{t:'draftEnd', rid, target}` | Drop `drafts[target]`. If `<layouts.dir>/<name>.json` exists (**0.25.0**: or, at another size, `<name>@<WxH>.json`), keep `force[target] = name`, else `force[target] = null`. Then `_rebuild()`. Reply `{t:'reply', rid, ok, showing: eng._chosenName()}`. |
 | `{t:'save', rid, target, name, layout}` | Validate exactly as `draft`, without applying. If ok, set `quietUntil[target] = Date.now() + 1500` (see 7.6). Reply `{t:'reply', rid, ok, errors, dir: eng.layouts.dir}`. |
+| `{t:'resolve', rid, target, name}` (0.25.0) | `eng._resolveLayout(name)` (hud.js: the design file, a hand-made `@WxH`, or the fit), nothing drawn. Reply `{t:'reply', rid, ok, layout, source, size, fitK, file, error?}`: a deep copy without `_fit`. An engine without `_resolveLayout`: `layouts.load(name)`, `source: 'design'`. |
+| `{t:'force', target, name: 'my_x' \| null}` (0.25.0) | `force[target] = name`, no rebuild (the HUD size switch: its clients reconnect and rebuild anyway). |
 | `{t:'editHud', on: Boolean}` | `editHud = on`, then `hudEngine._place()` (no rebuild). |
 | `{t:'demo', rid?, play, at, hold?}` | With `hold`: set `hold = true` and feed speed 0 **synchronously** (`hu.feed(... statusCarSpeed2 {speedVehicleCentreOfGravity: 0})`, which is synchronous: hu-stub.js:256), then `playDemo(at)` on every engine. Release `hold` once no engine `demoPlaying()` (checked every 250 ms, 65 s max), or on `play:false` (`stopDemo()` on each). Reply `{t:'reply', rid, ok, results}`, where a result is `'started'` or `h.demoBlocked()`. |
 | `{t:'shiftTest', rid?, hold?}` | With `hold`: as above, then `testShift()` on each engine. Release `hold` once no engine `shiftTesting()` (8 s max). Reply `{t:'reply', rid, ok, results}`. |
@@ -478,7 +553,7 @@ While `hold` is true, the 50 ms feed sends speed 0 whatever `manual.speed` or it
 
 | Message | When |
 |---|---|
-| `{t:'engineUp', target, app, label, size, prefix, layoutsDir}` | At the end of the Wrapped constructor, once per engine. `app = this.ctx.spec.id`, `label = this.label`, `size = this.size`, `prefix = this.ctx.settings.prefix`, `layoutsDir = this.layouts.dir` (absolute). |
+| `{t:'engineUp', target, app, label, size, design, prefix, layoutsDir, again}` | At the end of the Wrapped constructor, once per engine. `app = this.ctx.spec.id`, `label = this.label`, `size = this.size`, `prefix = this.ctx.settings.prefix`, `layoutsDir = this.layouts.dir` (absolute). **(0.25.0)** `design = this.design` (the size its layouts without `@` are for; `size` on an older engine); sent again with `again: true`, before the report, when a rebuild's `size` differs from the last one sent (a new hello). The server replays nothing for `again`. |
 | `{t:'engineReport', ...}` | After every `_rebuildInner` (§8). |
 | `{t:'visible', target, seq, hiddenNow, place, refused, ready, active}` | Checked every 250 ms; sent only when the JSON changed. |
 | `{t:'draftResult', rid, ...}`, `{t:'reply', rid, ...}` | Replies. The server resolves its pending map by `rid` on either type. |
@@ -504,6 +579,9 @@ All of these are installed before `hu.start()`.
     - wrap `this.log.warn` and `this.log.error` to also push `{level, text}` into `this.__notes` while `__capture` is on;
     - install the draft loader:
       `var realLoad = this.layouts.load.bind(this.layouts); this.layouts.load = function (name) { var d = drafts[self.target]; return d && name === d.name ? JSON.parse(JSON.stringify(d.layout)) : realLoad(name); };`;
+      **(0.25.0)** `load` serves only a draft without `size` (or with the design size); `loadSized(name, size)` serves a
+      draft whose `layout.size` equals `size`, and `sizedFile(name, size)` answers `{where: 'data', file: '<name>@<WxH>.json'}`
+      for it (hud_fit.resolve asks where a sized layout is before it loads one);
     - wrap each `this.layouts.changeListeners` entry so that it does nothing while `Date.now() < quietUntil[target]`
       (layouts.js:129-140);
     - send `engineUp`.
@@ -511,7 +589,8 @@ All of these are installed before `hu.start()`.
   `pk = {hybrid:'inHybrid', electric:'inElectric'}[eng.drivePhev]; k = pk && S.item(pk) && S.get(pk) !== 'same' ? pk : {comfort:'inComfort', sport:'inSport', eco:'inEco'}[eng.driveMode]; return eng.setting('byMode') === true && k ? k : 'hudLayout';`,
   where `S = eng.ctx.settings`.
 - **`look`**:
-  - `my_` name: the file must exist in `eng.layouts.dir`. Set `force[target] = name`, then `eng._rebuild()`.
+  - `my_` name: the file must exist in `eng.layouts.dir` (**0.25.0**: at another size `<name>@<WxH>.json` counts too).
+    Set `force[target] = name`, then `eng._rebuild()`.
   - Built-in name: set `force[target] = null`. Then `key = lookKey(eng)`; `full = S._toStore(key)` (settings_view.js:52);
     the name must be in `S.item(key).options`; `press(full, name)` (run-app.js:84). Then
     `setImmediate(function () { if (eng._layoutName() !== eng.activeName) eng._rebuild(); })`, because pressing an
@@ -521,15 +600,16 @@ All of these are installed before `hu.start()`.
 
 Errors (red) block the draft. The engine keeps showing the last good draft. They are, in order:
 
-1. `eng.layouts._validate(JSON.parse(JSON.stringify(layout)), name)` (layouts.js:98-126). It throws the first error;
-   push `e.message`.
+1. `eng.layouts._validate(JSON.parse(JSON.stringify(layout)), name, size)` (layouts.js:98-126). It throws the first error;
+   push `e.message`. **(0.25.0)** `size = layout.size || eng.design`; a `layout.size` that is not `eng.size` is the only
+   error: `layout "<name>": this layout is for 480x240, the HUD is 800x480 now`.
 2. For every widget that has `font` (and every name in its `fit` array): `eng.text.loadFont(f)` must not throw
    (hud_text.js:55, exported at :142). The error reads `layout "<name>": widget "<id>": no font "<f>" on this display`.
 3. `type === 'icon'`: `w.icon` must be a key of `ICONS`, where ICONS comes from
    `require(path.join(stage, 'source', 'javascript', 'icons.js'))`, the module the engine itself loaded.
 4. No id `demo_tag` or `/^garland_/`.
 
-`warnings` (yellow) are `visible.check(layout.widgets, target)` strings plus the `notes` the rebuild captured. If there
+`warnings` (yellow) are `visible.check(layout.widgets, target, eng.size)` strings plus the `notes` the rebuild captured. If there
 are no errors: `drafts[target] = {name, layout}`, `force[target] = name`, `eng._rebuild()`, then the reply carries `ms`
 and `seq` from the report that rebuild sent.
 
@@ -574,10 +654,18 @@ This is built inside the Wrapped `_rebuildInner` from the engine's own state. No
   counts: [7, 6],                          // layers per connection: this._layerRefs() (hud.js:1330) grouped by ci
   layers: 13,                              // this._layerRefs().length
   pixelBytes: 9123456,                     // this.pixelBytes (hud.js:2161): images x2 + glyph atlases
-  place: { x: 0, y: 0, scale: 1, box: { x, y, w, h } },   // this.placeInfo() (hud.js:754)
+  place: { x: 0, y: 0, scale: 1, box: { x, y, w, h } },   // this.placeInfo() (hud.js:754); 0.25.0 adds size, design, window, bmw, column, estimated, source, k, placeK, setX, setY
   editHud: false,
-  notes: [ { level: 'warn', text: 'layout "x" needs 9 layers on connection 1, ...' } ] }
+  notes: [ { level: 'warn', text: 'layout "x" needs 9 layers on connection 1, ...' } ],
+  // (0.25.0)
+  size: [480, 240], design: [800, 480],    // this.size (from the hello), this.design
+  source: 'design' | 'hand' | 'fit' | null,// this.resolved.source when it is the active layout's (null: nothing drawn)
+  fitK: 0.5179 | null,                     // this.resolved.fitK
+  layoutK: 0.6,                            // this.layoutK (the layout's "k", the shaders' px scale)
+  geometry: { window: { x, y, w, h }, estimated: true } | null }   // this.geo (the HUD only)
 ```
+
+An engine from before 0.25.0 reports its fixed size as both `size` and `design`, `source: 'design'` and no geometry.
 
 - **Image types**, copied from hud.js:304 and kept in run-app with a comment: `text scale stripe badge gridlabels icon
   swatchimg nav garland`. A widget whose `sheet` is -1 and whose type is one of these has its own image layer.
@@ -629,23 +717,31 @@ accepted draft. The pixel total depends on both engines, so it recomputes both t
 | `hood` | warn | new vs base | «<id>» заходит под капот на <d> px: его не будет видно» |
 | `belt` | warn | new vs base | «<id>» закрывает лампу ремня BMW» |
 | `window` | warn | new vs base | «<id>» выходит за окно HUD на <d> px» |
-| `hud_bmw` | warn | new vs base | «<id>» попадает под скорость BMW (в Sport и под её полосу оборотов)» |
+| `hud_bmw` | warn | new vs base | «<id>» попадает под скорость BMW (в Sport и под её полосу оборотов)» (800x480); at 480x240 «<id>» попадает под <букву передачи / знак / полосу под знаком / скорость> BMW» |
+| `near_bmw` (0.25.0) | warn | new vs base | «<id>» ближе 6 px к <букве передачи / знаку / полосе под знаком / скорости> BMW» (only where the geometry has a margin) |
+| `fit` (0.25.0) | warn | `report.source === 'fit'` | «Тема не переделана под HUD 480×240: показана уменьшенная версия 800×480 (k 0,52)» |
+| `font` (0.25.0) | warn | a sized layout (its `size` the size now, not 800x480) names a font outside `hud_fit.PALETTE[size]`, not already in the base | «Шрифт «<f>» у «<id>» не из набора для HUD 480×240: может не читаться» |
+| `estimated` (0.25.0) | info | the HUD's geometry at the report's size is estimated | «Окно и значки BMW для HUD 480×240 примерные (±15 px), пока нет замера на машине» |
+
+**(0.25.0)** The window, BMW and near texts end « (примерно)» while the geometry is estimated.
 
 **The verdict.** `bad` if any item is bad, and then `title` is «Не влезает: » plus the first bad item's text. Otherwise
 `ok`, with `title` «Влезает», plus « · N замечание/замечания/замечаний» when there are warnings (Russian plural: 1, 2–4,
 5+, 11–14 → «замечаний»).
 
-**Visibility.** The server runs `visible.check(json.widgets, target)` (visible.js:56) on the JSON the engine shows:
+**Visibility.** The server runs **(0.25.0)** `visible.checkItems(json.widgets, target, report.size)` (through
+`lib/hudgeo.js`; before 0.25.0 `visible.check(json.widgets, target)`, visible.js:56) on the JSON the engine shows:
 - `lastGood[target]` while editing;
-- the `my_` file when `active` starts with `my_`;
+- the `my_` file when `active` starts with `my_` (**0.25.0**: at another size its `@<WxH>` file; with none, the engine
+  drew it fitted, and the report's widget rects with the design file's `class` and `stripRow` are checked);
 - **nothing for built-ins and overrides**. A built-in is its own base, so it has no new warnings.
 
-Parse each line `"<id>: <what>"`. The kind comes from the regex `/under the hood/` → hood, `/seat-belt/` → belt,
-`/outside the visible HUD window/` → window, `/BMW's own speed/` → hud_bmw. The distance `d` is the first integer. For
-`boxes` and `tiles`, sub-ids `w.b` map to `w`.
+Each item is `{id, kind, d, item}`: kind `window` → window, `bmw` → hud_bmw, `near` → near_bmw, `hood`, `belt`; `item` is
+BMW's item (`{id, name, box}`). For `boxes` and `tiles`, sub-ids `w.b` map to `w`.
 
-The **baseline** is the same check on `apps/cat_clusters/<target>/layouts/<_studio.base>.json`. A warning is new when
-the pair `(id, kind)` is not in the baseline. **Excluded** entirely:
+The **baseline** is the same check on `apps/cat_clusters/<target>/layouts/<_studio.base>.json` (**0.25.0**: at another
+size the base's `<base>@<WxH>.json`, else the base's fit as the engine answered it to `resolve`). A warning is new when
+`(id, kind, BMW item)` is not in the baseline. **Excluded** entirely:
 - widgets with `class: 'ambient'`;
 - these types: `fill box boxes tiles sdash mdash mview vdash mtach ribbon deco revarc segbar grid gridlabels swatch swatchimg`;
 - any widget with `stripRow`, and ids matching `/^strip_cover/`.
@@ -844,7 +940,13 @@ These are the six files exactly:
   «Инженерный режим» (a link to `/engineer`).
 - **Main column:** the cluster card on top (1920×720 scaled to width), then the HUD card. The HUD is **zoomed to the
   windshield by default**: it draws the crop `x 90, y 47, w 620, h 386` (the previews crop, previews.py:46) of the full
-  800×480 composite. A switch «весь кадр» shows all of it.
+  800×480 composite. A switch «весь кадр» shows all of it. **(0.25.0)** The crop comes from the window:
+  `x = win.x - 0.054 win.w, y = win.y - 0.19 win.h, w = 1.107 win.w, h = 1.38 win.h`, rounded and kept on the target
+  (800x480: the numbers above; 480x240: 0,26 469x200); the card takes the crop's aspect. The road is drawn at W×H
+  (horizon at 0.45 H, the centre line at W/2); outside the window is masked; the window is labelled «видимое окно»
+  (+ « (примерно)» while estimated) and each BMW item dashed: «D/M BMW», «знак BMW», «полоса BMW», «скорость BMW»
+  (800x480: «скорость BMW / полоса Sport»). The header has «HUD: G-серия 800×480 | F40 480×240» (§5.5); the HUD card
+  shows «480×240 · примерно» beside its title, and gallery cards drawn fitted a «уменьшена» badge.
 - **Each card's header:** the title («Приборка» / «HUD»), «Тема: <label>» (from `report.label`; «моя» if it starts with
   `my_`), the button «Изменить» (disabled while `active === 'off'`), and the drive-mode row «Comfort», «Sport», «Eco»
   (`POST /api/drive`; one state shared by both cards).
@@ -890,6 +992,15 @@ in the studio). At night (`studio.toggles.night`), the HUD road backdrop is draw
 
 The toolbar shows «Отменить» and «Вернуть», the state toggles (the same «Ночь», «Музыка», «Предупреждение» and
 «Карта Waze» as §12) and the line «Перерисовано за <ms> мс» from the last `draftResult`.
+
+**(0.25.0) At another HUD size** the document is that size's version (`"size": [480, 240]`, target px), clamped to the
+target; the toolbar says «версия 480×240», the save dialog names `my_<name>@480x240.json`, and the HUD's free zones
+(`HUD_FREE`) are drawn faint green, «свободно (примерно)». The font list puts the palette first («Набор для HUD 480×240»,
+in its order) and marks the rest «не из набора 480×240»; a derived font says so; a new font sets `h` to its `boxH`. A
+widget's font that is not in the list but is `<base>@<px>` (px 6..200) of a listed base (`label@14` in the calibration
+layouts, `mid@15` in a fitted copy) is what the engine derives: the inspector makes the same entry for it (the base's
+metrics times px / size, as above) and says «пересчитывается из «<base>»», never «движок не примет тему», which stays for
+a name the engine has no font for.
 
 **The document.** The editor holds the layout JSON. Frames come **from that JSON**. A frame is drawn for a widget only
 if `report.shown` has its id and `report.hiddenNow` does not; hidden ones are listed as «скрыт сейчас» in the
@@ -992,3 +1103,19 @@ and the editor keeps the user's document so they can fix it or undo. `warnings` 
 3. In Track, the user moves the rev block, changes a label, sees the real render with a green «Влезает» and saves as
    `my_track`.
 4. No request goes to any host other than the page's own. The page has no inline scripts.
+
+**(0.25.0, the HUD's size)**
+1. `BENCH_HUD=600x300 node bench/server.js` exits 2 with `BENCH_HUD must be 800x480 or 480x240`. The renderer's hello says
+   `targets: 'hud:800x480,map:1088x480,panel:1920x720'` (or `hud:480x240,...`).
+2. `POST /api/bench/hud {"size":"480x240"}` answers `{ok, size, changed: true, closed: 1}`, logs the close of the HUD's
+   connection only, the engine logs `target hud is 480x240 now ...`, and every page gets `hud`; while editing it answers
+   `409 editing`; a bad size `400`; a foreign Origin `403`.
+3. At 480x240 every hand-made theme's check says «Влезает». Every built-in theme has a hand-made version, so only a
+   `my_*` theme without a `@480x240` file is drawn fitted; its check says «Влезает · N замечаний»: `fit` plus every part
+   its fit puts under or near BMW's items or outside the window that its base's hand-made `@480x240` version (the
+   baseline) keeps clear (a fitted `my_redline` unchanged from Redline: about 10). `estimated` is listed as info. At
+   800x480 the checks, texts and layer warnings are as before.
+4. «Изменить» on Sport at 480x240 gives `my_sport` with `"size": [480, 240]`; a draft without `size` is refused with
+   «Тема для HUD 800×480, а сейчас HUD 480×240»; saving writes `bench/.data/cat_clusters/hud/layouts/my_sport@480x240.json`
+   and `history/hud/my_sport@480x240/<stamp>.json`; `/api/layouts` lists `my_sport` once with its `sizes`. An app restart
+   during the edit draws the draft again once the engine has its 480x240 hello.

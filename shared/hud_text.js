@@ -14,6 +14,16 @@
  * the box top (y = 0). spacing: extra px between characters. glow: 0..1, a soft
  * halo in the same colour under the text (the HUD look); 0 = none.
  * Output is straight (non-premultiplied) RGBA, as cluster-render image layers take it.
+ *
+ * Sized fonts (the F-series 480x240 HUD, docs/F_SERIES_HUD.md 7): a font name "<base>@<px>" (px 6..200) is the base
+ * font at px. loadFont takes, in order: a baked fonts/<base>@<px>.json (tools/bake_fonts.py, target hud@480x240); the
+ * base itself when px is its own size; else a font derived here from the base, once per process: every glyph
+ * resampled by r = px / size (an area average when smaller, bilinear when larger), cell height round(cell * r) for
+ * every glyph, widths ceil(w * r), offsets, advances and the baseline rounded (digits stay tabular), metrics.size px
+ * (the glow follows), same glyph set, repacked into its own atlas. Softer than a baked one, legible from about 11 px.
+ *   tr.capHeight(name)      the ink rows (alpha >= 128) of "0", else "H", else the first inked glyph
+ *   tr.minPx(name, capPx)   the smallest px of name's base whose digits are capPx tall: ceil(capPx * size / capHeight)
+ *   tr.isBaked(name)        a file of that name exists        tr.parseName(name) -> { base, px: Number | null }
  */
 const hudData = require('./hud_data');
 
@@ -44,6 +54,79 @@ function blur(src, w, h, r, passes) {
     return a;
 }
 
+const SIZED = /^([a-z0-9_]+)@(\d{1,3})$/i;
+const MIN_PX = 6, MAX_PX = 200;
+
+/** { base, px } of a font name: px a Number for "<base>@<px>", null for a plain name. */
+function parseName(name) {
+    const m = SIZED.exec(String(name));
+    return m ? { base: m[1], px: Number(m[2]) } : { base: String(name), px: null };
+}
+
+/**
+ * Per destination pixel along one axis: the source pixels it covers and how much of each, for scale r (dst = src * r).
+ * Smaller (r < 1): an area average over [d / r, (d + 1) / r). Larger: bilinear at the pixel's centre. The weights of a
+ * destination pixel add up to at most 1; what falls outside the source counts as empty (alpha 0).
+ */
+function axisWeights(n, srcN, r) {
+    const out = [];
+    for (let d = 0; d < n; d++) {
+        const taps = [];
+        if (r < 1) {
+            const a = d / r, b = (d + 1) / r, span = b - a;
+            for (let s = Math.floor(a); s < Math.ceil(b); s++) {
+                if (s < 0 || s >= srcN) continue;
+                const cov = Math.min(b, s + 1) - Math.max(a, s);
+                if (cov > 0) taps.push([s, cov / span]);
+            }
+        } else {
+            const c = (d + 0.5) / r - 0.5, s0 = Math.floor(c), f = c - s0;
+            if (s0 >= 0 && s0 < srcN) taps.push([s0, 1 - f]);
+            if (s0 + 1 >= 0 && s0 + 1 < srcN && f > 0) taps.push([s0 + 1, f]);
+        }
+        out.push(taps);
+    }
+    return out;
+}
+
+/** The base font resampled to px (see the header): a font object as loadFont makes them. */
+function deriveFont(base, px) {
+    const bm = base.metrics, r = px / bm.size;
+    const h = Math.max(1, Math.round(bm.cellHeight * r));
+    const chars = Object.keys(bm.glyphs);
+    // pack the new glyphs in rows of cell height h, 1024 px wide (wider when one glyph is)
+    const sized = chars.map((ch) => { const g = bm.glyphs[ch]; return { ch, g, w: Math.max(1, Math.ceil(g.w * r)) }; });
+    const width = Math.max(1024, Math.max.apply(null, sized.map((q) => q.w + 1)));
+    let x = 0, y = 0;
+    sized.forEach((q) => {
+        if (x + q.w > width) { x = 0; y += h; }
+        q.x = x; q.y = y; x += q.w + 1;
+    });
+    const height = y + h, alpha = Buffer.alloc(width * height, 0), glyphs = {};
+    const wy = axisWeights(h, bm.cellHeight, r);
+    sized.forEach((q) => {
+        const g = q.g, gh = Math.min(g.h, bm.cellHeight), wx = axisWeights(q.w, g.w, r);
+        for (let dy = 0; dy < h; dy++) {
+            const ty = wy[dy];
+            for (let dx = 0; dx < q.w; dx++) {
+                const tx = wx[dx];
+                let acc = 0;
+                for (let i = 0; i < ty.length; i++) {
+                    const sy = ty[i][0];
+                    if (sy >= gh) continue;
+                    const row = (g.y + sy) * base.width + g.x;
+                    let rs = 0;
+                    for (let j = 0; j < tx.length; j++) rs += base.alpha[row + tx[j][0]] * tx[j][1];
+                    acc += rs * ty[i][1];
+                }
+                alpha[(q.y + dy) * width + q.x + dx] = Math.max(0, Math.min(255, Math.round(acc)));
+            }
+        }
+        glyphs[q.ch] = { x: q.x, y: q.y, w: q.w, h, ox: Math.round(g.ox * r), advance: Math.round(g.advance * r) };
+    });
+    return { width, alpha, derived: true, metrics: { size: px, cellHeight: h, baseline: Math.round(bm.baseline * r), glyphs } };
+}
+
 /**
  * The text functions over one data folder ('panel' or 'hud', hud_data.js): each has its own fonts under the same
  * names (big, small...), so each keeps its own decoded ones.
@@ -52,15 +135,64 @@ function make(dir, data) {
     const loadedFonts = new Map();
     const warnedMissing = new Set();
 
-    function loadFont(name) {
-        if (loadedFonts.has(name)) return loadedFonts.get(name);
+    /** A baked font file, decoded; null when there is no such file. */
+    function readFile(name) {
         const metrics = data.json('fonts/' + name + '.json');
-        if (!metrics || !metrics.glyphs || !metrics.alpha) throw new Error('font "' + name + '" is missing from ' + dir + '/fonts');
+        if (!metrics || !metrics.glyphs || !metrics.alpha) return null;
         const alpha = Buffer.from(metrics.alpha, 'base64');
         if (alpha.length !== metrics.width * metrics.height) throw new Error('font "' + name + '": atlas size does not match');
-        const font = { width: metrics.width, alpha, metrics: { size: metrics.size, cellHeight: metrics.cellHeight, baseline: metrics.baseline, glyphs: metrics.glyphs } };
+        return { width: metrics.width, alpha, metrics: { size: metrics.size, cellHeight: metrics.cellHeight, baseline: metrics.baseline, glyphs: metrics.glyphs } };
+    }
+
+    function loadFont(name) {
+        if (loadedFonts.has(name)) return loadedFonts.get(name);
+        const p = parseName(name);
+        let font;
+        if (p.px === null) {
+            if (String(name).indexOf('@') >= 0) throw new Error('font "' + name + '": a sized font is <base>@<px> with px ' + MIN_PX + '..' + MAX_PX);
+            font = readFile(name);
+            if (!font) throw new Error('font "' + name + '" is missing from ' + dir + '/fonts');
+        } else {
+            if (p.px < MIN_PX || p.px > MAX_PX) throw new Error('font "' + name + '": px must be ' + MIN_PX + '..' + MAX_PX);
+            font = readFile(name);                       // a baked one wins
+            if (!font) {
+                const base = loadFont(p.base);
+                font = p.px === base.metrics.size ? base : deriveFont(base, p.px);
+            }
+        }
         loadedFonts.set(name, font);
         return font;
+    }
+
+    /** Whether fonts/<name>.json exists (a baked font; for a plain name, the font itself). */
+    function isBaked(name) {
+        try { return data.has ? !!data.has('fonts/' + name + '.json') : !!readFile(name); } catch (e) { return false; }
+    }
+
+    const caps = new Map();
+    /** Ink rows (alpha >= 128) of "0", else "H", else the first glyph with ink. */
+    function capHeight(name) {
+        if (caps.has(name)) return caps.get(name);
+        const font = loadFont(name), gs = font.metrics.glyphs;
+        const rows = (g) => {
+            let n = 0;
+            for (let y = 0; y < g.h; y++) {
+                const row = (g.y + y) * font.width + g.x;
+                for (let x = 0; x < g.w; x++) if (font.alpha[row + x] >= 128) { n++; break; }
+            }
+            return n;
+        };
+        let cap = 0;
+        ['0', 'H'].forEach((ch) => { if (!cap && gs[ch]) cap = rows(gs[ch]); });
+        Object.keys(gs).forEach((ch) => { if (!cap) cap = rows(gs[ch]); });
+        caps.set(name, cap);
+        return cap;
+    }
+
+    /** The smallest px of name's base font whose digits are capPx tall. */
+    function minPx(name, capPx) {
+        const base = parseName(name).base, size = loadFont(base).metrics.size, cap = capHeight(base);
+        return cap > 0 ? Math.ceil(capPx * size / cap) : size;
     }
 
     function glyphOf(font, ch) {
@@ -139,7 +271,7 @@ function make(dir, data) {
         return out;
     }
 
-    return { drawText, mask, tint, measure, loadFont };
+    return { drawText, mask, tint, measure, loadFont, capHeight, minPx, isBaked, parseName };
 }
 
 const made = Object.create(null);
@@ -151,4 +283,4 @@ function of(target) {
     return made[dir];
 }
 
-module.exports = { of };
+module.exports = { of, parseName, deriveFont };

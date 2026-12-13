@@ -1,8 +1,9 @@
 'use strict';
 /**
  * Cat Clusters: redraws the iDrive 7 instrument cluster (the 1920x720 "panel" target) in a theme and puts custom
- * widgets on the windshield HUD (the 800x480 "hud" target), both through cluster-render. It replaces Cluster Themes
- * RU and HUD Widgets RU: the same engine (shared/hud.js) runs twice in this one process, once per display.
+ * widgets on the windshield HUD (the "hud" target: 800x480 on G-series cars, 480x240 on F-series cars with the HUD
+ * Mid 1.5, as cluster-render's hello says; docs/F_SERIES_HUD.md), both through cluster-render. It replaces Cluster
+ * Themes RU and HUD Widgets RU: the same engine (shared/hud.js) runs twice in this one process, once per display.
  *
  * The center screen is the app's own page (shared/page.js, a canvas screen) with a Cluster / HUD switch: the themes
  * and layouts with their pictures, which drive mode shows which, and each display's settings. Each choice is saved in

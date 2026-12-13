@@ -8,7 +8,13 @@
  *
  * ctx: { ROOT, DATA_DIR, PORT, APP_ID, BENCH_DIR, log(level, text), send(obj, res?), child() (the app process or
  * null), state { signals, drive, fakeNav } (server.js replays these to a new app), sceneChanged(), restartApp(why),
- * settings() (the app's last settings message), waze (lib/waze.js or null), build() (the last build event) }.
+ * settings() (the app's last settings message), waze (lib/waze.js or null), build() (the last build event),
+ * hudSize() (the HUD's [w, h] in the bench's hello now: BENCH_HUD or POST /api/bench/hud), hudInfo() ({ size, key,
+ * estimated, targets, geometry }) }.
+ *
+ * On a HUD of another size than the design's 800x480 (the F40's 480x240, docs/F_SERIES_HUD.md §11) the themes are
+ * the "<name>@<WxH>" versions in target px: a hand-made one from a file, else the 800x480 one fitted by the engine
+ * (IPC resolve). The constructor edits that version and saves my_<name>@<WxH>.json next to any my_<name>.json.
  */
 const fs = require('fs');
 const path = require('path');
@@ -20,7 +26,9 @@ const layoutsLib = require('./lib/layouts');
 const check = require('./lib/check');
 
 const TARGETS = sec.TARGETS;
-const SIZES = { panel: [1920, 720], hud: [800, 480] };
+const hudgeo = require('./lib/hudgeo');
+const SIZES = hudgeo.DESIGN;            // the design sizes: the cluster's, and the HUD's layouts without "@"
+const keyOf = hudgeo.sizeKey, sameSize = hudgeo.sameSize;
 const IPC_MS = 5000;
 const RED_REARM_MS = 15000, REARM_GAP_MS = 300;
 const MAX_WIDGETS = 400;
@@ -39,13 +47,60 @@ module.exports = function studio(ctx) {
     const scenariosDir = path.join(ctx.BENCH_DIR, 'scenarios');
     const rel = (f) => path.relative(ctx.ROOT, f).split(path.sep).join('/');
 
+    /* ---------------- the HUD's size ---------------- */
+
+    /** The size a target is drawn at now: the HUD's from the bench's hello, the cluster's design size. */
+    const sizeOf = (t) => (t === 'hud' && typeof ctx.hudSize === 'function' ? ctx.hudSize() : SIZES[t].slice());
+    /** The 'WxH' of the HUD's size now when it isn't the design's (the suffix of its layouts), else null. */
+    const sizedKey = (t) => (t === 'hud' && !sameSize(sizeOf(t), SIZES.hud) ? keyOf(sizeOf(t)) : null);
+    const sizeRu = (s) => s[0] + '×' + s[1];
+    /** Why a HUD layout can't be drawn at the size now ('' when it can): its "size" must be the size now (absent at 800x480). */
+    function sizeError(target, layout) {
+        if (target !== 'hud' || !layout || typeof layout !== 'object' || Array.isArray(layout)) return '';
+        const now = sizeOf('hud'), s = layout.size;
+        const ok = sizedKey('hud') ? sameSize(s, now) : (s === undefined || sameSize(s, SIZES.hud));
+        if (ok) return '';
+        const said = Array.isArray(s) && s.length === 2 ? sizeRu(s) : s === undefined ? sizeRu(SIZES.hud) : String(JSON.stringify(s)).slice(0, 20);
+        return 'Тема для HUD ' + said + ', а сейчас HUD ' + sizeRu(now);
+    }
+    // the fitted layouts the engine answered (IPC resolve), "<name>@<key>" -> layout: the baseline of a copy of a theme
+    // that has no hand-made version for the size
+    const fitMemo = new Map();
+    /**
+     * A layout as the HUD draws it at the size now: { kind, layout, source: 'design'|'hand'|'fit', fitK, file } or null.
+     * At the design size the file; else the "@<key>" file (data folder, then built in); else the engine's own fit
+     * (IPC resolve: 409 app_not_running without an app). A broken file throws.
+     */
+    async function layoutAt(target, name) {
+        const key = sizedKey(target);
+        if (!key) {
+            const got = layouts.read(target, name);
+            return got ? Object.assign(got, { source: 'design', fitK: null, file: name + '.json' }) : null;
+        }
+        const hand = layouts.readSized(target, name, key);
+        if (hand) return Object.assign(hand, { source: 'hand', fitK: null });
+        const design = layouts.read(target, name);
+        if (!design) return null;
+        const r = await ipc({ t: 'resolve', target, name });
+        if (!r.ok) throw httpError(400, 'bad_request', 'Тему «' + name + '» нельзя показать на HUD ' + sizeRu(sizeOf(target)) + ': ' + (r.error || '?'));
+        const layout = r.layout && typeof r.layout === 'object' ? r.layout : design.layout;
+        if (r.source === 'fit' && !/^my_/.test(name)) fitMemo.set(name + '@' + key, JSON.parse(JSON.stringify(layout)));
+        return { kind: design.kind, layout, source: r.source || 'fit', fitK: typeof r.fitK === 'number' ? r.fitK : null, file: name + '.json' };
+    }
+    /** The layout of a built-in base to compare a theme with at the size now (its "@<key>" file, or its fit), or null. */
+    function baseLayout(target, base) {
+        const key = sizedKey(target);
+        if (!key) return res.builtinLayout(target, base);
+        return res.builtinLayout(target, base + '@' + key) || fitMemo.get(base + '@' + key) || null;
+    }
+
     /* ---------------- state ---------------- */
 
     const studio = {
         scenario: null,
         toggles: { night: false, music: false, nav: 'off', map: false, alert: 'off' },
         drive: null,
-        editing: { panel: null, hud: null },
+        editing: { panel: null, hud: null },   // { name, base, title, id, size: 'WxH' | null (the HUD's file suffix) }
         forced: { panel: null, hud: null },
         hold: false,
         demo: { playing: false },
@@ -73,7 +128,7 @@ module.exports = function studio(ctx) {
     const broadcastStudio = () => ctx.send(studioMsg());
     const enginesMsg = () => ({ t: 'engines', list: TARGETS.filter((t) => engines[t]).map((t) => {
         const e = engines[t];
-        return { target: t, app: e.app, label: e.label, size: e.size, layoutsDir: e.layoutsDir ? rel(e.layoutsDir) : null };
+        return { target: t, app: e.app, label: e.label, size: e.size, design: e.design || e.size, layoutsDir: e.layoutsDir ? rel(e.layoutsDir) : null };
     }) });
 
     /* ---------------- talking to run-app ---------------- */
@@ -190,32 +245,58 @@ module.exports = function studio(ctx) {
 
     /* ---------------- checks ---------------- */
 
-    const myMemo = new Map();      // "<target>/<name>" -> { mtime, json }
-    function myJson(target, name) {
-        const f = path.join(layouts.dir(target), name + '.json'), t = res.mtime(f);
+    const myMemo = new Map();      // "<target>/<name>[@<key>]" -> { mtime, json }
+    function myJson(target, name, key) {
+        const stem = name + (key ? '@' + key : '');
+        const f = path.join(layouts.dir(target), stem + '.json'), t = res.mtime(f);
         if (!t) return null;
-        const m = myMemo.get(target + '/' + name);
+        const m = myMemo.get(target + '/' + stem);
         if (m && m.mtime === t) return m.json;
         let json = null;
         try { json = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { /* broken: no visibility check */ }
-        myMemo.set(target + '/' + name, { mtime: t, json });
+        myMemo.set(target + '/' + stem, { mtime: t, json });
         return json;
+    }
+    /**
+     * A my_ theme the engine drew fitted (no file for the HUD's size): its widgets where the engine put them (the
+     * report's rects, target px) with the design file's class and stripRow, for the visibility check.
+     */
+    function fittedJson(rep, design) {
+        const by = new Map();
+        ((design && Array.isArray(design.widgets)) ? design.widgets : []).forEach((w) => { if (w && typeof w === 'object') by.set(String(w.id), w); });
+        const widgets = (rep.widgets || []).filter((w) => !RESERVED(String(w.id))).map((w) => {
+            const d = by.get(String(w.id)) || {};
+            const out = { id: w.id, type: w.type, x: w.x, y: w.y, w: w.w, h: w.h };
+            if (d.class !== undefined) out.class = d.class;
+            if (d.stripRow !== undefined) out.stripRow = d.stripRow;
+            return out;
+        });
+        return Object.assign({}, design || {}, { widgets });
     }
     const baseOf = (json) => (json && json._studio && typeof json._studio.base === 'string' && sec.isReadName(json._studio.base) ? json._studio.base : null);
 
     function computeCheck(target) {
         const rep = reports[target], other = reports[target === 'panel' ? 'hud' : 'panel'];
+        const key = sizedKey(target);
         let json = null, base = null;
         if (rep) {
             const vis = visibles[target];
             const active = (vis && vis.seq === rep.seq && vis.active) || rep.active;
             const ed = studio.editing[target];
             if (ed && active === ed.name) { json = lastGood[target]; base = ed.base; }
-            else if (active && /^my_/.test(active)) { json = myJson(target, active); base = baseOf(json); }
-            else if (active && active !== 'off') base = active;
+            else if (active && /^my_/.test(active)) {
+                const design = myJson(target, active, null);
+                if (key && layouts.exists(target, active, key)) json = myJson(target, active, key);
+                else if (key && rep.source === 'fit') json = fittedJson(rep, design);
+                else json = design;
+                base = baseOf(json) || baseOf(design);
+            } else if (active && active !== 'off') base = active;
         }
-        const baseJson = base ? res.builtinLayout(target, base) : null;
-        return check.verdict({ target, rep, vis: visibles[target], other, shaders: rep ? rep.shaders : [], json, base, baseJson, res });
+        // a sized theme (the HUD's "@<key>" version) is compared with its base's "@<key>" version
+        const baseJson = base ? baseLayout(target, base) : null;
+        const size = rep && Array.isArray(rep.size) ? rep.size : sizeOf(target);
+        const palette = target === 'hud' && !sameSize(size, SIZES.hud) && json && sameSize(json.size, size) ? res.palette(keyOf(size)) : null;
+        return check.verdict({ target, rep, vis: visibles[target], other, shaders: rep ? rep.shaders : [], json, base, baseJson, res, size, palette });
     }
     function recheck() {
         TARGETS.forEach((t) => {
@@ -242,12 +323,20 @@ module.exports = function studio(ctx) {
         return out;
     }
 
+    const replayLater = { panel: false, hud: false };     // the replay waits for the engine's size (its first hello)
     function onEngineUp(m) {
         if (!sec.isTarget(m.target)) return;
         engines[m.target] = m;
         ctx.send(enginesMsg());
+        // sent again when the engine's size changed (a new hello): the process is the same, only a replay that waited
+        // for this size goes now
+        if (m.again === true && !replayLater[m.target]) return;
         // replay what the studio shows on this display: night, then the draft or the forced theme, then the HUD's edit place
-        toChild({ t: 'night', value: studio.toggles.night });
+        if (m.again !== true) toChild({ t: 'night', value: studio.toggles.night });
+        // a new engine is at its design size until cluster-render's hello: a draft or a forced theme of the HUD's size now
+        // (480x240) waits for the engineUp that says it
+        if (m.target === 'hud' && Array.isArray(m.size) && !sameSize(m.size, sizeOf('hud'))) { replayLater.hud = true; return; }
+        replayLater[m.target] = false;
         const ed = studio.editing[m.target];
         if (ed && lastGood[m.target]) {
             ipc({ t: 'draft', target: m.target, name: ed.name, layout: lastGood[m.target] }, { name: ed.name, layout: lastGood[m.target], id: ed.id }).catch(() => {});
@@ -302,6 +391,7 @@ module.exports = function studio(ctx) {
 
     function resetApp() {
         engines = {};
+        replayLater.panel = false; replayLater.hud = false;
         reports = { panel: null, hud: null };
         visibles = { panel: null, hud: null };
         if (studio.demo.playing || studio.hold) { studio.demo = { playing: false }; studio.hold = false; broadcastStudio(); }
@@ -324,12 +414,16 @@ module.exports = function studio(ctx) {
     function layoutsList() {
         const out = {};
         TARGETS.forEach((t) => {
-            const builtin = res.builtins(t).map((b) => ({ name: b.name, title: b.title,
-                preview: res.hasPreview(t, b.name) ? '/api/preview/' + t + '/' + b.name + '.png' : null, overridden: layouts.overridden(t, b.name) }));
-            builtin.push({ name: 'off', title: 'Выключено', preview: null, overridden: false });
+            const key = sizedKey(t);
+            const builtin = res.builtins(t).map((b) => {
+                const pic = res.previewName(t, b.name, key);
+                return { name: b.name, title: b.title, preview: pic ? '/api/preview/' + t + '/' + pic + '.png' : null,
+                    overridden: layouts.overridden(t, b.name, key), source: !key ? 'design' : layouts.hasSized(t, b.name, key) ? 'hand' : 'fit' };
+            });
+            builtin.push({ name: 'off', title: 'Выключено', preview: null, overridden: false, source: 'design' });
             const r = reports[t];
             out[t] = {
-                size: (engines[t] && engines[t].size) || SIZES[t], builtin, mine: layouts.mine(t),
+                size: sizeOf(t), key: keyOf(sizeOf(t)), design: SIZES[t].slice(), builtin, mine: layouts.mine(t, key),
                 current: r ? { active: r.active, chosen: r.chosen, forced: r.forced, lookKey: r.lookKey, byMode: r.byMode, driveMode: r.driveMode,
                     modes: r.modes, hudLayout: r.hudLayout } : null,
             };
@@ -363,8 +457,16 @@ module.exports = function studio(ctx) {
     const GET = {};
     const POST = {};
 
+    /** { size, key, estimated, targets, geometry } of the bench's HUD now. */
+    function hudNow() {
+        if (typeof ctx.hudInfo === 'function') return ctx.hudInfo();
+        const size = sizeOf('hud'), g = hudgeo.geometry(res.freshOr('visible'), size);
+        return { size, key: keyOf(size), estimated: !!g.estimated, targets: null, geometry: null };
+    }
     GET['/api/state'] = () => ({
         app: ctx.APP_ID, port: ctx.PORT, build: ctx.build(), appState: alive() ? 'running' : 'stopped', studio: studioMsg(),
+        hud: (() => { const h = hudNow(); return { size: h.size, key: h.key, estimated: h.estimated }; })(),
+        targets: hudNow().targets, geometry: hudNow().geometry,
         engines: TARGETS.filter((t) => engines[t]).map((t) => enginesMsg().list.find((e) => e.target === t)),
         reports: { panel: reports.panel, hud: reports.hud }, checks: { panel: checks.panel, hud: checks.hud },
         visible: { panel: visibles.panel, hud: visibles.hud },
@@ -423,7 +525,8 @@ module.exports = function studio(ctx) {
         const target = needTarget(b.target), name = b.name;
         if (!sec.isReadName(name)) throw httpError(400, 'bad_request', 'Неверное имя темы');
         if (studio.editing[target]) throw httpError(409, 'editing', 'Сначала закончите правку');
-        if (/^my_/.test(name) && !layouts.exists(target, name)) throw httpError(404, 'not_found', 'Нет такой своей темы');
+        // a my_ theme the HUD can draw now: a file for its size, or a design file (drawn fitted)
+        if (/^my_/.test(name) && !layouts.existsFor(target, name, sizedKey(target))) throw httpError(404, 'not_found', 'Нет такой своей темы');
         const r = await ipc({ t: 'look', target, name });
         if (!r.ok) throw httpError(400, 'bad_request', 'Эту тему нельзя показать: ' + (r.error || '?'));
         studio.forced[target] = r.how === 'force' ? name : null;
@@ -444,7 +547,7 @@ module.exports = function studio(ctx) {
                 const plain = (l) => { const c = JSON.parse(drawnJson(l)); delete c._about; return JSON.stringify(c); };
                 let unsaved = true;
                 try {
-                    const f = layouts.read(target, cur.name) || layouts.read(target, cur.base);
+                    const f = (layouts.existsFor(target, cur.name, sizedKey(target)) ? await layoutAt(target, cur.name) : null) || await layoutAt(target, cur.base);
                     if (f) unsaved = plain(f.layout) !== plain(lastGood[target]);
                 } catch (e) { /* unreadable: say unsaved */ }
                 studio.editing[target] = Object.assign({}, cur, { id: ++editSeq });
@@ -455,12 +558,18 @@ module.exports = function studio(ctx) {
                     draft: { ok: true, errors: [], warnings: [], ms: 0, seq } };
             }
             // no accepted draft to go on from: the saved file, or a fresh copy of the base
-            b = { target, from: layouts.exists(target, cur.name) ? cur.name : cur.base };
+            b = { target, from: layouts.existsFor(target, cur.name, sizedKey(target)) ? cur.name : cur.base };
         }
         const from = b.from;
         if (!sec.isReadName(from) || from === 'off') throw httpError(400, 'bad_request', 'Эту тему нельзя изменить');
+        // on a HUD of another size: the theme's version for that size, in its px (hand-made, else the engine's fit:
+        // IPC, 409 app_not_running without an app)
+        const key = sizedKey(target);
         let got;
-        try { got = layouts.read(target, from); } catch (e) { throw httpError(400, 'bad_request', 'Файл темы испорчен: ' + e.message); }
+        try { got = await layoutAt(target, from); } catch (e) {
+            if (e && e.status) throw e;
+            throw httpError(400, 'bad_request', 'Файл темы испорчен: ' + e.message);
+        }
         if (!got) throw httpError(400, 'bad_request', 'Нет такой темы');
         if (!alive()) throw httpError(409, 'app_not_running');
         let name, title, base, layout = got.layout;
@@ -468,19 +577,27 @@ module.exports = function studio(ctx) {
             name = from;
             base = baseOf(layout);
             title = (layout._studio && typeof layout._studio.title === 'string' && layout._studio.title) || (typeof layout.name === 'string' && layout.name) || from;
+            if (key && got.source !== 'hand') {
+                // a my_ theme without a file for this size: its fit becomes my_<name>@<key>.json when saved
+                layout = JSON.parse(JSON.stringify(layout));
+                layout.size = sizeOf(target);
+                layout._studio = Object.assign({}, layout._studio && typeof layout._studio === 'object' ? layout._studio : {}, { size: key });
+                delete layout._studio.saved;
+            }
         } else {
-            const c = layouts.copyName(target, from);
+            const c = layouts.copyName(target, from, key);
             name = c.name;
             base = from;
             title = 'Моя ' + res.titleOf(target, from) + (c.n > 1 ? ' ' + c.n : '');
             layout = JSON.parse(JSON.stringify(layout));
             layout.name = title;
-            layout._studio = { base: from, title, created: new Date().toISOString() };
-            layout._about = 'Своя тема из Cat Clusters Studio, основа ' + from;
+            layout._studio = Object.assign({ base: from, title, created: new Date().toISOString() }, key ? { size: key } : {});
+            layout._about = 'Своя тема из Cat Clusters Studio, основа ' + from + (key ? ' (HUD ' + sizeRu(sizeOf(target)) + ')' : '');
+            if (key) layout.size = sizeOf(target);
         }
         const was = studio.editing[target], wasGood = lastGood[target], wasForced = studio.forced[target];
         const id = ++editSeq;
-        studio.editing[target] = { name, base, title, id };
+        studio.editing[target] = { name, base, title, id, size: key };
         studio.forced[target] = null;
         lastGood[target] = null;
         if (target === 'hud') toChild({ t: 'editHud', on: true });
@@ -493,14 +610,17 @@ module.exports = function studio(ctx) {
             throw e;
         }
         broadcastStudio();
-        ctx.log('info', 'studio: editing ' + target + ' ' + name + (got.kind === 'mine' ? '' : ' (a copy of ' + from + ')'));
-        return { ok: true, target, id, name, title, base, layout, draft };
+        ctx.log('info', 'studio: editing ' + target + ' ' + name + (key ? '@' + key : '') + (got.kind === 'mine' ? '' : ' (a copy of ' + from + ')') +
+            (got.source === 'fit' ? ', from its fit for ' + key : ''));
+        return { ok: true, target, id, name, title, base, layout, draft, size: sizeOf(target), source: got.source };
     };
 
     POST['/api/draft'] = async (b) => {
         const target = needTarget(b.target), ed = editOf(target, b);
         if (!ed || b.name !== ed.name) throw httpError(409, 'not_editing', 'Эта тема сейчас не правится');
         const errors = draftShapeErrors(b.layout);
+        const se = errors.length ? '' : sizeError(target, b.layout);
+        if (se) errors.push(se);
         if (errors.length) return { ok: false, target, errors, warnings: [], ms: 0, seq: reports[target] ? reports[target].seq : 0 };
         const r = await sendDraft(target, ed.name, b.layout);
         if (curId(target) !== ed.id) {                   // taken over while the engine drew it: not ours to show
@@ -529,7 +649,7 @@ module.exports = function studio(ctx) {
         }
         studio.editing[target] = null;
         lastGood[target] = null;
-        studio.forced[target] = name && layouts.exists(target, name) ? name : null;
+        studio.forced[target] = name && layouts.existsFor(target, name, sizedKey(target)) ? name : null;
         broadcastStudio();
         recheck();
         return { ok: true, showing };
@@ -541,8 +661,11 @@ module.exports = function studio(ctx) {
         const target = needTarget(b.target), name = b.name, ed = editOf(target, b);
         if (!sec.isWriteName(name)) throw httpError(400, 'bad_request', 'Имя файла: my_ и дальше латинские буквы, цифры и _ (до 40)');
         const shape = draftShapeErrors(b.layout);
+        if (!shape.length && sizeError(target, b.layout)) shape.push(sizeError(target, b.layout));
         if (shape.length) throw httpError(422, 'invalid', 'Тема не прошла проверку', { errors: shape });
-        if (layouts.exists(target, name) && !(ed && ed.name === name) && b.overwrite !== true) throw httpError(409, 'exists', 'Тема с таким именем уже есть');
+        // the file: my_<name>@<WxH>.json for a layout of a HUD of another size ("size" set, the size now), else my_<name>.json
+        const key = target === 'hud' && Array.isArray(b.layout.size) && !sameSize(b.layout.size, SIZES.hud) ? keyOf(b.layout.size) : null;
+        if (layouts.exists(target, name, key) && !(ed && ed.name === name) && b.overwrite !== true) throw httpError(409, 'exists', 'Тема с таким именем уже есть');
         // only what the engine drew goes to a file: a document it refused (or never saw) is drawn as a draft first
         if (ed && alive() && (!lastGood[target] || drawnJson(lastGood[target]) !== drawnJson(b.layout))) {
             const d = await sendDraft(target, ed.name, b.layout);
@@ -564,14 +687,14 @@ module.exports = function studio(ctx) {
         const engineDir = engines[target] && engines[target].layoutsDir;
         if (!engineDir || path.resolve(r.dir || '') !== path.resolve(engineDir)) throw httpError(400, 'bad_request', 'Движок сообщил другую папку тем: ' + r.dir);
         let w;
-        try { w = layouts.write(target, name, layout, engineDir); } catch (e) {
+        try { w = layouts.write(target, name, layout, engineDir, key); } catch (e) {
             throw httpError(400, 'bad_request', e.code === 'bad_request' ? e.message : 'Не удалось записать тему: ' + e.message);
         }
-        myMemo.delete(target + '/' + name);
+        myMemo.delete(target + '/' + name + (key ? '@' + key : ''));
         ctx.log('info', 'studio: saved ' + rel(w.file) + ' (history ' + rel(w.history) + ')');
         if (still) {
             const moved = ed.name !== name;
-            studio.editing[target] = { name, base: layout._studio.base || ed.base, title, id: ed.id };
+            studio.editing[target] = { name, base: layout._studio.base || ed.base, title, id: ed.id, size: key };
             if (moved) {
                 lastGood[target] = null;
                 try { await sendDraft(target, name, layout); } catch (e) { ctx.log('warn', 'studio: the draft under the new name ' + name + ' failed: ' + e.message); }
@@ -583,17 +706,21 @@ module.exports = function studio(ctx) {
     };
 
     /** GET routes with parameters. */
-    function getParam(url, query) {
+    async function getParam(url, query) {
         let m = /^\/api\/layout\/([^/]+)\/([^/]+)$/.exec(url);
         if (m) {
+            // the theme as the display draws it at its size now (API.md §5.1)
             const target = needTarget(m[1]), name = m[2];
             if (!sec.isReadName(name)) throw httpError(404, 'not_found');
             let got;
-            try { got = layouts.read(target, name); } catch (e) { throw httpError(400, 'bad_request', 'Файл темы испорчен: ' + e.message); }
+            try { got = await layoutAt(target, name); } catch (e) {
+                if (e && e.status) throw e;
+                throw httpError(400, 'bad_request', 'Файл темы испорчен: ' + e.message);
+            }
             if (!got) throw httpError(404, 'not_found', 'Нет такой темы');
-            return { json: { target, name, kind: got.kind, layout: got.layout } };
+            return { json: { target, name, kind: got.kind, layout: got.layout, size: sizeOf(target), source: got.source, fitK: got.fitK, file: got.file } };
         }
-        m = /^\/api\/preview\/([^/]+)\/([a-z0-9_]{1,48})\.png$/.exec(url);
+        m = /^\/api\/preview\/([^/]+)\/([a-z0-9_]{1,48}(?:@\d{2,4}x\d{2,4})?)\.png$/.exec(url);
         if (m) {
             const target = m[1], name = m[2];
             if (!sec.isTarget(target)) throw httpError(404, 'not_found');
@@ -606,7 +733,13 @@ module.exports = function studio(ctx) {
             return { png: p };
         }
         m = /^\/api\/fonts\/([^/]+)$/.exec(url);
-        if (m) return { json: { target: needTarget(m[1]), fonts: res.fonts(m[1]) } };
+        if (m) {
+            // with the palette of the HUD's size now (docs/F_SERIES_HUD.md §7): its fonts listed, derived ones included
+            const target = needTarget(m[1]), key = sizedKey(target);
+            const f = res.freshOr('hud_fit'), now = key ? res.palette(key) : null;
+            return { json: { target, size: sizeOf(target), key: keyOf(sizeOf(target)), fonts: res.fonts(target, now),
+                palette: target === 'hud' && f && f.PALETTE ? f.PALETTE : null, paletteNow: now } };
+        }
         return null;
     }
 
@@ -617,7 +750,7 @@ module.exports = function studio(ctx) {
         try {
             if (req.method === 'GET') {
                 if (GET[url]) return sec.sendJson(resp, 200, GET[url]());
-                const r = getParam(url, query);
+                const r = await getParam(url, query);
                 if (r && r.json) return sec.sendJson(resp, 200, r.json);
                 if (r && r.png) {
                     if (req.headers['if-none-match'] === r.png.etag) { resp.writeHead(304, { etag: r.png.etag, 'cache-control': 'no-cache' }); return resp.end(); }
@@ -644,13 +777,29 @@ module.exports = function studio(ctx) {
         handle,
         onMessage,
         onExit,
+        /** Whether the HUD is being edited (the bench's HUD size can't change then: 409 editing). */
+        hudEditing() { return !!studio.editing.hud; },
+        /**
+         * The bench's HUD size changed (POST /api/bench/hud), before its clients are closed: the HUD's report is old now,
+         * and a my_ theme shown on it that has no file the new size can draw lets go (the settings' choice shows).
+         */
+        onHudSize() {
+            reports.hud = null; visibles.hud = null;
+            const f = studio.forced.hud;
+            if (f && !layouts.existsFor('hud', f, sizedKey('hud'))) {
+                studio.forced.hud = null;
+                toChild({ t: 'force', target: 'hud', name: null });
+            }
+            broadcastStudio();
+            recheck();
+        },
         /** Before the app's first fork: the default situation into the state server.js replays. */
         init() {
             const def = loadScenarios().find((s) => s.default === true);
             if (def) { applyScenario(def); ctx.log('info', 'studio: situation "' + def.title + '" (' + def.id + ')'); }
         },
         /** A new app process is about to start: per-app state goes, shared/ modules are read again. */
-        beforeFork() { res.dropCache(); myMemo.clear(); resetApp(); },
+        beforeFork() { res.dropCache(); myMemo.clear(); fitMemo.clear(); resetApp(); },
         /** Extra environment for run-app: the night override from the start, so the first build is already right. */
         forkEnv() { const n = studio.toggles.night; return { BENCH_NIGHT: n === true ? '1' : n === false ? '0' : '' }; },
         /** The latest of each studio event, for a page that just connected (after server.js's own burst and 'build'). */

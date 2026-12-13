@@ -47,6 +47,28 @@ export function createInspector(el, ed) {
 
   const slots = () => (ed.E.doc && ed.E.doc.slots) || ((ed.report() || {}).slots) || [];
   const fonts = () => ed.data().fonts || [];
+  /** The fonts of the HUD's size now (480x240: the palette its hand-made themes use), or null at 800x480 and on the cluster. */
+  const palette = () => (ed.E.target === 'hud' && Array.isArray(fonts().palette) ? fonts().palette : null);
+  const paletteKey = () => String(fonts().key || '').replace('x', '×');
+  /**
+   * A font by name as the engine finds it (hud_text.js): a listed one; else "<base>@<px>" (px 6..200) of a listed base,
+   * which the engine derives from that base (as resources.js lists a palette name: the base's metrics times px / size,
+   * `derived: true`; px equal to the base's size is the base itself). null: the engine has no such font.
+   */
+  function fontOf(name) {
+    if (!name) return null;
+    const list = fonts(), have = list.find((x) => x.name === name);
+    if (have) return have;
+    const m = /^([a-z0-9_]+)@(\d{1,3})$/.exec(String(name));
+    const base = m && list.find((x) => x.name === m[1]);
+    const px = m ? Number(m[2]) : 0;
+    if (!base || !(base.size > 0) || px < 6 || px > 200) return null;
+    if (px === base.size) return Object.assign({}, base, { name, alias: base.name });
+    const r = px / base.size, adv = {};
+    Object.keys(base.adv || {}).forEach((ch) => { adv[ch] = Math.round(base.adv[ch] * r); });
+    return { name, size: px, cellHeight: Math.round(base.cellHeight * r), boxH: Math.ceil(base.cellHeight * r) + 1, baseline: Math.round(base.baseline * r),
+      source: base.source, glyphs: base.glyphs, adv, cyrillic: base.cyrillic, derived: true, base: base.name };
+  }
   function roles() {
     const T = (ed.data().themes || {}).themes || {};
     const key = ed.E.doc && ed.E.doc.theme ? ed.E.doc.theme : (ed.report() || {}).theme;
@@ -174,14 +196,14 @@ export function createInspector(el, ed) {
   function buildFont(w) {
     const sel = h('select', { class: 'font-sel' });
     sel.addEventListener('change', () => {
-      const f = fonts().find((x) => x.name === sel.value);
+      const f = fontOf(sel.value);
       const id = w.id;
       // a new font sets the height to its cell (only then)
       ed.edit(() => {
         const x = ed.widget(id);
         if (!x) return;
         x.font = sel.value;
-        if (f && (x.type === 'text' || x.type === 'atext' || x.type === 'badge')) Object.assign(x, ed.clampRect({ x: x.x, y: x.y, w: x.w, h: f.cellHeight }));
+        if (f && (x.type === 'text' || x.type === 'atext' || x.type === 'badge')) Object.assign(x, ed.clampRect({ x: x.x, y: x.y, w: x.w, h: f.boxH || f.cellHeight }));
       }, null, 0);
     });
     refs.font = sel;
@@ -191,15 +213,29 @@ export function createInspector(el, ed) {
   function fillFonts(w, parts) {
     const sel = refs.font;
     const need = parts ? neededChars(parts) : '';
+    const pal = palette();
     const list = fonts().map((f) => ({ f, miss: missingIn(f, need) }));
-    const good = list.filter((x) => !x.miss.length).sort((a, b) => a.f.name.localeCompare(b.f.name));
-    const bad = list.filter((x) => x.miss.length).sort((a, b) => a.miss.length - b.miss.length || a.f.name.localeCompare(b.f.name));
-    const opt = (x) => h('option', { value: x.f.name }, x.f.name + ' · ' + x.f.size + ' px' + (x.miss.length ? ' — нет букв: ' + shortList(x.miss) : ''));
+    const opt = (x) => h('option', { value: x.f.name }, x.f.name + ' · ' + x.f.size + ' px' + (x.miss.length ? ' — нет букв: ' + shortList(x.miss) : '') +
+      (pal && pal.indexOf(x.f.name) < 0 ? ' — не из набора ' + paletteKey() : ''));
     const kids = [];
-    if (w.font && !fonts().some((f) => f.name === w.font)) kids.push(h('option', { value: w.font }, w.font + ' (нет на этом дисплее)'));
-    if (good.length) kids.push(h('optgroup', { label: 'Подходят' }, good.map(opt)));
-    if (bad.length) kids.push(h('optgroup', { label: 'Нет нужных букв' }, bad.map(opt)));
-    const key = JSON.stringify([w.font, need, fonts().length]);
+    if (w.font && !fonts().some((f) => f.name === w.font)) {
+      const d = fontOf(w.font);
+      kids.push(h('option', { value: w.font }, d ? w.font + ' · ' + d.size + ' px — пересчитывается из «' + d.base + '»' : w.font + ' (нет на этом дисплее)'));
+    }
+    let rest = list;
+    if (pal) {
+      // a HUD of another size: its palette first, in its order (smallest first), then everything else
+      const mine = list.filter((x) => pal.indexOf(x.f.name) >= 0).sort((a, b) => pal.indexOf(a.f.name) - pal.indexOf(b.f.name));
+      const ok = mine.filter((x) => !x.miss.length), short = mine.filter((x) => x.miss.length);
+      if (ok.length) kids.push(h('optgroup', { label: 'Набор для HUD ' + paletteKey() }, ok.map(opt)));
+      if (short.length) kids.push(h('optgroup', { label: 'Набор для HUD ' + paletteKey() + ': нет нужных букв' }, short.map(opt)));
+      rest = list.filter((x) => pal.indexOf(x.f.name) < 0);
+    }
+    const good = rest.filter((x) => !x.miss.length).sort((a, b) => a.f.name.localeCompare(b.f.name));
+    const bad = rest.filter((x) => x.miss.length).sort((a, b) => a.miss.length - b.miss.length || a.f.name.localeCompare(b.f.name));
+    if (good.length) kids.push(h('optgroup', { label: pal ? 'Не из набора ' + paletteKey() : 'Подходят' }, good.map(opt)));
+    if (bad.length) kids.push(h('optgroup', { label: pal ? 'Не из набора ' + paletteKey() + ': нет нужных букв' : 'Нет нужных букв' }, bad.map(opt)));
+    const key = JSON.stringify([w.font, need, fonts().length, pal]);
     if (sel.dataset.key !== key) { fill(sel, kids); sel.dataset.key = key; }
     sel.value = w.font || '';
   }
@@ -281,8 +317,11 @@ export function createInspector(el, ed) {
   }
   function renderLints(w, parts) {
     const out = [];
-    const f = w.font ? fonts().find((x) => x.name === w.font) : null;
+    const f = w.font ? fontOf(w.font) : null;
     if (w.font && !f) out.push(['warn', 'Шрифта «' + w.font + '» нет на этом дисплее: движок не примет тему']);
+    const pal = palette();
+    if (pal && w.font && pal.indexOf(w.font) < 0) out.push(['warn', 'Шрифт «' + w.font + '» не из набора для HUD ' + paletteKey() + ': на этом HUD он может не читаться. Возьмите шрифт из набора']);
+    if (f && f.derived) out.push(['info', 'Шрифт «' + f.name + '» движок пересчитывает из «' + f.base + '»: вид примерный, пока его не запекли']);
     if (f && parts) {
       const lit = parts.filter((p) => p.lit).map((p) => p.lit).join('');
       const miss = missingIn(f, neededChars(parts));
@@ -293,12 +332,13 @@ export function createInspector(el, ed) {
       if (parts.some((p) => p.entry && p.entry.free) && !f.cyrillic) out.push(['info', 'Значение вроде названия трека может прийти по-русски: в этом шрифте русских букв нет']);
       const need = widthOf(f, parts, w.spacing);
       if (need > w.w) {
-        const fit = (Array.isArray(w.fit) ? w.fit : []).map((n) => fonts().find((x) => x.name === n)).filter(Boolean);
+        const fit = (Array.isArray(w.fit) ? w.fit : []).map((n) => fontOf(n)).filter(Boolean);
         const ok = fit.find((g) => widthOf(g, parts, w.spacing) <= w.w);
         if (ok) out.push(['info', 'Самое длинное значение не влезет этим шрифтом: движок возьмёт запасной «' + ok.name + '»']);
         else out.push(['warn', 'Текст может не влезть: нужно ~' + need + ' px, есть ' + w.w]);
       }
       if (w.h < f.cellHeight) out.push(['warn', 'Буквы обрежутся снизу: высота ' + w.h + ' меньше высоты шрифта ' + f.cellHeight]);
+      else if (f.boxH && w.h < f.boxH) out.push(['info', 'Когда шрифт «' + f.name + '» запекут, он может стать на 1–2 px выше: лучше высота ' + f.boxH]);
     }
     fill(refs.lints, out.map(([lvl, text]) => h('div', { class: 'lint ' + lvl }, text)));
   }

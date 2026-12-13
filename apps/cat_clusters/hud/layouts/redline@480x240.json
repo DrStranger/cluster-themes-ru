@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 2,
+  "name": "Redline",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "slots": [
+    {
+      "id": "3",
+      "where": "right, top",
+      "default": "shiftAt"
+    }
+  ],
+  "_about": "After cauliflowermossgrape's Redline app (MIT): G20-style rev bar with shift lights, big gear, shift point with the cold-engine guard, and every upshift graded. The scale runs to the redline's thousand + 1000; shift point = redline - the Shift point setting. Lights, the bar and its scale across the top; under them on the right the gear with SHIFT under it, the shift point (slot 3, blue while the cold guard lowers it) with the last grade under it, and the last shift's rpm and gears. Left out for room: the rpm figures (the bar shows them), the oil and coolant slots and the cold note. The directions take the shift point and last shift columns while a turn shows, and only near one (under 1 km, or lanes: \"nearOnly\"); they stay 150x57 here, the gear has the place a full-size one needs. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from redline.json. The visible window (x 22..446, y 54..199 of the 480x240 scene) and BMW's own gear letter, speed-limit sign, the bar under it and the speed (drawn over ours, in the column left of x 228 from y 134 down and left of x 102 above) are approximate (about ±15 px) until a calibration photo (wincal@480x240); everything here keeps 6 px inside that window and 6 px off BMW's items: the top band x 102..440, y 60..129 (to y 134 right of x 116) and the right block x 228..440, y 60..193. To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "lights",
+      "type": "lights",
+      "x": 102,
+      "y": 60,
+      "w": 338,
+      "h": 10,
+      "count": 12
+    },
+    {
+      "id": "revbar",
+      "type": "revbar",
+      "x": 102,
+      "y": 72,
+      "w": 338,
+      "h": 30,
+      "top": 4,
+      "barH": 16,
+      "slant": 7,
+      "over": 1000
+    },
+    {
+      "id": "rpm_scale",
+      "type": "scale",
+      "font": "label@15",
+      "x": 102,
+      "y": 104,
+      "w": 331,
+      "h": 20,
+      "over": 1000,
+      "redFrom": true,
+      "color": "fg"
+    },
+    {
+      "id": "gear",
+      "type": "text",
+      "x": 232,
+      "y": 128,
+      "w": 54,
+      "h": 36,
+      "text": "{{gearnum}}",
+      "font": "hero@44",
+      "color": "fg",
+      "align": "center",
+      "glow": true,
+      "hotWhen": "now",
+      "rate": 100
+    },
+    {
+      "id": "shift_prompt",
+      "type": "text",
+      "x": 232,
+      "y": 166,
+      "w": 54,
+      "h": 23,
+      "text": "{{shiftPrompt}}",
+      "font": "mid@20",
+      "color": "hot",
+      "align": "center",
+      "spacing": 1,
+      "rate": 100
+    },
+    {
+      "id": "shift_at_label",
+      "type": "text",
+      "x": 288,
+      "y": 126,
+      "w": 90,
+      "h": 20,
+      "text": "{{slotHeadU:3}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "right",
+      "navHide": true,
+      "ellipsis": true
+    },
+    {
+      "id": "shift_at",
+      "type": "text",
+      "x": 292,
+      "y": 146,
+      "w": 86,
+      "h": 26,
+      "text": "{{slot:3}}{{slotSuffix:3}}",
+      "font": "big@26",
+      "color": "fg",
+      "align": "right",
+      "coldWhen": "cold",
+      "slot": "3",
+      "fit": [
+        "mid@20"
+      ],
+      "navHide": true
+    },
+    {
+      "id": "last_label",
+      "type": "text",
+      "x": 382,
+      "y": 126,
+      "w": 56,
+      "h": 20,
+      "text": "LAST",
+      "font": "label@15",
+      "color": "dim",
+      "align": "right",
+      "spacing": 1,
+      "navHide": true
+    },
+    {
+      "id": "last_rpm",
+      "type": "text",
+      "x": 382,
+      "y": 146,
+      "w": 56,
+      "h": 23,
+      "text": "{{lastShift}}",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "right",
+      "navHide": true
+    },
+    {
+      "id": "last_gears",
+      "type": "text",
+      "x": 382,
+      "y": 171,
+      "w": 56,
+      "h": 20,
+      "text": "{{lastGears}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "right",
+      "navHide": true
+    },
+    {
+      "id": "verdict",
+      "type": "badge",
+      "text": "{{verdict}}",
+      "font": "label@15",
+      "tone": "verdict",
+      "x": 308,
+      "y": 172,
+      "w": 70,
+      "h": 21,
+      "navHide": true
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 288,
+      "y": 134,
+      "w": 150,
+      "h": 57,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20,
+      "nearOnly": true
+    }
+  ]
+}

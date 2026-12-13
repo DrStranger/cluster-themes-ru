@@ -1,0 +1,254 @@
+{
+  "schemaVersion": 2,
+  "name": "Window calibration",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "_about": "Calibration for the F-series HUD (480x240, F40 HUD Mid 1.5), from wincal.json: lines every 10 px (brighter every 50) over the whole 480x240 scene, yellow x/y labels on nodes inside the window (100/60 .. 400/160, and 50/180 .. 350/180 along the bottom; a label sits just right of and below the node it names, and one under BMW's items shows whether they hide the scene under them), a cyan frame where the layouts assume the visible window is (22,54 424x145: upstream #85 and a user photo, approximate, about 15 px), amber frames (on a second connection) where they assume BMW's own items are (gear letter 50,40-92,78; speed-limit sign 30,76-96,138; the bar under it 37,135-110,172; the speed with room for 3 digits 100,140-222,201), and a font ladder in the right block, one row a size: 13 (small), 14 (label@14), 15 (label@15, the smallest the 480x240 layouts use), 20 (mid@20). The 14 row is about as tall as the street name in a 150x57 nav (the directions in Boost, Redline and M view; the other themes draw them full size, 200x76): if 14 does not read easily, those three need a full-size nav. How to shoot it: P, ignition on, the HUD tab's Position at x 0, y 0, 100 %, HUD brightness up, a plain background (a garage door, an overcast sky), the phone at the driver's eye height between the eyes, no zoom. One photo with iDrive's HUD height adjustment open (BMW's frame shows the real edges) and one without, in Comfort and in Sport (a Sport rev band?), and one in D with the speed-limit sign and the speed showing. Read the edges from the last grid line seen on each side, BMW's items from the grid lines they cover, and the smallest ladder row that reads easily.",
+  "widgets": [
+    {
+      "id": "grid",
+      "type": "grid",
+      "x": 0,
+      "y": 0,
+      "w": 480,
+      "h": 240,
+      "step": 10,
+      "major": 5
+    },
+    {
+      "id": "window_now",
+      "type": "box",
+      "z": 5,
+      "x": 22,
+      "y": 54,
+      "w": 424,
+      "h": 145,
+      "fill": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "line": [
+        60,
+        215,
+        255,
+        255
+      ],
+      "border": 2
+    },
+    {
+      "id": "bmw_gear",
+      "type": "box",
+      "z": 5,
+      "x": 50,
+      "y": 40,
+      "w": 42,
+      "h": 38,
+      "fill": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "line": [
+        255,
+        176,
+        40,
+        255
+      ],
+      "border": 2,
+      "conn": 1
+    },
+    {
+      "id": "bmw_limit",
+      "type": "box",
+      "z": 5,
+      "x": 30,
+      "y": 76,
+      "w": 66,
+      "h": 62,
+      "fill": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "line": [
+        255,
+        176,
+        40,
+        255
+      ],
+      "border": 2,
+      "conn": 1
+    },
+    {
+      "id": "bmw_bar",
+      "type": "box",
+      "z": 5,
+      "x": 37,
+      "y": 135,
+      "w": 73,
+      "h": 37,
+      "fill": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "line": [
+        255,
+        176,
+        40,
+        255
+      ],
+      "border": 2,
+      "conn": 1
+    },
+    {
+      "id": "bmw_speed",
+      "type": "box",
+      "z": 5,
+      "x": 100,
+      "y": 140,
+      "w": 122,
+      "h": 61,
+      "fill": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "line": [
+        255,
+        176,
+        40,
+        255
+      ],
+      "border": 2,
+      "conn": 1
+    },
+    {
+      "id": "ladder_bg",
+      "type": "box",
+      "z": 5,
+      "x": 228,
+      "y": 82,
+      "w": 172,
+      "h": 92,
+      "fill": [
+        0,
+        0,
+        0,
+        255
+      ],
+      "line": [
+        0,
+        0,
+        0,
+        255
+      ],
+      "border": 0
+    },
+    {
+      "id": "grid_labels",
+      "type": "gridlabels",
+      "z": 5,
+      "x": 100,
+      "y": 60,
+      "w": 300,
+      "h": 20,
+      "step": 100,
+      "font": "small"
+    },
+    {
+      "id": "grid_labels_right",
+      "type": "gridlabels",
+      "z": 5,
+      "x": 400,
+      "y": 60,
+      "w": 50,
+      "h": 120,
+      "step": 50,
+      "font": "small"
+    },
+    {
+      "id": "grid_labels_mid",
+      "type": "gridlabels",
+      "z": 5,
+      "x": 50,
+      "y": 110,
+      "w": 180,
+      "h": 20,
+      "step": 100,
+      "font": "small"
+    },
+    {
+      "id": "grid_labels_bottom",
+      "type": "gridlabels",
+      "z": 5,
+      "x": 50,
+      "y": 180,
+      "w": 350,
+      "h": 20,
+      "step": 100,
+      "font": "small"
+    },
+    {
+      "id": "font_13",
+      "type": "text",
+      "z": 5,
+      "x": 232,
+      "y": 84,
+      "w": 164,
+      "h": 18,
+      "text": "13 OIL 95° 1.2",
+      "font": "small",
+      "color": "fg",
+      "align": "left"
+    },
+    {
+      "id": "font_14",
+      "type": "text",
+      "z": 5,
+      "x": 232,
+      "y": 104,
+      "w": 164,
+      "h": 20,
+      "text": "14 OIL 95° 1.2 · NAV 150",
+      "font": "label@14",
+      "color": "fg",
+      "align": "left"
+    },
+    {
+      "id": "font_15",
+      "type": "text",
+      "z": 5,
+      "x": 232,
+      "y": 126,
+      "w": 164,
+      "h": 20,
+      "text": "15 OIL 95° 1.2",
+      "font": "label@15",
+      "color": "fg",
+      "align": "left"
+    },
+    {
+      "id": "font_20",
+      "type": "text",
+      "z": 5,
+      "x": 232,
+      "y": 148,
+      "w": 164,
+      "h": 23,
+      "text": "20 OIL 95° 1.2",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "left"
+    }
+  ]
+}

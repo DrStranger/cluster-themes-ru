@@ -424,12 +424,28 @@ class Page {
 
     tag(v) { return v === 'off' ? 'stock ' + this.cfg.what : (this.cfg.look.tags || {})[v] || ''; }
 
-    /** A theme's picture (black when there is none: BMW's own, or a build without previews). */
+    /**
+     * A theme's picture (black when there is none: BMW's own, or a build without previews). On a HUD of another size than
+     * the design one (an F-series 480x240): its picture for that size first (<name>@WxH), else the design one, either
+     * letterboxed in its own aspect, and a small "fitted" tag on a layout that has no version of its own for this size.
+     */
     picture(cv, name, size, x, y, w, h) {
         cv.roundRect(x, y, w, h, 10, '#000000');
-        const p = name !== 'off' && previews.get(name, size, this.hud.target);
-        if (p) cv.image(p.id, x, y, w, h);
-        else cv.text(name === 'off' ? "BMW's own " + this.cfg.what : this.layoutName(name), x + w / 2, y + h / 2 + 7, 18, C.dim, { align: 'center', literal: true });
+        const hud = this.hud, sz = hud.size, ds = hud.design;
+        const other = !!(sz && ds && (sz[0] !== ds[0] || sz[1] !== ds[1])) && name !== 'off';
+        const p = name !== 'off' && ((other && previews.get(name + '@' + sz[0] + 'x' + sz[1], size, hud.target)) || previews.get(name, size, hud.target));
+        if (p) {
+            // letterboxed in its own aspect (a picture of the box's own aspect fills it, as before)
+            const a = p.w / p.h, b = w / h;
+            if (Math.abs(a - b) / b < 0.01) cv.image(p.id, x, y, w, h);
+            else if (a > b) cv.image(p.id, x, y + (h - w / a) / 2, w, w / a);
+            else cv.image(p.id, x + (w - h * a) / 2, y, h * a, h);
+        } else cv.text(name === 'off' ? "BMW's own " + this.cfg.what : this.layoutName(name), x + w / 2, y + h / 2 + 7, 18, C.dim, { align: 'center', literal: true });
+        if (other && hud.layouts && hud.layouts.sizedFile && !hud.layouts.sizedFile(name, sz)) {
+            const tw = cv.textWidth ? cv.textWidth('fitted', 12, { font: 'bold', literal: true }) + 16 : 56;
+            cv.roundRect(x + w - tw - 8, y + 8, tw, 22, 11, '#000000b0');
+            cv.text('fitted', x + w - tw / 2 - 8, y + 23, 12, C.dim, { align: 'center', font: 'bold', literal: true });
+        }
         cv.strokeRoundRect(x, y, w, h, 10, 1, '#ffffff10');
     }
 
@@ -503,26 +519,56 @@ class Page {
     }
 
     /* ---------- Position (HUD) ---------- */
-    /** The whole HUD on black, the part seen through the windshield dashed, the layout where it sits now; move pad and size. */
+    /**
+     * The whole HUD on black, the part seen through the windshield dashed, the layout where it sits now; move pad and
+     * size. The frame is the HUD's real size from cluster-render's hello (an F-series HUD: 480x240, its window and BMW's
+     * own items over ours estimated until a photo), fitted into the same box as the 800x480 one.
+     */
     positionTab(cv, bottom) {
         const shown = this.shownName(), p = this.hud.placeInfo();
         label(cv, CX, 70, (shown === 'off' ? 'HUD' : this.layoutName(shown)) + ' · where it sits on the glass');
-        const k = Math.min(0.9, (bottom - 96) / 480), bw = 800 * k, bh = 480 * k, bx = CX, by = 84;
+        const size = p.size || [800, 480], design = p.design || [800, 480], W = size[0], H = size[1];
+        const other = W !== design[0] || H !== design[1], key = W + 'x' + H;
+        const k0 = Math.min(0.9, (bottom - 96) / 480), k = Math.min(800 * k0 / W, 480 * k0 / H);
+        const bw = W * k, bh = H * k, bx = CX, by = 84;
         cv.card(bx - 10, by - 10, bw + 20, bh + 20, 18, [[0, '#ffffff0b'], [1, '#ffffff03']]);
         cv.roundRect(bx, by, bw, bh, 10, '#000000');
-        const pic = shown !== 'off' && previews.get(shown, 'full', this.hud.target);
+        // the layout's box centre (target px), its scale and the move applied: a target point P shows at c + s (P - c) + t
+        const b = p.box, cx = b.w ? b.x + b.w / 2 : W / 2, cy = b.h ? b.y + b.h / 2 : H / 2, s = p.scale;
+        const sized = shown !== 'off' && other && previews.get(shown + '@' + key, 'full', this.hud.target);
+        const pic = sized || (shown !== 'off' && (!other || p.source === 'fit') && previews.get(shown, 'full', this.hud.target));
+        const plan = other && !sized && p.source === 'fit' && this.hud.fitPlan;
         if (pic) {
-            // the picture is the whole 800x480 HUD with the layout unmoved: move it, and scale it about the layout's centre
-            const b = p.box, cx = b.w ? b.x + b.w / 2 : 400, cy = b.h ? b.y + b.h / 2 : 240, s = p.scale;
+            // the picture is the whole HUD (the design one for a fitted layout, mapped through the fit: P = o + k u),
+            // the layout unmoved: move it, and scale it about the layout's centre
+            const fk = plan ? plan.k : 1, ox = plan ? plan.ox : 0, oy = plan ? plan.oy : 0, pw = plan ? design[0] : W, ph = plan ? design[1] : H;
             cv.clip(bx, by, bw, bh);
-            cv.image(pic.id, bx + (cx * (1 - s) + p.x) * k, by + (cy * (1 - s) + p.y) * k, 800 * k * s, 480 * k * s);
+            cv.image(pic.id, bx + (cx + s * (ox - cx) + p.x) * k, by + (cy + s * (oy - cy) + p.y) * k, pw * fk * k * s, ph * fk * k * s);
+            cv.noclip();
+        } else if (shown !== 'off' && other && this.hud.placed && this.hud.placed.length) {
+            // a hand-made layout before its picture exists: the outlines of its layers where they sit
+            cv.clip(bx, by, bw, bh);
+            this.hud.placed.forEach((l) => {
+                const x = cx + s * (l.x - cx) + p.x, y = cy + s * (l.y - cy) + p.y;
+                cv.strokeRoundRect(bx + x * k, by + y * k, Math.max(2, l.w * s * k), Math.max(2, l.h * s * k), 3, 1, A(C.text, 0.55));
+            });
             cv.noclip();
         } else cv.text(shown === 'off' ? "BMW's own HUD" : 'no picture', bx + bw / 2, by + bh / 2 + 7, 18, C.dim, { align: 'center', literal: true });
-        const v = visible.HUD_WINDOW;
+        // BMW's own items drawn over ours (the F-series HUD's gear letter, speed-limit sign and speed): dim grey boxes
+        if (other) {
+            (p.bmw || []).forEach((it) => {
+                const q = it.box;
+                cv.fillRect(bx + q[0] * k, by + q[1] * k, (q[2] - q[0]) * k, (q[3] - q[1]) * k, '#8a8f9840');
+                cv.strokeRoundRect(bx + q[0] * k, by + q[1] * k, (q[2] - q[0]) * k, (q[3] - q[1]) * k, 3, 1, '#8a8f98a0');
+            });
+            const col = p.column;
+            if (col && (p.bmw || []).length) cv.text('BMW', bx + (col[0] + col[2]) / 2 * k, by + col[3] * k + 18, 13, C.dim, { align: 'center', font: 'bold', literal: true });
+        }
+        const v = p.window || visible.HUD_WINDOW;
         dashed(cv, bx + v.x * k, by + v.y * k, v.w * k, v.h * k, A(C.blueHi, 0.9));
         cv.strokeRoundRect(bx, by, bw, bh, 10, 1, '#ffffff14');
-        // the pad
-        const rx = bx + bw + 60, pad = 84, gap = 10, mx = rx + pad + gap, my = by + 40;
+        // the pad (where it is beside the 800x480 frame, whatever the HUD's size)
+        const rx = bx + 800 * k0 + 60, pad = 84, gap = 10, mx = rx + pad + gap, my = by + 40;
         label(cv, rx, my - 14, 'Move');
         const step = (dx, dy) => () => {
             if (dx) this.set('hudX', clampStep(this.item('hudX'), (this.get('hudX') || 0) + dx));
@@ -535,8 +581,16 @@ class Page {
         padBtn(cv, mx, my + 2 * (pad + gap), pad, 'down', step(0, 10), 'move:down');
         const sy = my + 3 * (pad + gap) + 16, w = CR - rx;
         this.stepRow(cv, rx, sy, w, 'Size', 'hudScale', (val) => val + ' %');
-        cv.text('x ' + p.x + '  y ' + p.y, rx, sy + 92, 16, C.dim, { literal: true });
-        note(cv, rx, sy + 122, ['The dashed frame is the part of the HUD you can see.', 'Every tap moves the real HUD right away.']);
+        if (!other) {
+            cv.text('x ' + p.x + '  y ' + p.y, rx, sy + 92, 16, C.dim, { literal: true });
+            note(cv, rx, sy + 122, ['The dashed frame is the part of the HUD you can see.', 'Every tap moves the real HUD right away.']);
+        } else {
+            // the settings are in 800x480 px; what they move on this HUD
+            cv.text('x ' + p.setX + '  y ' + p.setY, rx, sy + 92, 16, C.dim, { literal: true });
+            cv.text('(' + p.x + ', ' + p.y + ' px on the ' + W + ' x ' + H + ' HUD)', rx, sy + 114, 14, C.dim, { literal: true });
+            note(cv, rx, sy + 144, [p.estimated ? 'Dashed: the part you can see (approximate on this HUD).' : 'Dashed: the part you can see.',
+                'Grey: BMW\'s own items, drawn over the HUD.', 'Every tap moves the real HUD right away.']);
+        }
     }
 
     /* ---------- Map (cluster) ---------- */

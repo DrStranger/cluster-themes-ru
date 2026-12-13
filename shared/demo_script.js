@@ -180,8 +180,10 @@ function frameAt(ms, P, warnOil) {
  * strip), clear of the layout's own widgets when it can be (else of its text at least). Of up to TAG_TRIES of those spots it
  * takes, in order: one that keeps the layout within the layer budget, the fewest layers, the fewest sheet pixels (the
  * planner's cost(list) -> { over, layers, px } from hud.js), then the one nearest the preferred place.
+ * geo: the HUD's geometry (visible.js hudGeometry, the F-series 480x240 HUD's too): its window, BMW's items and size;
+ * without it the 800x480 HUD's, as before.
  */
-function tagWidget(target, shown, cost) {
+function tagWidget(target, shown, cost, geo) {
     const panel = target === 'panel';
     const tr = hudText.of(target);       // the target's own fonts (the cluster's and the HUD's share names)
     const fonts = panel ? ['head', 'unit', 'b_unit', 'label', 'mid'] : ['label', 'small', 'mid', 'head', 'unit'];
@@ -217,17 +219,19 @@ function tagWidget(target, shown, cost) {
             if (!visible.check([r], 'panel').length && !inBox(r, visible.CAMERA)) spots.push(r);
         }
     } else {
-        const v = visible.HUD_WINDOW;
+        const v = geo && geo.window ? geo.window : visible.HUD_WINDOW, size = geo && Array.isArray(geo.size) ? geo.size : undefined;
         for (let y = v.y + 2; y + h <= v.y + v.h - 2; y += 10) for (let x = v.x + 4; x + w <= v.x + v.w - 4; x += 10) {
             const r = tag(x, y);
-            if (!visible.check([r], 'hud').length) spots.push(r);
+            if (!visible.check([r], 'hud', size).length) spots.push(r);
         }
     }
-    const pref = panel ? [960, 130] : [680, 380];
+    // the preferred place: the visible window's bottom-right corner on the HUD (680, 380 on the 800x480 one)
+    const hv = geo && geo.window ? geo.window : visible.HUD_WINDOW;
+    const pref = panel ? [960, 130] : [hv.x + hv.w, hv.y + hv.h];
     const dist = (r) => Math.hypot(r.x + r.w / 2 - pref[0], r.y + r.h / 2 - pref[1]);
     spots.sort((a, b) => dist(a) - dist(b));
     // what it should stay off: every widget (and every box of a one-layer frame) but a backdrop over half the target
-    const full = (panel ? 1920 * 720 : 800 * 480) / 2, rects = [];
+    const full = (panel ? 1920 * 720 : geo && Array.isArray(geo.size) ? geo.size[0] * geo.size[1] : 800 * 480) / 2, rects = [];
     (shown || []).forEach((x) => {
         const sub = Array.isArray(x.boxes) ? x.boxes : Array.isArray(x.tiles) ? x.tiles : null;
         (sub || [x]).forEach((b) => { if (b && isNum(b.x) && isNum(b.y) && isNum(b.w) && isNum(b.h) && b.w * b.h < full) rects.push({ r: b, img: !!IMAGE[x.type] }); });

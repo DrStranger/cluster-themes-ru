@@ -31,11 +31,20 @@ function make(root, appId) {
         calibration: path.join(root, 'shared', 'calibration.js'),
         visible: path.join(root, 'shared', 'visible.js'),
         budget: path.join(root, 'tools', 'shader_budget.js'),
+        hud_fit: path.join(root, 'shared', 'hud_fit.js'),          // Cat Clusters 0.25.0 and newer (PALETTE)
     };
     function fresh(name) { return require(FRESH[name]); }
+    /** fresh(name), or null when the module isn't there (yet) or doesn't load. */
+    function freshOr(name) { try { return fresh(name); } catch (e) { return null; } }
     function dropCache() {
-        Object.keys(FRESH).forEach((k) => { delete require.cache[require.resolve(FRESH[k])]; });
+        Object.keys(FRESH).forEach((k) => { try { delete require.cache[require.resolve(FRESH[k])]; } catch (e) { /* never loaded */ } });
         memo.clear();
+    }
+    /** The fonts the hand-made layouts of a HUD size use (hud_fit.PALETTE['480x240']), or null. */
+    function palette(key) {
+        const f = freshOr('hud_fit');
+        const p = f && f.PALETTE && key ? f.PALETTE[key] : null;
+        return Array.isArray(p) ? p.slice() : null;
     }
 
     function appJson() {
@@ -63,6 +72,11 @@ function make(root, appId) {
     const layoutFile = (target, name) => path.join(appDir, target, 'layouts', name + '.json');
     const previewFile = (target, name) => path.join(appDir, target, 'previews', name + '.json');
     function hasPreview(target, name) { return fs.existsSync(previewFile(target, name)); }
+    /** The picture to show for a theme on a HUD of `key` (null: the design size): "<name>@<key>" when it exists, else the design one, else null. */
+    function previewName(target, name, key) {
+        if (key && hasPreview(target, name + '@' + key)) return name + '@' + key;
+        return hasPreview(target, name) ? name : null;
+    }
     /** PNG bytes and their etag for one picture, or null. size: small | big | full (full: the HUD only). */
     function previewPng(target, name, size) {
         const f = previewFile(target, name), t = mtime(f);
@@ -80,19 +94,43 @@ function make(root, appId) {
         return remember('layout:' + f, t, () => JSON.parse(fs.readFileSync(f, 'utf8')));
     }
 
-    /** The target's fonts without their atlases (API.md §5.1). */
-    function fonts(target) {
+    /**
+     * The target's fonts without their atlases (API.md §5.1): the baked files (a base such as "label" and sized ones
+     * such as "big@26"). With `pal` (the palette of the HUD's size now, docs/F_SERIES_HUD.md §7), every palette name is
+     * listed too, marked `palette: true`: a baked one as it is; one whose px is its base's own size as the base under
+     * that name (`alias`); any other as the engine derives it from its base until it is baked (`derived: true`: the
+     * base's metrics times px / size, rounded as hud_text derives them, and boxH, the text box height that fits it
+     * once baked too).
+     */
+    function fonts(target, pal) {
         const dir = path.join(appDir, target, 'fonts');
         let files = [];
-        try { files = fs.readdirSync(dir).filter((f) => /^[a-z0-9_]+\.json$/.test(f)).sort(); } catch (e) { return []; }
-        return files.map((f) => remember('font:' + target + ':' + f, mtime(path.join(dir, f)), () => {
+        try { files = fs.readdirSync(dir).filter((f) => /^[a-z0-9_]+(?:@\d{1,3})?\.json$/.test(f)).sort(); } catch (e) { return []; }
+        const list = files.map((f) => remember('font:' + target + ':' + f, mtime(path.join(dir, f)), () => {
             const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
             const keys = Object.keys(j.glyphs || {}), adv = {};
             keys.forEach((ch) => { adv[ch] = j.glyphs[ch].advance; });
             const glyphs = keys.join('');
             return { name: f.slice(0, -5), size: j.size, cellHeight: j.cellHeight, baseline: j.baseline, source: j.source || null,
                 glyphs, adv, cyrillic: /[А-Яа-яЁё]/.test(glyphs) };
-        }));
+        })).map((f) => Object.assign({}, f));
+        if (!Array.isArray(pal)) return list;
+        const by = new Map(list.map((f) => [f.name, f]));
+        pal.forEach((name) => {
+            const have = by.get(name);
+            if (have) { have.palette = true; return; }
+            const m = /^([a-z0-9_]+)@(\d{1,3})$/.exec(String(name));
+            const base = m && by.get(m[1]);
+            if (!base || !(base.size > 0)) return;
+            const px = Number(m[2]);
+            if (px === base.size) { list.push(Object.assign({}, base, { name, alias: base.name, palette: true })); return; }
+            const r = px / base.size, adv = {};
+            Object.keys(base.adv).forEach((ch) => { adv[ch] = Math.round(base.adv[ch] * r); });
+            // boxH: a text box this tall fits it both as derived now and once baked (bake_fonts.py's cell can be a px or two taller)
+            list.push({ name, size: px, cellHeight: Math.round(base.cellHeight * r), boxH: Math.ceil(base.cellHeight * r) + 1, baseline: Math.round(base.baseline * r),
+                source: base.source, glyphs: base.glyphs, adv, cyrillic: base.cyrillic, derived: true, base: base.name, palette: true });
+        });
+        return list.sort((a, b) => a.name.localeCompare(b.name));
     }
 
     /** Every theme's colour roles (keys whose value is 4 numbers), and the HUD's own theme names. */
@@ -124,8 +162,8 @@ function make(root, appId) {
         });
     }
 
-    return { PREFIX, appDir, fresh, dropCache, appJson, settingItem, builtins, titleOf, layoutFile, hasPreview, previewPng,
-        builtinLayout, fonts, themes, icons, shaderLevel, mtime };
+    return { PREFIX, appDir, fresh, freshOr, dropCache, palette, appJson, settingItem, builtins, titleOf, layoutFile, hasPreview, previewName,
+        previewPng, builtinLayout, fonts, themes, icons, shaderLevel, mtime };
 }
 
 module.exports = { make, PREFIX };

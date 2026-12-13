@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 2,
+  "name": "Daily",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "slots": [
+    {
+      "id": "1",
+      "where": "right, top",
+      "default": "time"
+    },
+    {
+      "id": "2",
+      "where": "top, middle",
+      "default": "oil"
+    }
+  ],
+  "_about": "Calm everyday HUD: one row along the top with the gear (left, in the pocket beside BMW's gear letter), the oil temperature (a readout slot, only while abnormal) in the middle and the clock (a readout slot) at the right; the directions under it on the right; no speed of its own, since BMW's HUD always shows the speed. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from daily.json. The visible window (x 22..446, y 54..199) and BMW's items are approximate (about 15 px) until a calibration photo (wincal@480x240). Everything keeps 6 px inside that window and 6 px off BMW's gear letter, speed-limit sign, the bar under it and its speed, which KOMBI draws over this scene: the top band x 102..440, y 60..129 (to y 134 from x 116) and the right block x 228..440, y 60..193; nothing left of x 102 or under the speed (BMW's column). To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "gear",
+      "type": "text",
+      "z": 10,
+      "x": 108,
+      "y": 62,
+      "w": 42,
+      "h": 32,
+      "text": "{{gear}}",
+      "font": "big@30",
+      "color": "fg",
+      "align": "left",
+      "glow": true,
+      "class": "overlay"
+    },
+    {
+      "id": "m_stripe",
+      "type": "stripe",
+      "x": 108,
+      "y": 100,
+      "w": 44,
+      "h": 3,
+      "themes": [
+        "m"
+      ],
+      "class": "content",
+      "z": 5
+    },
+    {
+      "id": "clock",
+      "type": "text",
+      "z": 10,
+      "x": 324,
+      "y": 68,
+      "w": 72,
+      "h": 27,
+      "text": "{{slot:1}}{{slotSuffix:1}}",
+      "font": "mid@24",
+      "color": "fg",
+      "align": "right",
+      "toggle": "showClock",
+      "slot": "1",
+      "fit": [
+        "label@15"
+      ],
+      "class": "overlay"
+    },
+    {
+      "id": "ampm",
+      "type": "text",
+      "z": 10,
+      "x": 400,
+      "y": 74,
+      "w": 38,
+      "h": 20,
+      "text": "{{slotUnit:1}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "left",
+      "spacing": 1,
+      "toggle": "showClock",
+      "class": "overlay"
+    },
+    {
+      "id": "oil_label",
+      "type": "text",
+      "z": 10,
+      "x": 152,
+      "y": 74,
+      "w": 98,
+      "h": 20,
+      "text": "{{slotHeadU:2}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "right",
+      "spacing": 1,
+      "toggle": "showOil",
+      "class": "content",
+      "showWhen": "abnormal",
+      "ellipsis": true
+    },
+    {
+      "id": "oil",
+      "type": "text",
+      "z": 10,
+      "x": 254,
+      "y": 68,
+      "w": 66,
+      "h": 27,
+      "text": "{{slot:2}}{{slotSuffix:2}}",
+      "font": "mid@24",
+      "color": "fg",
+      "align": "left",
+      "toggle": "showOil",
+      "slot": "2",
+      "fit": [
+        "label@15"
+      ],
+      "class": "overlay",
+      "showWhen": "abnormal"
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 236,
+      "y": 116,
+      "w": 200,
+      "h": 76,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20
+    },
+    {
+      "id": "greeting",
+      "type": "text",
+      "z": 10,
+      "x": 236,
+      "y": 150,
+      "w": 200,
+      "h": 20,
+      "text": "{{greeting}}",
+      "font": "label@15",
+      "color": "greet",
+      "align": "center",
+      "spacing": 1,
+      "navHide": true,
+      "class": "overlay"
+    }
+  ]
+}

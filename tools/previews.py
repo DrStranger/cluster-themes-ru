@@ -11,10 +11,18 @@ previews.js inflates them.
     # the bench must be running (node bench/server.js cat_clusters, BENCH_PORT=...); both engines draw on it
     uv run -q --with pillow python -I tools/previews.py panel 8078
     uv run -q --with pillow python -I tools/previews.py hud 8078
+    uv run -q --with pillow python -I tools/previews.py hud@480x240 8078
+
+hud@480x240 (docs/F_SERIES_HUD.md 13): the F-series HUD of an F40 (480x240): the same HUD engine and h_ settings, with
+the bench's HUD at 480x240 (BENCH_HUD=480x240, or the tool switches it with POST /api/bench/hud and back afterwards).
+Each theme's picture is what the engine draws at that size (its hand-made <name>@480x240.json, else the 800x480 one
+fitted), saved as hud/previews/<name>@480x240.json: big and small cut round the visible window (approximate: 12,44
+444x165, the window plus 10 px), full the whole 480x240 at 2x (the Position tab). page.js shows them on a 480x240 HUD.
+The hud target checks the bench's HUD is 800x480 the same way.
 
 The target picks the engine's settings (c_ for the cluster, h_ for the HUD: c_hudLayout, h_hudLayout, ...) and the
 bench page's view (?view=<target>). The bench's settings are put back afterwards. The raw shots are kept in
-../design/previews-src/cat_clusters/<target>/.
+../design/previews-src/cat_clusters/<target>/ (PREVIEWS_RAW=<folder> puts them elsewhere).
 """
 import base64
 import json
@@ -30,7 +38,12 @@ from PIL import Image
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = 'cat_clusters'
 # each engine's settings carry its prefix in the app's one store (shared/settings_view.js)
-PREFIX = {'panel': 'c_', 'hud': 'h_'}
+PREFIX = {'panel': 'c_', 'hud': 'h_', 'hud@480x240': 'h_'}
+# the engine (its data folder and the bench page's view) and the HUD size the bench must say in its hello
+ENGINE = {'panel': 'panel', 'hud': 'hud', 'hud@480x240': 'hud'}
+HUD_SIZE = {'hud': '800x480', 'hud@480x240': '480x240'}
+# a picture's name in the engine's previews/ folder: <layout> at the design size, <layout>@WxH at another
+SUFFIX = {'hud@480x240': '@480x240'}
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 SKIP = {'off', 'grid', 'mapcal', 'wincal'}           # calibration layouts get no picture
 # the values every picture shows: 3rd gear at 4200 rpm, 61 mph, warm engine, a little boost, braking into a left turn
@@ -44,6 +57,8 @@ SIZES = {
     # the HUD: the part seen through the windshield (shared/visible.js HUD_WINDOW 120,100 560x280) with room around it,
     # cut at the pictures' 1.6 : 1
     'hud': {'src': (800, 480), 'crop': (90, 47, 710, 433), 'big': (560, 349), 'small': (300, 187), 'full': (840, 504)},
+    # the F40's 480x240 HUD: its estimated window (22,54 424x145) plus 10 px, at the crop's own 2.69 : 1
+    'hud@480x240': {'src': (480, 240), 'crop': (12, 44, 456, 209), 'big': (560, 208), 'small': (300, 112), 'full': (960, 480)},
 }
 
 
@@ -51,6 +66,26 @@ def post(port, path, body):
     req = urllib.request.Request('http://127.0.0.1:%d%s' % (port, path), data=json.dumps(body).encode(),
                                  headers={'Content-Type': 'application/json'}, method='POST')
     urllib.request.urlopen(req, timeout=5).read()
+
+
+def get(port, path):
+    return json.loads(urllib.request.urlopen('http://127.0.0.1:%d%s' % (port, path), timeout=5).read())
+
+
+def hud_size(port, want):
+    """Make the bench's HUD say `want` ('800x480' / '480x240') in its hello: POST /api/bench/hud when it says another,
+    then wait for the HUD engine's report at that size. Returns the size it said before (to put back), or None."""
+    st = get(port, '/api/state')
+    now = (st.get('hud') or {}).get('key') or '800x480'
+    if now == want:
+        return None
+    post(port, '/api/bench/hud', {'size': want})
+    for _ in range(60):
+        time.sleep(0.5)
+        rep = (get(port, '/api/state').get('reports') or {}).get('hud') or {}
+        if 'x'.join(str(v) for v in (rep.get('size') or [])) == want:
+            return now
+    raise SystemExit('the bench\'s HUD did not come back at ' + want)
 
 
 def shot(port, size, target, out):
@@ -83,14 +118,14 @@ def main():
     if len(sys.argv) != 3 or sys.argv[1] not in PREFIX:
         raise SystemExit('usage: previews.py <%s> <bench port>' % '|'.join(sorted(PREFIX)))
     target, port = sys.argv[1], int(sys.argv[2])
-    p = PREFIX[target]
+    p, engine, suffix = PREFIX[target], ENGINE[target], SUFFIX.get(target, '')
     spec = json.load(open(os.path.join(ROOT, 'apps', APP, 'app.json')))
     sz = SIZES[target]
     layouts = [o[0] for o in next(s for s in spec['settings'] if s['key'] == p + 'hudLayout')['options'] if o[0] not in SKIP]
     data = os.path.join(ROOT, 'bench', '.data', APP, 'settings.json')
     saved = json.load(open(data)) if os.path.exists(data) else {}
     defaults = {s['key']: s.get('default') for s in spec['settings']}
-    raw = os.path.join(ROOT, '..', 'design', 'previews-src', APP, target)
+    raw = os.path.join(os.environ.get('PREVIEWS_RAW') or os.path.join(ROOT, '..', 'design', 'previews-src', APP), target)
     os.makedirs(raw, exist_ok=True)
     out = {}
     # a short lap of g first (brake, both turns, accelerate), so a G-meter shows a grip outline, not one wedge
@@ -101,30 +136,34 @@ def main():
             post(port, '/signals', {'mode': 'manual', 'values': dict(SIGNALS, gLat=a + (c - a) * t, gLong=b + (d - b) * t)})
             time.sleep(0.12)
     post(port, '/signals', {'mode': 'manual', 'values': SIGNALS})
+    post(port, '/nav', {'scenario': 'off'})             # no fake route: the pictures show the themes without directions
     post(port, '/setting', {'key': p + 'byMode', 'value': False})
     if 'c_nightDim' in defaults and target == 'panel':   # the pictures show the day colours, whatever the time
         post(port, '/setting', {'key': 'c_nightDim', 'value': 'off'})
-    if 'h_hudTheme' in defaults and target == 'hud':     # the HUD's day colours too (Auto shot after sunset came out Night)
+    if 'h_hudTheme' in defaults and engine == 'hud':     # the HUD's day colours too (Auto shot after sunset came out Night)
         post(port, '/setting', {'key': 'h_hudTheme', 'value': defaults.get('h_dayTheme') or 'classic'})
+    was = hud_size(port, HUD_SIZE[target]) if target in HUD_SIZE else None
     try:
         for name in layouts:
             post(port, '/setting', {'key': p + 'hudLayout', 'value': name})
             time.sleep(4)
             png = os.path.join(raw, name + '.png')
-            shot(port, sz['src'], target, png)
+            shot(port, sz['src'], engine, png)
             whole = Image.open(png).convert('RGB')
             img = whole.crop(sz['crop'])
-            out[name] = {'big': pack(img, sz['big']), 'small': pack(img, sz['small'])}
+            out[name + suffix] = {'big': pack(img, sz['big']), 'small': pack(img, sz['small'])}
             if 'full' in sz:         # the whole HUD, the layout unmoved (the page's Position tab)
-                out[name]['full'] = pack(whole, sz['full'])
-            print('  %s: %s' % (name, ', '.join('%s %d KB' % (k, len(v['z']) // 1024) for k, v in out[name].items())))
+                out[name + suffix]['full'] = pack(whole, sz['full'])
+            print('  %s: %s' % (name + suffix, ', '.join('%s %d KB' % (k, len(v['z']) // 1024) for k, v in out[name + suffix].items())))
     finally:
+        if was:
+            hud_size(port, was)
         for k in (p + 'hudLayout', p + 'byMode', 'c_nightDim' if target == 'panel' else 'h_hudTheme'):
             if k not in defaults:
                 continue
             post(port, '/setting', {'key': k, 'value': saved.get(k, defaults.get(k))})
         post(port, '/signals', {'mode': 'demo', 'values': {}})
-    dst = os.path.join(ROOT, 'apps', APP, target, 'previews')
+    dst = os.path.join(ROOT, 'apps', APP, engine, 'previews')
     os.makedirs(dst, exist_ok=True)
     for name, v in out.items():
         with open(os.path.join(dst, name + '.json'), 'w') as f:

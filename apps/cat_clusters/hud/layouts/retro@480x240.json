@@ -1,0 +1,231 @@
+{
+  "schemaVersion": 2,
+  "name": "Retro",
+  "theme": "retro",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "_about": "Retro HUD: an 80s digital readout in amber. A segmented rev bar along the top (green, amber from the shift zone, red at the redline), the gear in seven-segment digits (DSEG7 Classic, SIL OFL) in the pocket beside BMW's gear letter, boost, oil and water as seven-segment figures with bar graphs on the right; the directions (full size, 200x76) over the oil and water rows, which hide while a turn shows, and only near one (under 1 km, or lanes: \"nearOnly\"). Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from retro.json. The visible window (x 22..446, y 54..199) and BMW's items are approximate (about 15 px) until a calibration photo (wincal@480x240). Everything keeps 6 px inside that window and 6 px off BMW's gear letter, speed-limit sign, the bar under it and its speed, which KOMBI draws over this scene: the top band x 102..440, y 60..129 (to y 134 from x 116) and the right block x 228..440, y 60..193; nothing left of x 102 or under the speed (BMW's column). To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "revs",
+      "type": "shiftbar",
+      "x": 102,
+      "y": 60,
+      "w": 338,
+      "h": 10,
+      "segments": 28,
+      "class": "overlay",
+      "z": 10
+    },
+    {
+      "id": "gear_head",
+      "type": "text",
+      "z": 10,
+      "x": 184,
+      "y": 73,
+      "w": 44,
+      "h": 20,
+      "text": "GEAR",
+      "font": "label@15",
+      "color": "green",
+      "align": "left",
+      "spacing": 1,
+      "class": "overlay"
+    },
+    {
+      "id": "gear",
+      "type": "text",
+      "z": 10,
+      "x": 116,
+      "y": 76,
+      "w": 64,
+      "h": 52,
+      "text": "{{gearnum}}",
+      "font": "d7_hero@48",
+      "color": "fg",
+      "align": "center",
+      "hotWhen": "now",
+      "class": "overlay"
+    },
+    {
+      "id": "boost_head",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 78,
+      "w": 120,
+      "h": 20,
+      "text": "BOOST {{u:boost}}",
+      "font": "label@15",
+      "color": "green",
+      "align": "left",
+      "spacing": 1,
+      "class": "overlay"
+    },
+    {
+      "id": "boost",
+      "type": "text",
+      "z": 10,
+      "x": 368,
+      "y": 72,
+      "w": 70,
+      "h": 24,
+      "text": "{{boost}}",
+      "font": "d7_mid@20",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay"
+    },
+    {
+      "id": "boost_bar",
+      "type": "meter",
+      "x": 232,
+      "y": 97,
+      "w": 206,
+      "h": 7,
+      "signal": "boost",
+      "min": 0,
+      "max": 1.6,
+      "segments": 15,
+      "gap": 2,
+      "colors": [
+        "green",
+        "fg",
+        "hot"
+      ],
+      "at": [
+        0.5,
+        0.9
+      ],
+      "class": "overlay",
+      "z": 10
+    },
+    {
+      "id": "oil_head",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 111,
+      "w": 120,
+      "h": 20,
+      "text": "OIL {{u:temp}}",
+      "font": "label@15",
+      "color": "green",
+      "align": "left",
+      "spacing": 1,
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "oil",
+      "type": "text",
+      "z": 10,
+      "x": 368,
+      "y": 105,
+      "w": 70,
+      "h": 24,
+      "text": "{{oil}}",
+      "font": "d7_mid@20",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "oil_bar",
+      "type": "meter",
+      "x": 232,
+      "y": 130,
+      "w": 206,
+      "h": 7,
+      "signal": "oil",
+      "min": 20,
+      "max": 150,
+      "segments": 15,
+      "gap": 2,
+      "colors": [
+        "green",
+        "fg",
+        "hot"
+      ],
+      "at": [
+        0.8461538461538461,
+        0.9615384615384616
+      ],
+      "class": "overlay",
+      "z": 10,
+      "navHide": true
+    },
+    {
+      "id": "coolant_head",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 144,
+      "w": 120,
+      "h": 20,
+      "text": "WATER {{u:temp}}",
+      "font": "label@15",
+      "color": "green",
+      "align": "left",
+      "spacing": 1,
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "coolant",
+      "type": "text",
+      "z": 10,
+      "x": 368,
+      "y": 138,
+      "w": 70,
+      "h": 24,
+      "text": "{{coolant}}",
+      "font": "d7_mid@20",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "coolant_bar",
+      "type": "meter",
+      "x": 232,
+      "y": 163,
+      "w": 206,
+      "h": 7,
+      "signal": "coolant",
+      "min": 20,
+      "max": 130,
+      "segments": 15,
+      "gap": 2,
+      "colors": [
+        "green",
+        "fg",
+        "hot"
+      ],
+      "at": [
+        0.8636363636363636,
+        0.9545454545454546
+      ],
+      "class": "overlay",
+      "z": 10,
+      "navHide": true
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 236,
+      "y": 116,
+      "w": 200,
+      "h": 76,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20,
+      "nearOnly": true
+    }
+  ]
+}

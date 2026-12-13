@@ -12,7 +12,7 @@ export const bench = {
   pxAt: new Map(),           // layer key -> performance.now() of its last pixels
   cuts: [],                  // cut-outs: BMW's own picture shows through
   bmw: {},                   // what BMW itself shows under the cut-outs: { popup: [cc numbers], warning }
-  geo: null,                 // shared/visible.js geometry from the hello
+  geo: null,                 // shared/visible.js geometry from the hello (the HUD's at its size now: the 'hud' event)
   settings: {},              // the app's settings values (c_cameraNotch for the car view)
   targets: { panel: [1920, 720], hud: [800, 480] },
   pixels: 0, pixelCap: 16 * 1048576,
@@ -166,33 +166,44 @@ function drawCarView(ctx, target, W, H) {
       labelBox(ctx, 'камера водителя (новые машины)', cx0 + 4, cy1 + 4, CAR, 14);
     }
   } else if (target === 'hud') {
-    // only the window is visible through the windshield; mask the rest
+    // only the window is visible through the windshield; mask the rest. On a HUD of another size (the F40's 480x240)
+    // the window and BMW's items are the hello's estimates: «(примерно)»
     const w = geo.HUD_WINDOW;
+    const s = Math.max(0.55, W / 800), fs = Math.round(12 * s), lw = Math.max(1, 1.5 * s);
+    const approx = geo.HUD_ESTIMATED === true ? ' (примерно)' : '';
     ctx.fillStyle = 'rgba(8,8,10,.78)';
     ctx.fillRect(0, 0, W, w.y); ctx.fillRect(0, w.y + w.h, W, H - w.y - w.h);
     ctx.fillRect(0, w.y, w.x, w.h); ctx.fillRect(w.x + w.w, w.y, W - w.x - w.w, w.h);
-    ctx.strokeStyle = CAR; ctx.lineWidth = 1.5; ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
-    labelBox(ctx, 'видимое окно', w.x + 2, w.y + w.h - 20, CAR, 12);
-    // BMW's own speed, speed-limit sign and (Sport) rev band draw over ours here
-    if (geo.HUD_BMW) {
-      const [bx0, by0, bx1, by1] = geo.HUD_BMW;
-      ctx.setLineDash([5, 4]); ctx.strokeStyle = CAR; ctx.strokeRect(bx0 + 0.5, by0 + 0.5, bx1 - bx0 - 1, by1 - by0 - 1); ctx.setLineDash([]);
-      labelBox(ctx, 'скорость BMW / полоса Sport', bx0 + 4, by0 + 4, CAR, 12);
-    }
+    ctx.strokeStyle = CAR; ctx.lineWidth = lw; ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
+    // BMW's own items draw over ours here (its speed, speed-limit sign, gear letter; on the X3 the Sport rev band too)
+    const boxes = Array.isArray(geo.HUD_BMW_BOXES) && geo.HUD_BMW_BOXES.length ? geo.HUD_BMW_BOXES
+      : geo.HUD_BMW ? [{ id: 'speed', name: 'speed / Sport rev band', box: geo.HUD_BMW }] : [];
+    ctx.setLineDash([5 * s, 4 * s]); ctx.strokeStyle = CAR; ctx.lineWidth = lw;
+    boxes.forEach((b) => { const [x0, y0, x1, y1] = b.box; ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0 - 1, y1 - y0 - 1); });
+    ctx.setLineDash([]);
+    boxes.forEach((b) => { const [x0, y0] = b.box; labelBox(ctx, bmwLabel(b), x0 + 4 * s, y0 + 4 * s, CAR, fs); });
+    labelBox(ctx, 'видимое окно' + approx, w.x + 2, w.y + w.h - fs - 8, CAR, fs);
   }
+}
+/** A BMW item's label on the HUD (shared/visible.js HUD_GEOMETRY ids). */
+function bmwLabel(b) {
+  if (b.id === 'speed' && /Sport/.test(b.name || '')) return 'скорость BMW / полоса Sport';
+  return { gear: 'D/M BMW', limit: 'знак BMW', bar: 'полоса BMW', speed: 'скорость BMW' }[b.id] || (b.name || b.id) + ' BMW';
 }
 
 /* ---------- backdrops ---------- */
-function drawRoad(ctx, night) {
-  const g = ctx.createLinearGradient(0, 0, 0, 480);
+/** The road behind the windshield at the HUD's size W x H: the horizon at 0.45 H, the centre line at W / 2. */
+function drawRoad(ctx, night, W, H) {
+  const w = W || 800, h = H || 480, s = h / 480;
+  const g = ctx.createLinearGradient(0, 0, 0, h);
   if (night) {
     g.addColorStop(0, '#05070b'); g.addColorStop(0.45, '#141a22'); g.addColorStop(0.46, '#0c0d0f'); g.addColorStop(1, '#060607');
   } else {
     g.addColorStop(0, '#2a3340'); g.addColorStop(0.45, '#56606b'); g.addColorStop(0.46, '#2b2d30'); g.addColorStop(1, '#151618');
   }
-  ctx.fillStyle = g; ctx.fillRect(0, 0, 800, 480);
-  ctx.strokeStyle = night ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.35)'; ctx.lineWidth = 4; ctx.setLineDash([30, 30]);
-  ctx.beginPath(); ctx.moveTo(400, 222); ctx.lineTo(400, 480); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = night ? 'rgba(255,255,255,.18)' : 'rgba(255,255,255,.35)'; ctx.lineWidth = 4 * s; ctx.setLineDash([30 * s, 30 * s]);
+  ctx.beginPath(); ctx.moveTo(w / 2, Math.round(h * 222 / 480)); ctx.lineTo(w / 2, h); ctx.stroke(); ctx.setLineDash([]);
 }
 // a rough stand-in for BMW's own cluster: two angular gauges and the map window (416,120 1088x480, from the car photo of Nov 4)
 function drawStockCluster(ctx, W, H) {
@@ -230,7 +241,7 @@ function drawStockCluster(ctx, W, H) {
   }
 }
 function drawBackdrop(ctx, target, W, H, night) {
-  if (target === 'panel') drawStockCluster(ctx, W, H); else drawRoad(ctx, night);
+  if (target === 'panel') drawStockCluster(ctx, W, H); else drawRoad(ctx, night, W, H);
 }
 
 /** The layers of one target in the order cluster-render draws them (a layer over the cap, state waiting, never). */
@@ -284,6 +295,18 @@ export function onHello(m) {
   if (m.targets) bench.targets = Object.assign({}, bench.targets, m.targets);
   if (m.pixelCap !== undefined) bench.pixelCap = m.pixelCap;
   bench.dirty = true;
+}
+/** The HUD's size (BENCH_HUD, or the header's switch): its target size and the geometry at that size. */
+export function onHud(m) {
+  if (m.geometry) bench.geo = m.geometry;
+  if (m.targets) bench.targets = Object.assign({}, bench.targets, m.targets);
+  else if (Array.isArray(m.size)) bench.targets = Object.assign({}, bench.targets, { hud: m.size });
+  bench.dirty = true;
+}
+/** The HUD's size now: { size: [w, h], key: 'WxH', estimated, design: whether it is the 800x480 the layouts are made for }. */
+export function hudSize() {
+  const s = bench.targets.hud || [800, 480];
+  return { size: s, key: s[0] + 'x' + s[1], estimated: !!(bench.geo && bench.geo.HUD_ESTIMATED), design: s[0] === 800 && s[1] === 480 };
 }
 export function onScene(m) {
   bench.scene = m.layers || [];

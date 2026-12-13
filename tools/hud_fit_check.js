@@ -1,0 +1,422 @@
+'use strict';
+/**
+ * hud_fit_check.js - checks the HUD's layouts for the HUD sizes cluster-render can say (docs/F_SERIES_HUD.md 12):
+ *
+ *   node tools/hud_fit_check.js [--verbose] [--partial]
+ *
+ * One line per check ("ok", "FAIL", "skip", "info"), exit 1 on any failure.
+ *   1. The design path is unchanged: every built-in 800x480 HUD layout resolves as itself, no fit at 800x480, the
+ *      visibility warnings are today's to the byte, the 800x480 geometry is HUD_WINDOW / HUD_BMW.
+ *   2. Every hand-made <name>@480x240.json (the 12 themes, grid and wincal): the hard rules of 10.2 for a theme (inside
+ *      the window less 6 px, 6 px from BMW's items, no image widgets over each other, palette fonts in boxes tall enough,
+ *      at most 8 layers a connection with the DEMO tag and 2 MiB of images, no {{speed}}), the calibration rules for
+ *      grid and wincal (inside the target, 8 layers a connection, 4 MiB, fonts resolve); the base's name, slot ids from
+ *      the base's and every slot token declared; no visibility warning; every font resolves. A missing file fails,
+ *      or is skipped with --partial (while the layouts are being written).
+ *   3. The fit: every built-in theme fitted to 480x240 and 353x203 is valid there, inside the target, its fonts resolve,
+ *      its nav at least 150x57, at most 8 layers a connection (spread as the engine does); its parts under or near
+ *      BMW's items and its image overlaps are counted, not failed.
+ *   4. Units: the client's parseTargets, derived fonts (glyph set, cell height, tabular digits), a baked file winning,
+ *      capHeight / minPx, the palette's ink, the proportional geometry, the fit moving a stacked label and value apart
+ *      and growing a small nav, a nav's "nearOnly" asking the directions with near.
+ * Also run node tools/shader_budget.js and the ES2017 check on the car files.
+ *
+ * It loads shared/ from the repo as the car does: "./kit/<x>" asked by a file in shared/ is kit/runtime/<x>.js, and a
+ * data folder shared/hud (shared/panel) is apps/cat_clusters/hud (panel). Layouts get a temporary data folder.
+ * Plain Node 8 (the car's 8.16.2): no optional chaining, no ??, no object spread, no dependencies.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const Module = require('module');
+
+const ROOT = path.resolve(__dirname, '..');
+const SHARED = path.join(ROOT, 'shared');
+const APP = path.join(ROOT, 'apps', 'cat_clusters');
+const VERBOSE = process.argv.indexOf('--verbose') >= 0;
+const PARTIAL = process.argv.indexOf('--partial') >= 0;
+
+/* ---------------- the car's module layout ---------------- */
+
+const realResolve = Module._resolveFilename;
+Module._resolveFilename = function (req, parent, isMain, opts) {
+    const m = /^\.\/kit\/(.+)$/.exec(req);
+    if (m && parent && parent.filename && path.dirname(parent.filename) === SHARED) {
+        return realResolve.call(this, path.join(ROOT, 'kit', 'runtime', m[1]), parent, isMain, opts);
+    }
+    return realResolve.call(this, req, parent, isMain, opts);
+};
+// a baked font for test 4 (served as fonts/label@199.json: small.json, so it shows which one won)
+const FAKE_BAKED = 'label@199';   // a size no layout uses
+const pack = require(path.join(ROOT, 'kit', 'runtime', 'pack.js'));
+const packOpen = pack.open;
+pack.open = (dir) => {
+    const own = path.dirname(dir) === SHARED;
+    const d = packOpen(own ? path.join(APP, path.basename(dir)) : dir);
+    if (!own || path.basename(dir) !== 'hud') return d;
+    const json = d.json, has = d.has;
+    d.json = (rel) => (rel === 'fonts/' + FAKE_BAKED + '.json' ? json('fonts/small.json') : json(rel));
+    d.has = (rel) => rel === 'fonts/' + FAKE_BAKED + '.json' || has(rel);
+    return d;
+};
+
+const visible = require(path.join(SHARED, 'visible.js'));
+const hudFit = require(path.join(SHARED, 'hud_fit.js'));
+const Layouts = require(path.join(SHARED, 'layouts.js'));
+const text = require(path.join(SHARED, 'hud_text.js')).of('hud');
+const DemoShow = require(path.join(SHARED, 'demo_script.js'));
+const HudApp = require(path.join(SHARED, 'hud.js'));
+const parseTargets = require(path.join(SHARED, 'cluster_render_client.js')).parseTargets;
+
+/* ---------------- output ---------------- */
+
+let failed = 0, passed = 0, skipped = 0;
+function line(kind, what, why) { console.log(kind + ' ' + what + (why ? ': ' + why : '')); }
+function ok(cond, what, why) {
+    if (cond) { passed++; line('ok  ', what, VERBOSE ? why : ''); } else { failed++; line('FAIL', what, why); }
+    return cond;
+}
+function skip(what, why) { skipped++; line('skip', what, why); }
+function info(what, why) { line('info', what, why); }
+function detail(s) { if (VERBOSE) console.log('       ' + s); }
+
+/* ---------------- what the checks share ---------------- */
+
+const DESIGN = [800, 480], F40 = [480, 240], IDRIVE8 = [353, 203];
+const THEMES = ['track', 'sport', 'redline', 'shiftonly', 'boost', 'mview', 'daily', 'minimal', 'cruise', 'retro', 'vector', 'warmup'];
+const CAL = ['grid', 'wincal'];
+const IMAGE_TYPES = HudApp.IMAGE_TYPES;
+const BUDGET = HudApp.LAYER_BUDGET;
+// a palette font's least text box height (docs/F_SERIES_HUD.md 7: a derived font can be 1 px taller than a baked one)
+const MIN_BOX_H = { 'label@15': 20, 'mid@20': 23, 'mid@24': 27, 'big@26': 26, 'big@30': 30, 'hero@44': 35, 'hero@56': 43,
+    'd7_mid@20': 24, 'd7_hero@48': 52, 'np_title@18': 22, 'np_small@16': 20 };
+const SLOT_TOKEN = /\{\{slot(?:Head|HeadS|HeadU|Unit|Suffix)?:([^}]+)\}\}/g;
+
+const spec = JSON.parse(fs.readFileSync(path.join(APP, 'app.json'), 'utf8'));
+const defaults = {};
+(spec.settings || []).forEach((s) => { defaults[s.key] = s.default; });
+/** A HUD setting's default (its h_ key, else the shared one). */
+function setting(k) { return defaults['h_' + k] !== undefined ? defaults['h_' + k] : defaults[k]; }
+/** hud.js _toggleOn on the defaults. */
+function toggleOn(t) {
+    const not = t.charAt(0) === '!';
+    const k = not ? t.slice(1) : t, eq = k.indexOf('=');
+    const on = eq > 0 ? String(setting(k.slice(0, eq))) === k.slice(eq + 1) : setting(k) !== false;
+    return not ? !on : on;
+}
+const isNum = (v) => typeof v === 'number' && isFinite(v);
+const rectsOf = (w) => (Array.isArray(w.boxes) ? w.boxes : Array.isArray(w.tiles) ? w.tiles : [w])
+    .filter((b) => b && isNum(b.x) && isNum(b.y) && isNum(b.w) && isNum(b.h))
+    .map((b) => ({ id: b === w ? String(w.id) : w.id + '.' + b.id, x: b.x, y: b.y, w: b.w, h: b.h }));
+const fontsOfW = (w) => [w.font].concat(Array.isArray(w.fit) ? w.fit : []).filter((f) => typeof f === 'string');
+const hit = (a, b) => a.x < b[2] && a.x + a.w > b[0] && a.y < b[3] && a.y + a.h > b[1];
+
+/**
+ * The layers a layout needs on `size` as the engine plans them (defaults for the toggles; every theme its widgets
+ * name, the worst one counted), with the DEMO tag when `demo`: { counts, imageBytes, theme }.
+ */
+function budget(layout, size, demo, fitted) {
+    const geo = visible.hudGeometry(size), area = size[0] * size[1];
+    const themes = [layout.theme || setting('dayTheme') || 'classic'];
+    (layout.widgets || []).forEach((w) => (Array.isArray(w.themes) ? w.themes : []).forEach((t) => { if (themes.indexOf(t) < 0) themes.push(t); }));
+    let worst = null;
+    // a fitted layout first spreads every widget, one layer left for the DEMO tag (hud.js _resolveLayout)
+    if (fitted) hudFit.spread(layout.widgets, (l) => HudApp.planBudget(l, size, isNum(layout.packWaste) ? layout.packWaste : Infinity).counts, BUDGET - 1, 4);
+    themes.forEach((th) => {
+        const shown = layout.widgets.filter((w) => !(w.toggle && !toggleOn(w.toggle)) && !(w.themes && w.themes.indexOf(th) < 0));
+        const waste = isNum(layout.packWaste) ? layout.packWaste : Infinity;
+        // then the shown ones, as the engine does (hud.js _rebuildInner)
+        if (fitted) hudFit.spread(shown, (l) => HudApp.planBudget(l, size, waste).counts, BUDGET, 4);
+        if (demo) {
+            const self = { _connOf: HudApp.prototype._connOf };
+            const tag = DemoShow.tagWidget('hud', shown, (l) => {
+                const p = HudApp.prototype._plan.call(self, l, Math.floor(area / 4), waste);
+                const counts = HudApp.prototype._connCounts.call(self, p);
+                return { over: counts.some((k) => k > BUDGET), layers: p.length, px: p.reduce((a, e) => a + (e.kind === 'sheet' ? e.w * e.h : 0), 0) };
+            }, geo);
+            if (tag) shown.push(tag);
+        }
+        const b = HudApp.planBudget(shown, size, waste);
+        const most = Math.max.apply(null, b.counts.concat([0]));
+        if (!worst || most > worst.most || (most === worst.most && b.imageBytes > worst.imageBytes)) {
+            worst = { most, counts: b.counts, imageBytes: b.imageBytes, theme: th };
+        }
+    });
+    return worst;
+}
+
+/** Every font of a layout loads (baked, the base, or derived): the names that don't. */
+function badFonts(layout) {
+    const bad = [];
+    (layout.widgets || []).forEach((w) => fontsOfW(w).forEach((f) => {
+        try { text.loadFont(f); } catch (e) { if (bad.indexOf(f) < 0) bad.push(f); }
+    }));
+    return bad;
+}
+
+/** 0.24.0's HUD visibility check (visible.js before the hello size), for the "today's strings" comparison. */
+function check024(widgets) {
+    const out = [], win = { x: 120, y: 100, w: 560, h: 280 }, B = [120, 235, 350, 380];
+    const all = [];
+    widgets.forEach((w) => {
+        const sub = w && (w.boxes || w.tiles);
+        if (Array.isArray(sub)) sub.forEach((b) => { if (b) all.push(Object.assign({}, b, { id: w.id + '.' + b.id })); });
+        else all.push(w);
+    });
+    all.forEach((w) => {
+        if (!w || typeof w.x !== 'number' || typeof w.y !== 'number' || typeof w.w !== 'number' || typeof w.h !== 'number') return;
+        const id = String(w.id);
+        const d = Math.max(win.x - w.x, win.y - w.y, (w.x + w.w) - (win.x + win.w), (w.y + w.h) - (win.y + win.h));
+        if (d > 0) out.push(id + ': ' + Math.ceil(d) + ' px outside the visible HUD window ' + win.x + ',' + win.y + ' ' + win.w + 'x' + win.h);
+        if (w.x < B[2] && w.x + w.w > B[0] && w.y < B[3] && w.y + w.h > B[1]) {
+            out.push(id + ': under BMW\'s own speed / Sport rev band x' + B[0] + '-' + B[2] + ' y' + B[1] + '-' + B[3]);
+        }
+    });
+    return out;
+}
+
+const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hud_fit_check-'));
+const layouts = new Layouts(tmp, quiet, DESIGN.slice(), 'hud');
+const builtinDir = path.join(APP, 'hud', 'layouts');
+const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const designNames = fs.readdirSync(builtinDir).filter((f) => /^[a-z0-9_-]+\.json$/i.test(f)).map((f) => f.replace(/\.json$/, '')).sort();
+
+/* ---------------- 1. the design path ---------------- */
+
+function designPath() {
+    console.log('# 1. the 800x480 path is unchanged');
+    ok(hudFit.plan(DESIGN, DESIGN) === null, 'plan(800x480, 800x480) is null');
+    const g = visible.hudGeometry(DESIGN);
+    ok(JSON.stringify(g.window) === JSON.stringify(visible.HUD_WINDOW), 'hudGeometry(800x480).window is HUD_WINDOW', JSON.stringify(g.window));
+    ok(JSON.stringify(g.bmw[0].box) === JSON.stringify(visible.HUD_BMW) && g.bmw.length === 1 && g.estimated === false && g.margin === 0,
+        'hudGeometry(800x480): one BMW box, HUD_BMW, measured', JSON.stringify(g.bmw));
+    const geo = visible.hudGeometry(DESIGN);
+    designNames.forEach((name) => {
+        const file = readJson(path.join(builtinDir, name + '.json'));
+        let r = null, err = null;
+        try { r = hudFit.resolve({ name, layouts, text, design: DESIGN, size: DESIGN, geo, plan: null, cal: CAL.indexOf(name) >= 0 }); } catch (e) { err = e.message; }
+        ok(!!r && r.source === 'design' && JSON.stringify(r.layout) === JSON.stringify(file), name + ': resolves at 800x480 as itself', err || (r && r.source));
+        const w = file.widgets;
+        // the widgets moved about too, so the warnings have something to say
+        const moved = w.map((x) => Object.assign({}, x, { x: x.x - 130, y: x.y + 60 }));
+        const same = [w, moved].every((ws) => {
+            const a = JSON.stringify(check024(ws)), b = JSON.stringify(visible.check(ws, 'hud')), c = JSON.stringify(visible.check(ws, 'hud', DESIGN));
+            return a === b && a === c;
+        });
+        ok(same, name + ': visibility warnings as in 0.24.0', check024(moved).length + ' lines compared');
+    });
+}
+
+/* ---------------- 2. the hand-made 480x240 layouts ---------------- */
+
+function handMade() {
+    console.log('# 2. the hand-made 480x240 layouts');
+    const geo = visible.hudGeometry(F40), win = geo.window, m = geo.margin;
+    const lim = { x0: win.x + m, y0: win.y + m, x1: win.x + win.w - m, y1: win.y + win.h - m };
+    const palette = hudFit.PALETTE['480x240'];
+    const options = ((spec.settings || []).find((s) => s.key === 'h_hudLayout') || {}).options || [];
+    ok(options.every((o) => String(o[0]).indexOf('@') < 0), 'app.json layout options are the 800x480 names (no @)');
+    THEMES.concat(CAL).forEach((name) => {
+        const file = name + '@480x240.json', full = path.join(builtinDir, file), cal = CAL.indexOf(name) >= 0;
+        if (!fs.existsSync(full)) {
+            if (PARTIAL) skip(file, 'not written yet');
+            else ok(false, file + ' exists', 'missing');
+            return;
+        }
+        let raw;
+        try { raw = readJson(full); } catch (e) { ok(false, file + ' is JSON', e.message); return; }
+        const base = readJson(path.join(builtinDir, name + '.json'));
+        const problems = [], notes = [];
+        // valid for 480x240, and loaded the way the engine loads it
+        try { layouts._validate(JSON.parse(JSON.stringify(raw)), name, F40); } catch (e) { problems.push(e.message); }
+        let loaded = null;
+        try { loaded = layouts.loadSized(name, F40); } catch (e) { problems.push('loadSized: ' + e.message); }
+        if (!loaded) problems.push('loadSized gives nothing');
+        // and the engine takes it at 480x240 (hud_fit resolve: the hand-made one, not the fit)
+        try {
+            const r = hudFit.resolve({ name, layouts, text, design: DESIGN, size: F40, geo, plan: hudFit.plan(DESIGN, F40), cal });
+            if (r.source !== 'hand') problems.push('resolves as ' + r.source + ', not hand');
+        } catch (e) { problems.push('resolve: ' + e.message); }
+        if (!(Array.isArray(raw.size) && raw.size[0] === 480 && raw.size[1] === 240)) problems.push('"size" must be [480, 240]');
+        if (raw.name !== base.name) problems.push('name "' + raw.name + '" is not the base\'s "' + base.name + '"');
+        // slots: the base's ids only, and every slot a widget names declared
+        const baseIds = (base.slots || []).map((s) => String(s.id)), ids = (raw.slots || []).map((s) => String(s.id));
+        ids.forEach((id) => { if (baseIds.indexOf(id) < 0) problems.push('slot "' + id + '" is not one of ' + name + '.json\'s'); });
+        (raw.widgets || []).forEach((w) => {
+            const want = [];
+            if (w.slot !== undefined) want.push(String(w.slot));
+            (Array.isArray(w.tiles) ? w.tiles : []).forEach((t) => { if (t && t.slot !== undefined) want.push(String(t.slot)); });
+            String(w.text || '').replace(SLOT_TOKEN, (all, id) => { want.push(id); return all; });
+            want.forEach((id) => { if (ids.indexOf(id) < 0) problems.push(w.id + ': slot "' + id + '" is not declared'); });
+            if (w.id === 'demo_tag' || /^garland_/.test(String(w.id))) problems.push(w.id + ': the engine makes this one');
+            if (w.exclusive) problems.push(w.id + ': exclusive');
+        });
+        const bf = badFonts(raw);
+        if (bf.length) problems.push('fonts that do not load: ' + bf.join(', '));
+        if (cal) {
+            (raw.widgets || []).forEach((w) => rectsOf(w).forEach((r) => {
+                if (r.x < 0 || r.y < 0 || r.x + r.w > 480 || r.y + r.h > 240) problems.push(r.id + ': off the 480x240 target');
+            }));
+            const b = budget(raw, F40, false);
+            if (b.most > BUDGET) problems.push(b.most + ' layers on a connection (' + b.counts.join(' + ') + ')');
+            if (b.imageBytes > 4 * 1048576) problems.push('images ' + (b.imageBytes / 1048576).toFixed(2) + ' MiB, over 4');
+            notes.push(b.counts.join(' + ') + ' layers, ' + (b.imageBytes / 1048576).toFixed(2) + ' MiB');
+        } else {
+            (raw.widgets || []).forEach((w) => {
+                // 1. inside the window less the margin; 2. the margin from BMW's items
+                rectsOf(w).forEach((r) => {
+                    if (r.x < lim.x0 || r.y < lim.y0 || r.x + r.w > lim.x1 || r.y + r.h > lim.y1) {
+                        problems.push(r.id + ' ' + r.x + ',' + r.y + ' ' + r.w + 'x' + r.h + ': outside ' + lim.x0 + '..' + lim.x1 + ' x ' + lim.y0 + '..' + lim.y1);
+                    }
+                    geo.bmw.forEach((it) => {
+                        const q = it.box;
+                        if (hit(r, [q[0] - m, q[1] - m, q[2] + m, q[3] + m])) problems.push(r.id + ': within ' + m + ' px of BMW\'s ' + it.name);
+                    });
+                });
+                // 4. palette fonts, boxes tall enough
+                fontsOfW(w).forEach((f) => { if (palette.indexOf(f) < 0) problems.push(w.id + ': font "' + f + '" is not in the 480x240 palette'); });
+                if (w.type === 'text' && MIN_BOX_H[w.font] && w.h < MIN_BOX_H[w.font]) problems.push(w.id + ': h ' + w.h + ' under ' + MIN_BOX_H[w.font] + ' for ' + w.font);
+                // 6. no own speed readout
+                if (/\{\{speed\}\}/.test(String(w.text || ''))) problems.push(w.id + ': shows {{speed}} (BMW\'s speed is on top anyway)');
+            });
+            // 3. image widgets over each other
+            hudFit.overlaps(raw.widgets).forEach((pr) => problems.push('image widgets ' + pr[0] + ' and ' + pr[1] + ' overlap'));
+            // 5. layers and memory, with the DEMO tag
+            const b = budget(raw, F40, true);
+            if (b.most > BUDGET) problems.push(b.most + ' layers on a connection with the DEMO tag (' + b.counts.join(' + ') + ', theme ' + b.theme + ')');
+            if (b.imageBytes > 2 * 1048576) problems.push('images ' + (b.imageBytes / 1048576).toFixed(2) + ' MiB, over 2');
+            notes.push(b.counts.join(' + ') + ' layers with the DEMO tag, ' + (b.imageBytes / 1048576).toFixed(2) + ' MiB');
+            const warn = visible.check(raw.widgets, 'hud', F40);
+            warn.forEach((x) => problems.push('visibility: ' + x));
+        }
+        ok(!problems.length, file + (cal ? ' (calibration rules)' : ' (10.2 rules)'), problems.length ? problems.join('; ') : notes.join(', '));
+        if (VERBOSE && problems.length) problems.forEach(detail);
+    });
+}
+
+/* ---------------- 3. the fit ---------------- */
+
+function fitFallback() {
+    console.log('# 3. the 800x480 themes fitted (no hand-made file)');
+    [F40, IDRIVE8].forEach((size) => {
+        const p = hudFit.plan(DESIGN, size), geo = visible.hudGeometry(size), key = visible.sizeKey(size);
+        info('plan ' + key, 'k ' + p.k.toFixed(4) + ', ox ' + p.ox.toFixed(1) + ', oy ' + p.oy.toFixed(1) + (geo.estimated ? ', estimated' : ''));
+        THEMES.forEach((name) => {
+            const base = readJson(path.join(builtinDir, name + '.json'));
+            const problems = [];
+            let f = null;
+            try { f = hudFit.fitLayout(base, p, hudFit.fontsOf(text, geo)); } catch (e) { problems.push('fitLayout: ' + e.message); }
+            if (f) {
+                if (JSON.stringify(base) !== JSON.stringify(readJson(path.join(builtinDir, name + '.json')))) problems.push('fitLayout changed its input');
+                try { layouts._validate(JSON.parse(JSON.stringify(f.layout)), name, size); } catch (e) { problems.push(e.message); }
+                f.layout.widgets.forEach((w) => rectsOf(w).forEach((r) => {
+                    if (r.x < 0 || r.y < 0 || r.x + r.w > size[0] || r.y + r.h > size[1]) problems.push(r.id + ': off the target');
+                }));
+                f.layout.widgets.forEach((w) => { if (w.type === 'nav' && (w.w < 150 || w.h < 57)) problems.push(w.id + ': nav smaller than 150x57'); });
+                const bf = badFonts(f.layout);
+                if (bf.length) problems.push('fonts that do not load: ' + bf.join(', '));
+                const b = budget(f.layout, size, true, true);
+                if (b.most > BUDGET) problems.push(b.most + ' layers on a connection (' + b.counts.join(' + ') + ')');
+                const items = visible.checkItems(f.layout.widgets, 'hud', size).filter((x) => x.kind === 'bmw' || x.kind === 'near');
+                const ids = {};
+                items.forEach((x) => { ids[x.id] = true; });
+                ok(!problems.length, name + ' fitted to ' + key, problems.length ? problems.join('; ')
+                    : 'k ' + f.layout.k + ', ' + b.counts.join(' + ') + ' layers, ' + Object.keys(ids).length + ' part' + (Object.keys(ids).length === 1 ? '' : 's') + ' under or near BMW\'s items, ' +
+                    f.raised.length + ' fonts at the minimum, ' + hudFit.overlaps(f.layout.widgets).length + ' image overlaps');
+                if (VERBOSE) f.notes.forEach(detail);
+            } else ok(false, name + ' fitted to ' + key, problems.join('; '));
+        });
+    });
+}
+
+/* ---------------- 4. units ---------------- */
+
+function units() {
+    console.log('# 4. units');
+    const pt = (s) => JSON.stringify(parseTargets(s));
+    ok(pt('map:1088x480,panel:1920x720,hud:480x240') === JSON.stringify({ map: [1088, 480], panel: [1920, 720], hud: [480, 240] }), 'parseTargets: the service\'s string', pt('map:1088x480,panel:1920x720,hud:480x240'));
+    ok(pt('hud,map,panel') === '{}', 'parseTargets: names without sizes give nothing');
+    ok(pt('') === '{}' && pt(undefined) === '{}' && pt(null) === '{}' && pt(42) === '{}', 'parseTargets: empty and non-strings give nothing');
+    ok(pt('hud:0x240') === '{}' && pt('hud:480x0') === '{}' && pt('hud:5000x240') === '{}', 'parseTargets: sizes out of 1..4096 give nothing');
+    ok(pt(' hud:480x240 , panel ,bad item, map:1088x480') === JSON.stringify({ hud: [480, 240], map: [1088, 480] }), 'parseTargets: spaces and bad items');
+    // derived fonts
+    ['mid@20', 'big@26', 'hero@44', 'd7_hero@48', 'np_title@18', 'label@30'].forEach((n) => {
+        const q = text.parseName(n), f = text.loadFont(n), b = text.loadFont(q.base), r = q.px / b.metrics.size;
+        const gs = Object.keys(f.metrics.glyphs).sort().join(''), bs = Object.keys(b.metrics.glyphs).sort().join('');
+        const adv = '0123456789'.split('').filter((c) => f.metrics.glyphs[c]).map((c) => f.metrics.glyphs[c].advance);
+        const tab = adv.every((a) => a === adv[0]);
+        const allH = Object.keys(f.metrics.glyphs).every((c) => f.metrics.glyphs[c].h === f.metrics.cellHeight);
+        ok(!text.isBaked(n) ? gs === bs && f.metrics.cellHeight === Math.round(b.metrics.cellHeight * r) && f.metrics.size === q.px && tab && allH : true,
+            'derived ' + n + (text.isBaked(n) ? ' (baked, not derived)' : ''), 'cell ' + f.metrics.cellHeight + ', digits ' + adv[0] + ' px, ' + Object.keys(f.metrics.glyphs).length + ' glyphs');
+    });
+    ok(text.loadFont('label@15') === text.loadFont('label'), 'a px equal to the base\'s size is the base itself');
+    const baked = text.loadFont(FAKE_BAKED);
+    ok(text.isBaked(FAKE_BAKED) && baked.metrics.size === 13 && !baked.derived, 'a baked file wins over deriving', FAKE_BAKED + ' served as small.json: size ' + baked.metrics.size);
+    let threw = 0;
+    ['label@3', 'label@201', 'label@', 'nope@20'].forEach((n) => { try { text.loadFont(n); } catch (e) { threw++; } });
+    ok(threw === 4, 'bad sized names throw');
+    ok(text.capHeight('label') === 11, 'capHeight(label) is 11', String(text.capHeight('label')));
+    ok(text.minPx('small', 11) === 16, 'minPx(small, 11) is 16', String(text.minPx('small', 11)));
+    const thin = hudFit.PALETTE['480x240'].filter((n) => text.capHeight(n) < visible.hudGeometry(F40).minCapPx);
+    ok(!thin.length, 'every 480x240 palette font has ' + visible.hudGeometry(F40).minCapPx + ' px of ink on its digits', thin.length ? 'thin: ' + thin.join(', ')
+        : hudFit.PALETTE['480x240'].map((n) => n + ' ' + text.capHeight(n) + (text.isBaked(n) ? ' baked' : '')).join(', '));
+    const g8 = visible.hudGeometry(IDRIVE8);
+    ok(g8.estimated === true && g8.margin === 6 && g8.minCapPx === 11 && g8.source === 'proportional estimate' && g8.key === '353x203', 'hudGeometry(353x203) is a proportional estimate', JSON.stringify(g8.window));
+    const g4 = visible.hudGeometry(F40);
+    ok(g4.estimated === true && g4.window.x === 22 && g4.window.y === 54 && g4.window.w === 424 && g4.window.h === 145 && g4.bmw.length === 4, 'hudGeometry(480x240)', JSON.stringify(g4.window));
+    ok(JSON.stringify(visible.parseSize('480x240')) === '[480,240]' && visible.parseSize('8x8') === null && visible.parseSize('480x') === null, 'parseSize');
+    const p = hudFit.plan(DESIGN, F40);
+    ok(Math.abs(p.k - 0.5179) < 0.0001 && Math.abs(p.ox - 26.9) < 0.05 && Math.abs(p.oy - 2.2) < 0.05, 'plan(800x480, 480x240): k 0.5179, ox 26.9, oy 2.2',
+        p.k.toFixed(4) + ' ' + p.ox.toFixed(2) + ' ' + p.oy.toFixed(2));
+    const mr = hudFit.mapRect(p, { x: 120, y: 100, w: 560, h: 280 });
+    ok(mr.x === 89 && mr.y === 54 && mr.w === 290 && mr.h === 145, 'mapRect: the X3 window lands on the F40 one', JSON.stringify(mr));
+    ok(hudFit.fontName('big', 26) === 'big@26' && JSON.stringify(hudFit.parseFont('big@26')) === '{"base":"big","px":26}' && hudFit.parseFont('big').px === null, 'fontName / parseFont');
+    const ov = hudFit.overlaps([
+        { id: 'a', type: 'text', x: 0, y: 0, w: 10, h: 10 }, { id: 'b', type: 'text', x: 5, y: 5, w: 10, h: 10 },
+        { id: 'n', type: 'nav', x: 0, y: 0, w: 10, h: 10 }, { id: 'h', type: 'text', x: 2, y: 2, w: 4, h: 4, navHide: true, showWhen: 'media' },
+        { id: 'm', type: 'text', x: 2, y: 2, w: 4, h: 4, showWhen: '!media', toggle: 'showOil' }, { id: 'e', type: 'arc', x: 0, y: 0, w: 20, h: 20 },
+    ]);
+    // n over h: navHide; h with m: media / !media; e: an effect
+    ok(JSON.stringify(ov) === JSON.stringify([['a', 'b'], ['a', 'n'], ['a', 'h'], ['a', 'm'], ['b', 'n'], ['b', 'h'], ['b', 'm'], ['n', 'm']]), 'overlaps: navHide, showWhen and effects exempt', JSON.stringify(ov));
+    // the fit: a stacked label and value its bigger fonts made overlap go apart; a small nav grows to 150x57 and what
+    // it then covers hides near a turn
+    const fl = hudFit.fitLayout({ schemaVersion: 2, name: 'T', widgets: [
+        { id: 'head', type: 'text', x: 300, y: 300, w: 80, h: 17, font: 'small', text: 'BEST', align: 'right' },
+        { id: 'val', type: 'text', x: 300, y: 318, w: 80, h: 20, font: 'label', text: '0.52', align: 'right' },
+        { id: 'nav', type: 'nav', x: 480, y: 290, w: 150, h: 57 }] }, hudFit.plan(DESIGN, F40), hudFit.fontsOf(text, visible.hudGeometry(F40)));
+    const fw = {};
+    fl.layout.widgets.forEach((w) => { fw[w.id] = w; });
+    ok(fw.val.y >= fw.head.y + fw.head.h && !fl.overlapping.length, 'fitLayout: a stacked label and value its fonts made overlap go apart',
+        JSON.stringify([fw.head.y, fw.head.h, fw.val.y]));
+    ok(fw.nav.w === 150 && fw.nav.h === 57 && fw.nav.x >= 22 && fw.nav.x + fw.nav.w <= 446 && fw.nav.y >= 54 && fw.nav.y + fw.nav.h <= 199,
+        'fitLayout: a small nav grows to 150x57 inside the window', JSON.stringify([fw.nav.x, fw.nav.y, fw.nav.w, fw.nav.h]));
+    // nav "nearOnly": asks the directions with 'near' while the setting says 'route' (and as they are otherwise)
+    const asked = [];
+    const navOf = (w, mode) => {
+        const fake = { theme: { name: 'classic', fg: [255, 255, 255, 255] }, _navMods: HudApp.prototype._navMods, _navMode: () => mode,
+            _navSource: () => ({ view: (m) => { asked.push(m); return { show: null, giveWay: false }; } }) };
+        const x = { w, cv: null, c: { pixels: () => {} }, ref: 1, last: null, lastPaint: 0, px: null };
+        HudApp.prototype._navCreate.call(Object.assign({}, fake, { _navSource: () => null }), x);
+        HudApp.prototype._navUpdate.call(fake, x, 1e6, true);
+    };
+    navOf({ id: 'n', type: 'nav', nearOnly: true }, 'route'); navOf({ id: 'n', type: 'nav' }, 'route');
+    navOf({ id: 'n', type: 'nav', nearOnly: true }, 'off'); navOf({ id: 'n', type: 'nav', nearOnly: true }, 'near');
+    ok(JSON.stringify(asked) === '["near","route","off","near"]', 'nav "nearOnly": the directions asked with near instead of route', JSON.stringify(asked));
+}
+
+/* ---------------- run ---------------- */
+
+let crashed = null;
+try {
+    designPath();
+    handMade();
+    fitFallback();
+    units();
+} catch (e) { crashed = e; }
+// the temporary data folder
+try { fs.readdirSync(path.join(tmp, 'layouts')).forEach((f) => fs.unlinkSync(path.join(tmp, 'layouts', f))); fs.rmdirSync(path.join(tmp, 'layouts')); } catch (e) { /* not made */ }
+try { fs.rmdirSync(tmp); } catch (e) { /* gone */ }
+if (crashed) { failed++; line('FAIL', 'the check itself', crashed && crashed.stack || String(crashed)); }
+console.log((failed ? 'FAILED' : 'passed') + ': ' + passed + ' ok, ' + failed + ' failed' + (skipped ? ', ' + skipped + ' skipped' : ''));
+process.exit(failed ? 1 : 0);

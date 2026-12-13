@@ -1,0 +1,158 @@
+{
+  "schemaVersion": 2,
+  "name": "M view",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "slots": [
+    {
+      "id": "1",
+      "where": "right, bottom",
+      "default": "oil"
+    }
+  ],
+  "_about": "M view HUD, to go with the M view cluster theme: the rev band and its scale across the top (scale and colour zones follow the Redline setting), the drive mode in the top pocket, the gear big on the right with the speed in the other unit (km/h when the car shows mph, and the other way round) beside it and one readout slot (shown when not normal) under that. The directions take the speed and the slot while a turn shows, and only near one (under 1 km, or lanes: \"nearOnly\"; 150x57, the gear has the place a full-size one needs); the holiday greeting has no room here. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from mview.json. The visible window (x 22..446, y 54..199 of the 480x240 scene) and BMW's own gear letter, speed-limit sign, the bar under it and the speed (drawn over ours, in the column left of x 228 from y 134 down and left of x 102 above) are approximate (about ±15 px) until a calibration photo (wincal@480x240); everything here keeps 6 px inside that window and 6 px off BMW's items: the top band x 102..440, y 60..129 (to y 134 right of x 116) and the right block x 228..440, y 60..193. To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "revbar",
+      "type": "revbar",
+      "x": 102,
+      "y": 60,
+      "w": 338,
+      "h": 32,
+      "top": 4,
+      "barH": 18,
+      "slant": 7,
+      "over": 1000,
+      "class": "overlay",
+      "z": 10
+    },
+    {
+      "id": "rpm_scale",
+      "type": "scale",
+      "font": "label@15",
+      "x": 102,
+      "y": 94,
+      "w": 331,
+      "h": 20,
+      "over": 1000,
+      "redFrom": true,
+      "color": "fg",
+      "class": "content",
+      "z": 5
+    },
+    {
+      "id": "gear",
+      "type": "text",
+      "z": 10,
+      "x": 232,
+      "y": 120,
+      "w": 52,
+      "h": 36,
+      "text": "{{gearnum}}",
+      "font": "hero@44",
+      "color": "fg",
+      "align": "center",
+      "hotWhen": "now",
+      "glow": true,
+      "class": "overlay"
+    },
+    {
+      "id": "mode",
+      "type": "text",
+      "z": 10,
+      "x": 116,
+      "y": 114,
+      "w": 108,
+      "h": 20,
+      "text": "{{mode}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "center",
+      "ellipsis": true,
+      "class": "content"
+    },
+    {
+      "id": "speed2",
+      "type": "text",
+      "z": 10,
+      "x": 320,
+      "y": 120,
+      "w": 76,
+      "h": 28,
+      "text": "{{speed2}}",
+      "font": "big@26",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "speed2_u",
+      "type": "text",
+      "z": 10,
+      "x": 400,
+      "y": 126,
+      "w": 38,
+      "h": 20,
+      "text": "{{u:speed2}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "left",
+      "class": "overlay",
+      "navHide": true
+    },
+    {
+      "id": "oil_label",
+      "type": "text",
+      "z": 10,
+      "x": 320,
+      "y": 148,
+      "w": 118,
+      "h": 20,
+      "text": "{{slotHeadU:1}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "right",
+      "spacing": 1,
+      "class": "content",
+      "showWhen": "abnormal",
+      "navHide": true,
+      "ellipsis": true
+    },
+    {
+      "id": "oil",
+      "type": "text",
+      "z": 10,
+      "x": 320,
+      "y": 170,
+      "w": 118,
+      "h": 23,
+      "text": "{{slot:1}}{{slotSuffix:1}}",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "right",
+      "slot": "1",
+      "fit": [
+        "label@15"
+      ],
+      "class": "overlay",
+      "showWhen": "abnormal",
+      "navHide": true
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 286,
+      "y": 134,
+      "w": 150,
+      "h": 57,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20,
+      "nearOnly": true
+    }
+  ]
+}

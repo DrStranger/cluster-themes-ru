@@ -9,7 +9,18 @@ import { createEditor } from './editor.js';
 import { TARGET_NAMES, DEMO_REASONS } from './words.js';
 
 const TARGETS = ['panel', 'hud'];
-const HUD_CROP = { x: 90, y: 47, w: 620, h: 386 };     // the windshield, as the previews crop it (previews.py:46)
+// the HUD's two sizes (the bench's hello, POST /api/bench/hud): a G-series HUD, or the F40's F-series one
+const HUD_SIZES = [['800x480', 'G-серия 800×480'], ['480x240', 'F40 480×240']];
+/**
+ * The windshield's part of the HUD the card shows by default: around the visible window, as the previews crop it
+ * (800x480: 90,47 620x386, previews.py:46), rounded and kept on the target.
+ */
+function hudCrop() {
+  const [W, H] = C.bench.targets.hud || [800, 480];
+  const win = (C.bench.geo && C.bench.geo.HUD_WINDOW) || { x: 120, y: 100, w: 560, h: 280 };
+  const x = Math.max(0, Math.min(W - 1, Math.round(win.x - 0.054 * win.w))), y = Math.max(0, Math.min(H - 1, Math.round(win.y - 0.19 * win.h)));
+  return { x, y, w: Math.max(1, Math.min(W - x, Math.round(1.107 * win.w))), h: Math.max(1, Math.min(H - y, Math.round(1.38 * win.h))) };
+}
 const MODES = [['comfort', 'Comfort'], ['sport', 'Sport'], ['eco', 'Eco']];
 const NAV = [['off', 'Нет'], ['turn', 'Поворот'], ['roundabout', 'Кольцо'], ['lanes', 'Полосы']];
 const ALERT = [['off', 'Нет'], ['amber', 'Жёлтое'], ['red', 'Красное'], ['both', 'Оба']];
@@ -39,8 +50,16 @@ async function act(p) {
   try { return await p; } catch (e) { toast(e.message || String(e), 'bad'); return null; }
 }
 const fonts = {};
+/** The target's fonts (/api/fonts); the list carries .palette: the fonts of the HUD's size now (480x240), or null. */
 function fontsOf(target) {
-  if (!fonts[target]) fonts[target] = getJSON('/api/fonts/' + target).then((j) => j.fonts || []).catch(() => { delete fonts[target]; return []; });
+  if (!fonts[target]) {
+    fonts[target] = getJSON('/api/fonts/' + target).then((j) => {
+      const list = j.fonts || [];
+      list.palette = Array.isArray(j.paletteNow) ? j.paletteNow : null;
+      list.key = j.key || null;
+      return list;
+    }).catch(() => { delete fonts[target]; return []; });
+  }
   return fonts[target];
 }
 let themesP = null, iconsP = null;
@@ -75,6 +94,7 @@ function makeDisplay(target) {
   d.tag = h('div', { class: 'stage-tag', hidden: true });
   d.stage = h('div', { class: 'stage' }, d.canvas, d.msg, d.tag);
   d.themeLabel = h('span', { class: 'theme-label' });
+  d.sizeTag = h('span', { class: 'badge warn size-tag', hidden: true });
   d.editBtn = h('button', { class: 'edit-btn', onclick: () => startEdit(target) }, 'Изменить');
   d.modes = h('div', { class: 'seg modes' }, MODES.map(([m, label]) => h('button', { 'data-v': m, onclick: () => setDrive(m) }, label)));
   d.caption = h('div', { class: 'caption' });
@@ -88,11 +108,11 @@ function makeDisplay(target) {
   d.check = h('div', { class: 'check' }, d.checkHead, d.checkList);
   d.card = h('section', { class: 'card', 'data-target': target },
     h('div', { class: 'card-head' },
-      h('h2', null, TARGET_NAMES[target]), d.themeLabel, d.editBtn, h('span', { class: 'grow' }), fullSwitch, d.modes),
+      h('h2', null, TARGET_NAMES[target]), d.sizeTag, d.themeLabel, d.editBtn, h('span', { class: 'grow' }), fullSwitch, d.modes),
     d.caption, d.resume, d.stage, d.check, d.gallery, d.status);
   d.crop = () => {
     const [W, H] = C.bench.targets[target] || [800, 480];
-    return target === 'hud' && !d.full ? HUD_CROP : { x: 0, y: 0, w: W, h: H };
+    return target === 'hud' && !d.full ? hudCrop() : { x: 0, y: 0, w: W, h: H };
   };
   /** The point under a pointer event, in target px; k: target px per CSS px. */
   d.toTarget = (ev) => {
@@ -105,7 +125,10 @@ function makeDisplay(target) {
   d.draw = (t) => {
     const [W, H] = C.bench.targets[target] || [800, 480];
     const cr = d.crop();
-    if (d.canvas.width !== cr.w || d.canvas.height !== cr.h) { d.canvas.width = cr.w; d.canvas.height = cr.h; d.held = null; }
+    if (d.canvas.width !== cr.w || d.canvas.height !== cr.h) {
+      d.canvas.width = cr.w; d.canvas.height = cr.h; d.held = null;
+      d.stage.style.setProperty('--aspect', (cr.w / cr.h).toFixed(4));    // the card takes the crop's aspect
+    }
     const ctx = d.ctx;
     // after a rebuild every layer is new and its pixels come a moment later: keep the last whole picture up to 3 s
     // instead of flashing a half-empty one
@@ -175,7 +198,27 @@ function frame(t) {
 }
 
 /* ---------- rendering the page from S ---------- */
+/** The header's HUD size control: the size the bench's hello says now. */
+function renderHudSize() {
+  const box = $('#hudSize');
+  if (!box) return;
+  const now = C.hudSize().key;
+  box.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.v === now);
+    b.disabled = !S.conn || !!editor.target || S.hudBusy;
+  });
+  box.title = editor.target ? 'Сначала закончите правку' : 'Какой HUD у машины, как его сообщает cluster-render: G-серия (X3 и другие) 800×480 или F-серия F40 480×240. Окно и значки BMW для F40 примерные (±15 px), пока нет замера на машине.';
+}
+async function setHudSize(size) {
+  if (size === C.hudSize().key || S.hudBusy) return;
+  S.hudBusy = true; renderHudSize();
+  const r = await act(postJSON('/api/bench/hud', { size }));
+  S.hudBusy = false; renderHudSize();
+  if (r && r.changed) toast('HUD ' + size.replace('x', '×') + ': приложение переподключается к cluster-render и рисует HUD заново');
+}
+
 function renderHeader() {
+  renderHudSize();
   const pill = $('#buildPill');
   const b = S.build;
   let text = 'Подключаемся…', cls = '';
@@ -238,6 +281,13 @@ function renderDisplay(target) {
   d.tag.hidden = !tag || !!msg;
   d.tag.textContent = tag;
   d.status.textContent = S.status[target] || '';
+  // a HUD of another size than 800x480: its size, and that its window and BMW's items are estimates
+  if (target === 'hud') {
+    const hs = C.hudSize();
+    d.sizeTag.hidden = hs.design;
+    d.sizeTag.textContent = hs.key.replace('x', '×') + (hs.estimated ? ' · примерно' : '');
+    d.sizeTag.title = hs.estimated ? 'HUD F-серии (F40): окно и значки BMW примерные (±15 px), пока нет замера на машине' : '';
+  }
   d.card.classList.toggle('editing', editingHere);
   d.card.classList.toggle('mini', !!editingElsewhere);
   // while the other display is edited, this one stays live, small, at the top of the side column
@@ -274,13 +324,21 @@ function renderGallery(target) {
   const key = JSON.stringify([L, active, locked]);
   if (d.galleryKey === key) return;
   d.galleryKey = key;
+  // a HUD of another size: its pictures are of that size (or the 800x480 ones, letterboxed); a theme without a
+  // version of its own for the size is drawn fitted from its 800x480 one
+  const sized = target === 'hud' && L.key && L.key !== '800x480';
+  d.gallery.classList.toggle('sized', !!sized);
+  const sizeRu = sized ? L.key.replace('x', '×') : '';
   const card = (e, mine) => {
     const on = e.name === active;
     const pic = e.preview ? h('img', { src: e.preview + '?size=small', alt: '', loading: 'lazy', draggable: 'false' })
       : h('div', { class: 'nopic' }, e.name === 'off' ? 'BMW' : e.title);
+    const fit = sized && e.source === 'fit';
     return h('button', { class: 'theme' + (on ? ' on' : '') + (mine ? ' mine' : '') + (e.name === 'off' ? ' off' : ''), disabled: locked,
-      title: on ? 'Показывается сейчас' : 'Показать «' + e.title + '»', onclick: () => look(target, e.name) },
-    pic, h('span', { class: 'theme-name' }, e.title, mine ? h('span', { class: 'badge' }, 'моя') : null));
+      title: (on ? 'Показывается сейчас' : 'Показать «' + e.title + '»') + (fit ? '. Нет версии для HUD ' + sizeRu + ': показывается уменьшенная тема 800×480' : ''),
+      onclick: () => look(target, e.name) },
+    pic, h('span', { class: 'theme-name' }, e.title, mine ? h('span', { class: 'badge' }, 'моя') : null,
+      fit ? h('span', { class: 'badge warn' }, 'уменьшена') : null));
   };
   fill(d.gallery, L.mine.map((e) => card(e, true)), L.builtin.map((e) => card(e, false)));
 }
@@ -470,6 +528,17 @@ function onMessage(m) {
       Object.keys(fonts).forEach((k) => delete fonts[k]);
       refreshLayouts(); refreshScenarios();
       break;
+    case 'hud': {
+      // the HUD's size (on connect, and after the header's switch): its report is old once the size changed
+      const was = C.hudSize().key;
+      C.onHud(m);
+      if (C.hudSize().key !== was) {
+        S.reports.hud = null; S.checks.hud = null;
+        delete fonts.hud;
+        refreshLayouts();
+      }
+      break;
+    }
     case 'scene': C.onScene(m); return;
     case 'px': C.onPx(m); return;
     case 'settings': C.bench.settings = m.values || {}; C.bench.dirty = true; return;
@@ -531,6 +600,8 @@ function build() {
     if (r) toast('Приложение перезапускается…');
   });
   $('#demoBtn').addEventListener('click', demo);
+  const hs = $('#hudSize');
+  if (hs) fill(hs, h('span', { class: 'hs-label' }, 'HUD:'), HUD_SIZES.map(([v, label]) => h('button', { 'data-v': v, onclick: () => setHudSize(v) }, label)));
   $('#shiftBtn').addEventListener('click', shiftTest);
   editor.attach();
   renderAll();
@@ -547,6 +618,7 @@ readEvents(onMessage, (up) => {
 });
 getJSON('/api/state').then((st) => {
   if (!st) return;
+  if (st.geometry && !C.bench.geo) C.onHud({ geometry: st.geometry, targets: st.targets });
   if (st.build && !S.build) S.build = st.build;
   if (st.studio && !S.studio) S.studio = st.studio;
   if (st.appState && !S.appState) S.appState = st.appState;

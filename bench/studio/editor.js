@@ -2,6 +2,8 @@
 // widget, a drag moves it (a ghost cut from its own layer's pixels shows it at once), arrows nudge it, handles resize
 // it. Every change goes to the engine as a draft (POST /api/draft): the car's own code checks it and draws it; the
 // file is written only by «Сохранить как мою». API.md §14.
+// On a HUD of another size than 800x480 (the F40's 480x240) the document is that size's version of the theme, in its
+// px ("size": [480, 240]), and saves as my_<name>@480x240.json; the free zones of that HUD are drawn while editing.
 
 import { postJSON } from './api.js';
 import * as C from './compositor.js';
@@ -43,6 +45,8 @@ export function createEditor(app) {
 
   /* ---------- the document ---------- */
   const report = () => (E.target ? app.S.reports[E.target] : null);
+  /** The HUD size a document is for ('480x240'), when it says one other than the design's; else null. */
+  const docKey = (doc) => (doc && Array.isArray(doc.size) && doc.size.length === 2 && !(doc.size[0] === 800 && doc.size[1] === 480) ? doc.size[0] + 'x' + doc.size[1] : null);
   const size = () => C.bench.targets[E.target] || (E.target === 'panel' ? [1920, 720] : [800, 480]);
   const widget = (id) => (E.doc && id ? E.doc.widgets.find((w) => w.id === id) : null) || null;
   const isLocked = (w) => !!lockNote(w);
@@ -241,7 +245,7 @@ export function createEditor(app) {
     // document is saved all the same
     const target = E.target, doc = E.doc, base = E.base, editId = E.editId;
     const title0 = (doc._studio && doc._studio.title) || doc.name || E.title || '';
-    const got = await saveDialog(title0, E.name, target);
+    const got = await saveDialog(title0, E.name, target, target === 'hud' ? docKey(doc) : null);
     if (!got) return false;
     const layout = clone(doc);
     layout.name = got.title;
@@ -287,7 +291,8 @@ export function createEditor(app) {
     else app.toast(e.message || String(e), 'bad');
     return false;
   }
-  function saveDialog(title0, name0, target) {
+  /** key: the HUD size the document is for ('480x240'; its file gets "@<key>"), or null. */
+  function saveDialog(title0, name0, target, key) {
     return new Promise((resolve) => {
       const title = h('input', { type: 'text', value: title0, maxlength: '60' });
       const name = h('input', { type: 'text', value: name0, maxlength: '43', spellcheck: 'false', autocapitalize: 'off' });
@@ -295,7 +300,8 @@ export function createEditor(app) {
       const ok = h('button', { class: 'primary' }, 'Сохранить');
       const check = () => {
         const good = NAME_RE.test(name.value);
-        note.textContent = good ? 'Файл: ' + name.value + '.json в папке тем ' + (target === 'panel' ? 'приборки' : 'HUD') + ' на стенде'
+        note.textContent = good ? 'Файл: ' + name.value + (key ? '@' + key : '') + '.json в папке тем ' + (target === 'panel' ? 'приборки' : 'HUD') + ' на стенде' +
+          (key ? ' (версия для HUD ' + key.replace('x', '×') + '; тема 800×480 с тем же именем остаётся как есть)' : '')
           : 'Имя файла: начинается с my_, дальше только латинские строчные буквы, цифры и _ (до 40)';
         note.classList.toggle('bad', !good);
         ok.disabled = !good || !title.value.trim();
@@ -391,9 +397,29 @@ export function createEditor(app) {
   }
 
   /* ---------- drawing the frames ---------- */
+  /** A HUD of another size: its free zones (docs/F_SERIES_HUD.md §10.3, estimated), faint, under the frames. */
+  function drawFree(ctx, k) {
+    const geo = C.bench.geo;
+    if (E.target !== 'hud' || !geo || !Array.isArray(geo.HUD_FREE) || !geo.HUD_FREE.length || C.hudSize().design) return;
+    ctx.save();
+    ctx.setLineDash([3 * k, 5 * k]);
+    ctx.lineWidth = k;
+    ctx.strokeStyle = 'rgba(62,207,142,.55)';
+    ctx.font = Math.round(11 * k) + 'px -apple-system, BlinkMacSystemFont, sans-serif';
+    geo.HUD_FREE.forEach((z) => {
+      const [x0, y0, x1, y1] = z.box;
+      ctx.strokeRect(x0 + 0.5 * k, y0 + 0.5 * k, x1 - x0 - k, y1 - y0 - k);
+    });
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(62,207,142,.8)';
+    const z = geo.HUD_FREE[geo.HUD_FREE.length - 1];
+    ctx.fillText('свободно (примерно)', z.box[0] + 3 * k, z.box[3] - 4 * k);
+    ctx.restore();
+  }
   function drawOverlay(ctx, d, t) {
     if (!E.doc) return;
     const k = d.scaleK();
+    drawFree(ctx, k);
     drawGhosts(ctx, t);
     const sel = widget(E.sel);
     E.doc.widgets.forEach((w) => {
@@ -583,7 +609,10 @@ export function createEditor(app) {
     bar.hidden = !E.target;
     if (!E.target) return;
     const r = bar.refs, sel = widget(E.sel), locked = sel && isLocked(sel);
-    fill(r.title, 'Правка: ', h('b', null, (E.doc && E.doc.name) || E.title), h('span', { class: 'muted' }, ' · ' + E.name + ' · ' + TARGET_NAMES[E.target]),
+    const key = E.target === 'hud' ? docKey(E.doc) : null;
+    fill(r.title, 'Правка: ', h('b', null, (E.doc && E.doc.name) || E.title),
+      h('span', { class: 'muted' }, ' · ' + E.name + (key ? '@' + key : '') + ' · ' + TARGET_NAMES[E.target]),
+      key ? h('span', { class: 'badge', title: 'Окно и значки BMW на этом HUD примерные (±15 px)' }, 'версия ' + key.replace('x', '×')) : null,
       E.dirty ? h('span', { class: 'badge warn' }, 'не сохранено') : null);
     r.undo.disabled = !E.undo.length; r.redo.disabled = !E.redo.length;
     r.dup.disabled = !sel || locked; r.del.disabled = !sel || locked;
