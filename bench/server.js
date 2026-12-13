@@ -2,7 +2,13 @@
 /**
  * Bench: a stand-in for cluster-render on the Mac, for the apps that draw through it.
  *
- *   node bench/server.js [app_id]   then open http://localhost:8078
+ *   node bench/server.js [app_id]   opens http://localhost:8078 (Cat Clusters Studio; the engineer page is /engineer)
+ *
+ * Cat Clusters Studio (bench/studio/, its contract bench/studio/API.md): the page at / for the driver, in Russian.
+ * The server builds the app without blocking (the page says «Собирается…»), starts bench/fake-waze.js itself, opens
+ * the browser (BENCH_NO_OPEN=1: not), and keeps the studio's situation, toggles and theme edits (bench/studio/routes.js),
+ * replaying them to a restarted app. Every POST must be application/json from this server's own page or from curl
+ * (no Origin) (bench/studio/lib/security.js).
  *
  * app_id: cat_clusters (the default). It runs two engines in one process, the 1920x720 cluster (target panel) and
  * the 800x480 HUD (target hud), and both draw here at once, each under its own hello name. The page shows either
@@ -40,14 +46,26 @@ const os = require('os');
 const net = require('net');
 const http = require('http');
 const path = require('path');
-const { fork, execFileSync } = require('child_process');
+const { fork, execFile } = require('child_process');
+
+// The studio's defaults (bench/studio/API.md §1), set before anything reads them, each only when unset: the fake Waze on
+// Cluster in bench/.data/waze (the server starts it itself then) and cluster-render's hosting from layers.
+// A second bench on another BENCH_PORT gets a folder of its own, so the two fakes don't share one socket and status file.
+// BENCH_NO_WAZE=1: no fake, and the app isn't pointed at one either.
+const PORT = Number(process.env.BENCH_PORT) || 8078;
+const WAZE_DIR = path.join(__dirname, '.data', PORT === 8078 ? 'waze' : 'waze-' + PORT);
+const OWN_WAZE = process.env.WAZE_STATUS === undefined && process.env.WAZE_CTL === undefined && process.env.BENCH_NO_WAZE !== '1';
+if (OWN_WAZE) {
+    process.env.WAZE_STATUS = path.join(WAZE_DIR, 'status.json');
+    process.env.WAZE_CTL = path.join(WAZE_DIR, 'ctl.sock');
+}
+if (process.env.BENCH_HOST_LAYERS === undefined) process.env.BENCH_HOST_LAYERS = '1';
 // What the driver sees of each target (hood curve, BMW's gear box and belt light, the HUD window):
 // one source of truth, shared with the app's layout check. The page gets it in the 'hello' event.
 const visible = require('../shared/visible');
 // what each effect shader asks of the KOMBI's GPU against shaders that ran or failed on cars (tools/shader_budget.js)
 const shaderBudget = require('../tools/shader_budget');
 
-const PORT = Number(process.env.BENCH_PORT) || 8078;
 // BENCH_LAYER_CAP: a lower per-connection cap than the service's 64. The car drew only a connection's first 8 layers
 // on a cluster-render older than 0.4.2 (photos, Nov 5 2026), and the engine still aims for 8 a connection
 // (hud.js LAYER_BUDGET), so a cap of 8 checks that it keeps to it.
@@ -162,7 +180,7 @@ const CUTOUTS = process.env.BENCH_CUTOUT !== '0';
 const cuts = new Map();      // "<conn> <target> <id>" -> { conn, app, target, id, x, y, w, h }
 // what BMW itself shows under our layers on the bench, from the manual signals: a Check Control pop-up, a warning
 function bmwState() {
-    const v = (signals && signals.mode === 'manual' && signals.values) || {};
+    const v = (state.signals && state.signals.mode === 'manual' && state.signals.values) || {};
     const cc = Array.isArray(v.ccNumbers) ? v.ccNumbers.filter((n) => n > 0 && n < 65534) : [];
     const wbk = v.wbk === 1 || v.wbk === 2 ? (v.wbk === 2 ? 'warning' : 'pre-warning') : '';
     return { popup: cc, warning: wbk };
@@ -406,7 +424,10 @@ const renderServer = net.createServer((sock) => {
             case 'status':
                 const conns = new Set(Array.from(layers.values()).map((l) => l.conn)).size;
                 const assets = layers.size - layerCount();
-                writeEv(sock, { ev: 'status', text: 'bench: ' + layerCount() + ' layers' + (assets ? ' and ' + assets + ' asset' + (assets > 1 ? 's' : '') : '') + ' on ' + conns + ' connection(s), layer cap ' + (layerCap || 'off') + ', ' + overCap() + ' over it, pixel memory ' + mib(pixelBytes()) + ' of ' + (PIXEL_BYTES ? mib(PIXEL_BYTES) : 'unlimited') });
+                // the scene id lines as cluster-render 0.5.1+ writes them (the panel has its own scene): the engines read
+                // them (hud.js sceneIdsOf) and know the cluster and the HUD show at once, as on 0.9.6
+                writeEv(sock, { ev: 'status', text: 'bench: ' + layerCount() + ' layers' + (assets ? ' and ' + assets + ' asset' + (assets > 1 ? 's' : '') : '') + ' on ' + conns + ' connection(s), layer cap ' + (layerCap || 'off') + ', ' + overCap() + ' over it, pixel memory ' + mib(pixelBytes()) + ' of ' + (PIXEL_BYTES ? mib(PIXEL_BYTES) : 'unlimited') +
+                    '\ntarget panel: bench, scene 0x10004f8\ntarget hud: bench, scene 0x1000400' });
                 return;
             case 'host': {
                 // PROTOCOL.md "Hosting from layers": only "into" (no scene files on the bench), the map only
@@ -481,13 +502,20 @@ const renderServer = net.createServer((sock) => {
 /* ---------- the app child ---------- */
 
 let child = null;
-let signals = { t: 'signals', mode: 'demo', values: {} };
-let drive = { t: 'drive', value: null };
-let fakeNav = null;                         // the fake route (POST /nav, fake-nav.js), replayed to a restarted app   // the drive mode buttons (FES actualValueModeDrivingExperience), null = car hasn't said
+// what a new app process is sent (and the studio changes): the manual signals, the drive mode, the fake route
+const state = {
+    signals: { t: 'signals', mode: 'demo', values: {} },
+    drive: { t: 'drive', value: null },     // the drive mode buttons (FES actualValueModeDrivingExperience), null = car hasn't said
+    fakeNav: null,                          // the fake route (POST /nav, fake-nav.js)
+};
 let restartTimer = null;
 let stopping = false;
+let dying = null;                           // the old app while a restart waits for it to exit
+// the build (kit/tools/build.py), run without blocking: one at a time, a restart asked for meanwhile builds again after it
+let building = false, buildAgain = false;
+let buildEv = { t: 'build', state: 'building', since: Date.now() };
 
-function build() {
+function sdkStub() {
     // The kit's build needs an oap-sdk folder; on the Mac that is a stub (see bench/README.md).
     const sdk = path.join(ROOT, 'oap-sdk');
     if (!fs.existsSync(path.join(sdk, 'index.js'))) {
@@ -495,26 +523,49 @@ function build() {
         fs.writeFileSync(path.join(sdk, 'index.js'), "'use strict';\n// BENCH_STUB: stands in for BMW's oap-sdk so kit/tools/build.py runs on the Mac. Never ship this.\nthrow new Error('BENCH_STUB oap-sdk');\n");
         fs.writeFileSync(path.join(sdk, 'package.json'), JSON.stringify({ name: 'oap-sdk', version: '0.0.0-bench-stub', main: 'index.js' }) + '\n');
     }
-    try {
-        const out = execFileSync('python3', [path.join(ROOT, 'kit', 'tools', 'build.py'), APP_ID], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
-        String(out).split('\n').filter(Boolean).forEach((ln) => log('info', 'build: ' + ln.trim()));
-        return true;
-    } catch (e) {
-        log('error', 'build failed: ' + String(e.stderr || e.message).trim());
-        return false;
-    }
+}
+
+function build(done) {
+    sdkStub();
+    building = true;
+    const since = Date.now();
+    buildEv = { t: 'build', state: 'building', since };
+    send(buildEv);
+    execFile('python3', [path.join(ROOT, 'kit', 'tools', 'build.py'), APP_ID], { cwd: ROOT, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+        building = false;
+        String(stdout || '').split('\n').filter(Boolean).forEach((ln) => log('info', 'build: ' + ln.trim()));
+        const ms = Date.now() - since;
+        if (err) {
+            const why = String(stderr || '').trim() || String(err.message || err);
+            log('error', 'build failed: ' + why);
+            buildEv = { t: 'build', state: 'failed', since, ms, error: why.slice(-4000) };
+        } else buildEv = { t: 'build', state: 'ok', since, ms };
+        send(buildEv);
+        done(!err);
+    });
 }
 
 function startApp() {
     try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) { /* there */ }
     send(helloMsg());
-    if (!build()) { send({ t: 'app', state: 'stopped' }); return; }
-    const opts = { cwd: DATA_DIR, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: Object.assign({}, process.env, { HUD_CLUSTER_SOCKET: SOCK }) };
+    if (building) { buildAgain = true; return; }
+    build((ok) => {
+        if (buildAgain) { buildAgain = false; startApp(); return; }   // something changed during the build
+        if (child || dying) return;
+        if (!ok) { send({ t: 'app', state: 'stopped' }); return; }
+        forkApp();
+    });
+}
+
+function forkApp() {
+    if (studio) studio.beforeFork();
+    const env = Object.assign({}, process.env, { HUD_CLUSTER_SOCKET: SOCK }, studio ? studio.forkEnv() : {});
+    const opts = { cwd: DATA_DIR, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env };
     if (APP_NODE) opts.execPath = APP_NODE;
     child = fork(path.join(__dirname, 'run-app.js'), [STAGE, DATA_DIR], opts);
     const c = child;
-    if (drive.value !== null) c.send(drive);
-    if (fakeNav) c.send(fakeNav);
+    if (state.drive.value !== null) c.send(state.drive);
+    if (state.fakeNav) c.send(state.fakeNav);
     const pipe = (stream, level) => {
         let rest = '';
         stream.on('data', (d) => {
@@ -526,28 +577,33 @@ function startApp() {
     pipe(c.stdout, 'info');
     pipe(c.stderr, 'warn');
     c.on('message', (m) => {
+        if (studio && studio.onMessage(m)) return;
         if (m && m.t === 'settings') lastSettings = m;
-        if (m && m.t === 'status') { lastStatus = m; log('info', 'center screen status: ' + m.s); }
+        if (m && m.t === 'status') { if (!lastStatus || lastStatus.s !== m.s) log('info', 'center screen status: ' + m.s); lastStatus = m; }
         if (m && (m.t === 'values' || m.t === 'settings' || m.t === 'status')) send(m);
     });
     c.on('exit', (code, sig) => {
+        if (studio) studio.onExit(c);
         if (c !== child) return;
         child = null;
         send({ t: 'app', state: 'stopped' });
         if (!stopping) log('error', 'app exited (code ' + code + (sig ? ', ' + sig : '') + '); fix and save to restart');
     });
-    c.send(signals);
+    c.on('error', (e) => log('error', 'app process: ' + e.message));
+    c.send(state.signals);
     send({ t: 'app', state: 'running' });
     log('info', 'app started on ' + (APP_NODE ? APP_NODE.replace(/^.*\/(node-v[^/]+)\/.*$/, '$1') : 'node ' + process.version + ' (not the car\'s Node 8)'));
 }
 
 function restartApp(why) {
     log('info', 'restarting app: ' + why);
+    if (dying) return;                      // its exit starts the new one
     if (child) {
         const old = child;
         child = null;
+        dying = old;
         stopping = true;
-        old.once('exit', () => { stopping = false; startApp(); });
+        old.once('exit', () => { dying = null; stopping = false; startApp(); });
         old.kill('SIGTERM');
         setTimeout(() => { try { old.kill('SIGKILL'); } catch (e) { /* gone */ } }, 1500);
     } else startApp();
@@ -561,28 +617,74 @@ function restartApp(why) {
 let lastSettings = null;
 let lastStatus = null;
 
+/* ---------- Cat Clusters Studio (bench/studio/) ---------- */
+
+const security = require('./studio/lib/security');
+const pages = require('./studio/lib/pages').make(__dirname);
+// the fake Waze on Cluster, when this server set WAZE_STATUS / WAZE_CTL itself (started once the port is ours)
+const waze = OWN_WAZE ? require('./studio/lib/waze').make(__dirname, WAZE_DIR, log) : null;
+const studio = APP_ID === 'cat_clusters' ? require('./studio/routes')({
+    ROOT, DATA_DIR, PORT, APP_ID, BENCH_DIR: __dirname, log, send, state, waze,
+    child: () => child,
+    sceneChanged: () => sceneChanged(),
+    restartApp: (why) => restartApp(why),
+    settings: () => lastSettings,
+    build: () => buildEv,
+}) : null;
+
 /* ---------- HTTP ---------- */
 
-function body(req) {
-    return new Promise((resolve) => {
-        let s = '';
-        req.on('data', (d) => { s += d; if (s.length > 1e5) req.destroy(); });
-        req.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch (e) { resolve({}); } });
+/** The body of a POST as JSON: the legacy routes keep their leniency (empty or unparsable: {}). */
+const lenient = (b) => (b && typeof b === 'object' && !Array.isArray(b) ? b : {});
+
+// No request may take the bench down: an exception in a handler answers 500 and is logged (a page on another site
+// could otherwise kill it with <img src="http://localhost:8078/px?key=%">).
+const web = http.createServer((req, res) => {
+    handleWeb(req, res).catch((e) => {
+        log('error', 'http ' + req.method + ' ' + String(req.url).split('?')[0] + ': ' + (e && e.message || e));
+        try { if (!res.headersSent) res.writeHead(500); res.end(); } catch (x) { /* the socket is gone */ }
     });
+});
+
+/** A query string as an object; a malformed %-escape makes it null. */
+function parseQuery(query) {
+    const q = {};
+    try {
+        query.split('&').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) q[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); });
+    } catch (e) { return null; }
+    return q;
 }
 
-const web = http.createServer(async (req, res) => {
-    const host = (req.headers.host || '').split(':')[0];
-    if (host !== 'localhost' && host !== '127.0.0.1') { res.writeHead(403); return res.end(); }
-    const url = req.url.split('?')[0];
+async function handleWeb(req, res) {
+    // bench/studio/API.md §3, before any route: the Host, then for POST/PUT/DELETE/PATCH the Origin, Sec-Fetch-Site and
+    // Content-Type (a page on another site can't drive the bench or write files), and a body of at most 2 MiB
+    if (!security.hostOk(req)) { res.writeHead(403); return res.end(); }
+    const url = req.url.split('?')[0], query = req.url.split('?').slice(1).join('?');
+    let body;
+    if (security.isUnsafe(req.method)) {
+        const no = security.unsafeRefusal(req, PORT);
+        if (no) return security.sendError(res, no[0], no[1]);
+        const got = await security.readBody(req);
+        if (got.aborted) { try { res.destroy(); } catch (e) { /* gone */ } return; }   // the client went away mid-body
+        if (got.tooLarge) return security.sendTooLarge(req, res);
+        const parsed = security.parseJson(got.raw);
+        if (url.indexOf('/api/') === 0 && !parsed.ok) return security.sendError(res, 400, 'bad_json');
+        body = parsed.ok ? parsed.value : {};
+    }
     if (req.method === 'GET' && url === '/') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        return fs.createReadStream(path.join(__dirname, 'page.html')).pipe(res);
+        // the studio; with only=1 (tools/previews.py, headless screenshots) the engineer page as before
+        if (!studio || /(?:^|&)only=1(?:&|$)/.test(query)) return pages.engineer(res);
+        return pages.index(res);
+    }
+    if (req.method === 'GET' && url === '/engineer') return pages.engineer(res);
+    if (req.method === 'GET' && url.indexOf('/studio/') === 0) return pages.file(res, url.slice('/studio/'.length));
+    if (url.indexOf('/api/') === 0) {
+        if (!studio) return security.sendError(res, 404, 'no_studio');
+        return studio.handle(req, res, url, query, body);
     }
     if (req.method === 'GET' && url === '/px') {
-        const q = {};
-        (req.url.split('?')[1] || '').split('&').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) q[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1)); });
-        const px = pixelRect(q);
+        const q = parseQuery(query);
+        const px = q && pixelRect(q);
         if (!px) { res.writeHead(404); return res.end(); }
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' });
         return res.end(px);
@@ -598,20 +700,23 @@ const web = http.createServer(async (req, res) => {
         if (lastSettings) send(lastSettings, res);
         if (lastStatus) send(lastStatus, res);
         send({ t: 'app', state: child ? 'running' : 'stopped' }, res);
+        send(buildEv, res);
+        if (studio) studio.onConnect(res);
         return;
     }
+    const b = lenient(body);
     if (req.method === 'POST' && url === '/signals') {
-        const b = await body(req);
-        signals = { t: 'signals', mode: b.mode === 'manual' ? 'manual' : 'demo', values: b.values || {} };
-        if (child) child.send(signals);
+        state.signals = { t: 'signals', mode: b.mode === 'manual' ? 'manual' : 'demo', values: b.values && typeof b.values === 'object' ? b.values : {} };
+        if (child) child.send(state.signals);
+        if (studio) studio.legacySignals();
         sceneChanged();      // BMW's own pop-up or warning on the page's backdrop
         res.writeHead(204); return res.end();
     }
     if (req.method === 'POST' && url === '/drive') {
-        const b = await body(req);
-        drive = { t: 'drive', value: b.value === null || b.value === undefined ? null : b.value };
-        if (child) child.send(drive);
-        log('info', 'bench: drive mode ' + JSON.stringify(drive.value));
+        state.drive = { t: 'drive', value: b.value === null || b.value === undefined ? null : b.value };
+        if (child) child.send(state.drive);
+        if (studio) studio.legacyDrive(state.drive.value);
+        log('info', 'bench: drive mode ' + JSON.stringify(state.drive.value));
         res.writeHead(204); return res.end();
     }
     if (req.method === 'POST' && url === '/shift-test') {
@@ -623,15 +728,14 @@ const web = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url === '/nav') {
         // a fake route for the HUD's directions (fake-nav.js): turn, roundabout, lanes, then, uturn, off
-        const b = await body(req);
-        fakeNav = { t: 'nav', scenario: String(b.scenario || 'off') };
-        if (child) child.send(fakeNav);
-        log('info', 'bench: directions ' + fakeNav.scenario);
+        state.fakeNav = { t: 'nav', scenario: String(b.scenario || 'off') };
+        if (child) child.send(state.fakeNav);
+        if (studio) studio.legacyNav(state.fakeNav.scenario);
+        log('info', 'bench: directions ' + state.fakeNav.scenario);
         res.writeHead(204); return res.end();
     }
     if (req.method === 'POST' && url === '/demo') {
         // the page's "Play demo" / "Stop demo" button (hud.playDemo / hud.stopDemo); body { play: true | false, at: ms into the show }
-        const b = await body(req);
         if (!child) { res.writeHead(409); return res.end('app not running'); }
         child.send({ t: 'demo', play: b.play !== false, at: Number(b.at) || 0 });
         log('info', 'bench: ' + (b.play !== false ? 'play' : 'stop') + ' the demo');
@@ -643,7 +747,6 @@ const web = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url === '/cap') {
         // The layer cap, set live from the page. The app restarts so it registers its layers again under the new cap.
-        const b = await body(req);
         const n = Math.max(0, Math.floor(Number(b.cap) || 0));
         if (n !== layerCap) {
             layerCap = n;
@@ -654,30 +757,66 @@ const web = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url === '/setting') {
         // Pressed on the stub's RHMI components, as the car's settings page sends it (run-app.js).
-        const b = await body(req);
         if (!child) { res.writeHead(409); return res.end('app not running'); }
         child.send({ t: 'set', key: b.key, value: b.value });
         log('info', 'bench: setting ' + b.key + ' = ' + JSON.stringify(b.value));
         res.writeHead(204); return res.end();
     }
     res.writeHead(404); res.end();
+}
+
+/** Opens the page in the browser (macOS), unless BENCH_NO_OPEN=1. */
+function openBrowser() {
+    if (process.env.BENCH_NO_OPEN === '1' || process.platform !== 'darwin') return;
+    execFile('open', ['http://localhost:' + PORT + '/'], (e) => { if (e) log('warn', 'cannot open the browser: ' + e.message); });
+}
+
+web.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') {
+        // a second double-click: the studio already runs on this port, so just bring its page up
+        console.log('Студия уже запущена: http://localhost:' + PORT + '/ (порт ' + PORT + ' занят)');
+        try { renderServer.close(); } catch (x) { /* not listening */ }
+        try { fs.unlinkSync(SOCK); } catch (x) { /* gone */ }
+        openBrowser();
+        setTimeout(() => process.exit(0), 300);
+        return;
+    }
+    console.error('bench: web server: ' + (e && e.stack || e));
+    shutdown();
 });
 
 try { fs.unlinkSync(SOCK); } catch (e) { /* not there */ }
 renderServer.listen(SOCK, () => {
     web.listen(PORT, '127.0.0.1', () => {
         log('info', 'bench renderer on ' + SOCK);
-        log('info', 'open http://localhost:' + PORT);
+        log('info', 'open http://localhost:' + PORT + (studio ? ' (Cat Clusters Studio; the engineer page is /engineer)' : ''));
         if (layerCap) log('info', 'layer cap ' + layerCap + ' (BENCH_LAYER_CAP): layers past it get state waiting and are not drawn');
         log('info', 'the service\'s limits: ' + LAYERS_PER_CLIENT + ' layers per connection, ' + TOTAL_LAYERS + ' across every connection, pixel memory ' + (PIXEL_BYTES ? mib(PIXEL_BYTES) : 'unlimited') + ' (every image counted twice)');
+        if (waze) waze.start();
+        else log('info', 'waze: ' + (process.env.BENCH_NO_WAZE === '1' ? 'no fake Waze (BENCH_NO_WAZE=1)' : 'WAZE_STATUS / WAZE_CTL set from outside: start bench/fake-waze.js yourself'));
+        if (studio) studio.init();
         startApp();
+        openBrowser();
     });
 });
 function shutdown() {
     stopping = true;
+    if (studio) studio.stop();
     if (child) child.kill('SIGTERM');
+    if (dying) { try { dying.kill('SIGTERM'); } catch (e) { /* gone */ } }
+    if (waze) waze.stop();
     try { fs.unlinkSync(SOCK); } catch (e) { /* gone */ }
     process.exit(0);
 }
+// however the server ends (a crash included), its children go with it: run-app leaves on its own when the IPC
+// channel closes, but the fake Waze has none and would live on, fighting the next bench's fake over its files
+// (SIGKILL: run-app's own SIGTERM handler only exits, and it can't run while its event loop is stuck)
+process.on('exit', () => {
+    if (child) { try { child.kill('SIGKILL'); } catch (e) { /* gone */ } }
+    if (dying) { try { dying.kill('SIGKILL'); } catch (e) { /* gone */ } }
+    if (waze) waze.stop();
+    try { fs.unlinkSync(SOCK); } catch (e) { /* gone */ }
+});
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('SIGHUP', shutdown);

@@ -1,0 +1,4 @@
+{"id":"highway_night","title":"Трасса ночью","hint":"130 км/ч после заката: ночные цвета, музыка, полосы","order":4,
+ "signals":{"speed":{"wave":"sine","min":125,"max":135,"period":10000},"rpm":{"wave":"sine","min":2300,"max":2500,"period":10000},"gear":8,"oil":100,"coolant":90,"boost":0.4,"torque":180,"fuelL":45,"range":520,"ambient":12,"tyreP":2.5,"tyreT":32,
+   "gLat":{"wave":"sine","min":-0.08,"max":0.08,"period":12000},"gLong":0,"program":""},
+ "drive":"comfort","night":true,"music":true,"nav":"lanes","alert":"off"}

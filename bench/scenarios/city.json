@@ -1,0 +1,4 @@
+{"id":"city","title":"Город","hint":"50 км/ч, музыка и поворот навигации через 450 м","order":3,
+ "signals":{"rpm":1900,"speed":50,"gear":3,"oil":98,"coolant":90,"boost":0.2,"torque":120,"fuelL":30,"range":260,"ambient":18,"tyreP":2.4,"tyreT":28,
+   "gLat":{"wave":"sine","min":-0.15,"max":0.15,"period":8000},"gLong":{"wave":"sine","min":-0.1,"max":0.1,"period":8000,"phase":0.25},"program":""},
+ "drive":"comfort","music":true,"nav":"turn","alert":"off"}

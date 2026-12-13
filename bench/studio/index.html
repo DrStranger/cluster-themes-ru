@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cat Clusters Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/studio/studio.css">
+<script type="module" src="/studio/main.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>Cat Clusters Studio</h1>
+  <span id="buildPill" class="pill">Подключаемся…</span>
+  <span class="grow"></span>
+  <button id="restartBtn" title="Собрать и запустить приложение заново">Перезапустить</button>
+  <a class="btn-link" href="/engineer" title="Прежняя страница стенда: все настройки, ползунки сигналов, слои">Инженерный режим</a>
+</header>
+<div id="editBar" class="editbar" hidden></div>
+<main>
+  <div id="displays" class="displays"></div>
+  <aside id="side">
+    <section class="panel simple-only">
+      <h2>Ситуация</h2>
+      <div id="situations" class="sit-grid"></div>
+      <p id="sitNote" class="hint"></p>
+    </section>
+    <section class="panel simple-only">
+      <h2>Поверх ситуации</h2>
+      <div id="toggles" class="toggles"></div>
+    </section>
+    <section class="panel simple-only">
+      <h2>Показы</h2>
+      <div class="shows">
+        <button id="demoBtn" class="big">Демо-показ 60 с</button>
+        <button id="shiftBtn" class="big">Шифт-лампа</button>
+      </div>
+      <p id="showNote" class="hint"></p>
+    </section>
+    <section id="inspector" class="panel edit-only"></section>
+  </aside>
+</main>
+<div id="toasts" class="toasts"></div>
+</body>
+</html>

@@ -1,0 +1,3 @@
+{"id":"pictures","title":"Как на картинках","hint":"Те же цифры, что на картинках тем: 3-я передача, 98 км/ч, 4200 об/мин","order":1,"default":true,
+ "signals":{"rpm":4200,"speed":98,"gear":3,"oil":95,"coolant":90,"boost":1.1,"torque":290,"fuelL":38,"range":310,"ambient":18,"tyreP":2.4,"tyreT":30,"gLat":0.42,"gLong":-0.3,"program":""},
+ "drive":"comfort","night":false,"music":{"title":"Demo Song","artist":"Artist Name","elapsed":83,"total":250,"moving":false},"nav":"off","map":false,"alert":"off"}

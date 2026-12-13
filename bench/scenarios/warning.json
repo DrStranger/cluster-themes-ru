@@ -1,0 +1,3 @@
+{"id":"warning","title":"Предупреждение","hint":"Жёлтое сообщение Check Control и красное «Машина впереди»","order":6,
+ "signals":{"speed":60,"rpm":2000,"gear":4,"oil":98,"coolant":90,"boost":0.3,"torque":150,"gLat":0,"gLong":-0.2,"program":""},
+ "alert":"both"}

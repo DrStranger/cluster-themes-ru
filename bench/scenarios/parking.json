@@ -1,0 +1,3 @@
+{"id":"parking","title":"Стоянка","hint":"Машина стоит: P, холостой ход, мотор ещё холодный","order":2,
+ "signals":{"rpm":750,"speed":0,"gear":0,"oil":60,"coolant":70,"boost":0,"torque":25,"fuelL":38,"range":310,"ambient":18,"tyreP":2.3,"tyreT":18,"gLat":0,"gLong":0,"program":""},
+ "drive":"comfort","music":false,"nav":"off","map":false,"alert":"off"}

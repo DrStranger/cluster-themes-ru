@@ -1,0 +1,5 @@
+{"id":"track","title":"Трек","hint":"Sport: обороты до отсечки, шифт-лампы, G-метр","order":5,
+ "signals":{"speed":{"wave":"sine","min":110,"max":150,"period":6000},"rpm":{"wave":"saw","min":4500,"max":6900,"period":3000},"gear":{"wave":"steps","values":[3,4],"min":3,"max":4,"period":6000},
+   "oil":108,"coolant":96,"boost":1.4,"torque":480,"fuelL":40,"range":300,"ambient":22,"tyreP":2.6,"tyreT":45,
+   "gLat":{"wave":"sine","min":-0.8,"max":0.8,"period":6000},"gLong":{"wave":"sine","min":-0.9,"max":0.35,"period":6000,"phase":0.25},"program":"S"},
+ "drive":"sport","nav":"off","alert":"off"}
