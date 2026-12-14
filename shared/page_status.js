@@ -17,7 +17,7 @@
  * map in the theme (amber), 6 all well (green), or BMW's own on both (grey).
  *
  * checks.json: { onMigrated, mirrorDone, mirrorAskedAt, mirrorNoRemind, probeDone, probeNoRemind, positionSeen,
- * f40Asked, calPrev }. /run is emptied at every start of the head unit, so what was done is kept here.
+ * f40Asked, f40EngineAsked, track6Migrated, calPrev }. /run is emptied at every start of the head unit, so what was done is kept here.
  * The one-time migration (ui_spec 3.8): an engine whose theme was "Off" with byMode off gets on = false and its
  * theme back to the default (track / daily), so the on / off switch says what the driver chose.
  * Plain Node 8 (the car's 8.16.2).
@@ -25,9 +25,15 @@
 const fs = require('fs');
 const path = require('path');
 const PT = require('./page_text');
+const sensors = require('./sensors');
 
 const L = PT.L;
 const DEBOUNCE_MS = 5000;        // the HUD waiting for the car: said once it has waited this long
+// app.json's defaults (an X3 M40i: 65 L, the B58's 500 Nm / 285 kW and 7,000 rpm) and what the F40 question sets
+const F40_X3 = { tankLitres: 65, engineNm: 500, engineKw: 285, redline: 7000 };
+const F40_M135I = { tankLitres: 50, engineNm: 450, engineKw: 225, redline: 6500 };
+// Track's six cells (0.27.0): what fills a new cell that would show a sensor twice, the old three first
+const TRACK6_FILL = ['oil', 'coolant', 'boost', 'intake', 'gearboxOil', 'rearAxleTemp', 'oilPressure', 'chargeAirTemp', 'torque', 'power'];
 
 class PageStatus {
     constructor(page) {
@@ -44,6 +50,7 @@ class PageStatus {
     start() {
         this.load();
         this.migrate();
+        this.migrateTrack6();
     }
 
     load() {
@@ -86,6 +93,33 @@ class PageStatus {
         this.save();
     }
 
+    /**
+     * 0.27.0, once: Track's right column went from three cells to six. Cells 1-3 are the old three rows (the left
+     * column now), so a pick stays where it was; 4-6 are new. A new cell whose default a picked cell already shows
+     * (cell 3 picked to intake, cell 4's default) gets the first of TRACK6_FILL that no cell shows: what a pick had
+     * replaced comes back first (boost), then the rest. A data folder's own track.json without six cells is left alone.
+     */
+    migrateTrack6() {
+        if (this.data.track6Migrated) return;
+        const c = this.p.E.cluster, h = c && c.hud;
+        if (!h || !h.slotsOf || !h.setSlot || !h.slotSensor) return;          // the cluster did not start: next time
+        const slots = h.slotsOf('track'), picks = (h.slotPicks && h.slotPicks.track) || {};
+        if (slots.length === 6 && ['1', '2', '3'].some((id) => picks[id])) {
+            const shown = slots.map((s) => (h.slotSensor('track', s.id, slots, true) || {}).id);
+            slots.forEach((s, i) => {
+                if (['4', '5', '6'].indexOf(s.id) < 0 || picks[s.id]) return;
+                if (shown.filter((x, j) => j !== i && x === shown[i]).length === 0) return;
+                const fill = TRACK6_FILL.find((id) => shown.indexOf(id) < 0 && sensors.get(id));
+                if (!fill) return;
+                this.p.ctx.log.info('page: Track has six cells now; cell ' + s.id + ' showed ' + shown[i] + ' twice, now ' + fill);
+                h.setSlot('track', s.id, fill);
+                shown[i] = fill;
+            });
+        }
+        this.data.track6Migrated = new Date().toISOString();
+        this.save();
+    }
+
     /* ---------------- the CarPlay mirror helper (block A, T1) ---------------- */
     mirror() {
         let mp = null;
@@ -116,11 +150,19 @@ class PageStatus {
         }
         return this.sizeReset;
     }
+    /**
+     * The F40 question (T4): an F-series HUD (480x240) while something is still at the X3 M40i's defaults (the 65 L
+     * tank, no badge, the B58's 500 Nm / 285 kW, the 7,000 rpm cut-off). Asked once (f40Asked). Before 0.27.0 the
+     * question set only the tank and the badge: asked once more (f40EngineAsked) while the engine is still the B58's.
+     */
     f40() {
         const p = this.p, c = p.E.cluster, h = p.E.hud;
-        if (!c || !c.hud || !h || !h.hud || this.data.f40Asked) return false;
+        if (!c || !c.hud || !h || !h.hud || this.data.f40EngineAsked) return false;
         const sz = h.hud.size;
-        return !!(Array.isArray(sz) && sz[0] === 480 && sz[1] === 240 && p.sget('tankLitres') === 65 && p.get(c, 'badge') === 'none');
+        if (!(Array.isArray(sz) && sz[0] === 480 && sz[1] === 240)) return false;
+        const engineX3 = p.sget('engineNm') === F40_X3.engineNm && p.sget('engineKw') === F40_X3.engineKw;
+        if (this.data.f40Asked) return engineX3;
+        return engineX3 || p.sget('tankLitres') === F40_X3.tankLitres || p.get(c, 'badge') === 'none' || p.sget('redline') === F40_X3.redline;
     }
     tasks() {
         const p = this.p, c = p.E.cluster, h = p.E.hud, out = [];
@@ -137,25 +179,41 @@ class PageStatus {
                 out.push({ id: 'T3', text: L('Check where the HUD is on the windscreen: it was put back in the centre'), run: () => p.open({ v: 'position' }) });
             }
         }
-        if (this.f40()) out.push({ id: 'T4', text: L('Is this a BMW M135i (F40)? Set a 50 L tank and the badge'), run: () => this.askF40() });
+        if (this.f40()) out.push({ id: 'T4', text: L('Is this a BMW M135i (F40)? Set the tank, badge, engine and cut-off'), run: () => this.askF40() });
         return out;
     }
     pending() { return this.tasks().filter((t) => t.id === 'T1' || t.id === 'T2').length; }
 
+    /**
+     * The F40 M135i's numbers (ADAC: 225 kW at 5,000 rpm, 450 Nm from 1,750 rpm, a 50 L tank; the B48 engine). The
+     * cut-off goes to 6,500 only from the B58's default 7,000 (a cut-off the driver picked stays): BMW gives no B48
+     * figure, so the question asks to check it against the stock rev counter; earlier lights are the safe side.
+     */
     askF40() {
         const p = this.p;
+        const cut = p.sitem('redline') && p.sget('redline') === F40_X3.redline;
+        const nm = F40_M135I.engineNm, kw = F40_M135I.engineKw;
         p.ask({
             title: L('Is this a BMW M135i (F40)?'),
-            lines: [L('I will set a 50 L tank and the M135i badge on the cluster. The cut-off stays: check it against the stock rev counter.')],
+            lines: [cut
+                ? L('I will set a 50 L tank, the M135i badge, {0} Nm and {1} kW for the engine and a {2} rpm cut-off. Check the cut-off against the stock rev counter.', nm, kw, PT.int(F40_M135I.redline))
+                : L('I will set a 50 L tank, the M135i badge and {0} Nm and {1} kW for the engine. The cut-off stays at {2} rpm: check it against the stock rev counter.', nm, kw, PT.int(p.sget('redline')))],
             yes: L('Yes, set it'), no: L('No'),
             run: () => {
-                p.sset('tankLitres', 50);
+                p.sset('tankLitres', F40_M135I.tankLitres);
                 const c = p.E.cluster;
                 if (c && p.get(c, 'badge') === 'none') p.set(c, 'badge', 'M135i');
-                this.mark('f40Asked');
+                if (p.sitem('engineNm')) p.sset('engineNm', nm);
+                if (p.sitem('engineKw')) p.sset('engineKw', kw);
+                if (cut) p.sset('redline', F40_M135I.redline);
+                this.answered();
             },
-            onNo: () => this.mark('f40Asked'),
+            onNo: () => this.answered(),
         });
+    }
+    answered() {
+        if (!this.data.f40Asked) this.data.f40Asked = new Date().toISOString();
+        this.mark('f40EngineAsked');
     }
 
     /* ---------------- the phrase ---------------- */

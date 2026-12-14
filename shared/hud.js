@@ -133,6 +133,8 @@
  *             bar, rpm), "segments" (20), "gap" px (4), "vertical": true fills upward; "colors" [3 roles] lit below
  *             "at"[0] / up to "at"[1] / past it (fractions of the bar), "trackColor" (track); "peak": ms (true = 3 s)
  *             holds the highest segment lit in "peakColor" (fg). arc takes "peak" too: a dot on the stroke.
+ *             "slot": the bar of whatever sensor that readout slot shows (TILE_BAR's range); with "zones": "sensor" its
+ *             colours and "at" too (SLOT_ZONES, Track's cells), else the layout's (Dyno).
  *   gmeter    effect layer (shaders.js gmeter): a G-meter: a bezel, rings every 0.25 g (0.5 g past 1.2 g) out to the
  *             setting "gRange" (1.2 g; the layout's "max" only when the setting is missing), the grip envelope (the
  *             furthest g this drive in 48 directions, role "envColor", fg), a trail of the last "gTrail" seconds (2;
@@ -259,6 +261,12 @@
  * {{intake}} (intake air, from the engine unit: app.json config.dme.intake) {{boostPeak}} (the highest boost since the last
  * 0-60 run started) {{avgSpeed}} (average moving speed this drive, from its first minute) {{run}} (the 0-60 clock running, else the last time, s) {{runBest}} {{runState}} (READY / GO / DONE)
  * {{runLabel}} (0-60 MPH, 0-100 KM/H): runs.js. {{warm}}: WARMING UP while the oil is under 80 C, then ENGINE WARM.
+ * 0.27.0's readouts (sensors.js, a readout slot or the token; '--' without a value, plausible numbers on demo data):
+ * {{gearboxOil}} {{rearAxleTemp}} {{chargeAirTemp}} {{exhaustTemp}} {{radiatorOutTemp}} (temperature unit), {{oilPressure}}
+ * {{fuelRail}} {{brakePressure}} {{boostTarget}} (pressure unit), {{rearTorque}} (Nm / lb-ft), {{xdriveClutchLoad}} {{awdSplit}}
+ * (%), {{revLimit}} (rpm), {{batteryVoltage}} (V), {{oilLevel}} (litres above the minimum), {{ignitionTiming}} {{knockRetard}}
+ * (deg), {{lambda}}: read from the car's units only while shown (_startDme, kit/dids.js DidPoller), or the head unit's own.
+ * {{speed}} / {{speed2}} paint at each of the car's samples (_speedNow, _speedHold, speedLead), not on the tick.
  * {{badge}}: the model picked on the Badge tab (badges.js), "BMW X3 M40i" with the lettering on, '' for none.
  * Warnings: a text showing oil, coolant or boost (a {{oil}} / {{coolant}} / {{boost}} token, or a readout slot with that
  * sensor) flashes in the shift red while the value is over "warnOil" / "warnCoolant" (C) / "warnBoost" (bar); 0 = off.
@@ -334,6 +342,20 @@ const SHEET_AREA_FRAC = 4;       // the first sheet size limit: 1/4 of the targe
 const TICK_MS = 50;              // 20 Hz: shift bar and gauges
 const TEXT_MS = 200;             // text re-draws at most 5 times a second (what BMW's own readouts do)
 const TEXT_CHECK_MS = 100;       // an unchanged text is resolved again this often, not on every 50 ms tick
+// The speed readouts (Dec 2026, 0.27.0: BMW's own HUD showed the speed sooner than our cluster): painted as each of the
+// car's speed samples arrives (_speedNow), not on the next tick, at most SPEED_TEXT_MS apart whatever the layout's "rate"
+// says (the car sends about every 100 ms); SPEED_SLOW_MS for a big number (a change over SPEED_BIG_BYTES) while
+// cluster-render's upload cap is under BUDGET_LOW_KB. A whole number turning back needs SPEED_REVERSE_KMH past the half,
+// or SPEED_REVERSE_MS held (_speedHold: no flicker between 59 and 60 at a steady 59.5, no lag while speeding up or braking).
+const SPEED_TEXT_MS = 90, SPEED_SLOW_MS = 200, BUDGET_LOW_KB = 3000, SPEED_BIG_BYTES = 65536;
+const SPEED_REVERSE_KMH = 0.3, SPEED_REVERSE_MS = 1000;
+// the lead (speedLead): ms ahead, |a| band in m/s^2, from km/h, at most km/h either way, only while the car's samples are
+// this far apart (median) and the last one this fresh. SPEED_LEAD_MS 0: OFF (Dec 14 2026). Switched on at 100 ms the
+// number went back while speeding up (a gear change drops the slope under the band: 91 -> 89 with the car still
+// faster) and stood 1 km/h over the car's top speed after a sudden lift; to be decided from a car's log ("signals, last
+// minute while moving": how often the speed really comes) and with a lead that fades out, never one that snaps off.
+const SPEED_LEAD_MS = 0, SPEED_LEAD_MIN_A = 1.5, SPEED_LEAD_MAX_A = 12, SPEED_LEAD_MIN_KMH = 10, SPEED_LEAD_MAX_KMH = 2;
+const SPEED_LEAD_SLOW_GAP_MS = 70, SPEED_LEAD_MAX_AGE_MS = 300;
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
 // a plug-in hybrid's eDrive mode (issue #31; the idea from FDX100's KurdBimmer Themes): its own theme when the driver
@@ -343,7 +365,7 @@ const TYRE_CORNERS = ['FL', 'FR', 'RL', 'RR'];
 // the HUD's place (the page's Position tab): settings that move / scale the layers already there, no rebuild
 const PLACE_KEYS = ['hudX', 'hudY', 'hudScale'];
 // settings that only change what a text shows (the next tick paints it), no rebuild
-const LIVE_KEYS = ['warnOil', 'warnCoolant', 'warnBoost', 'badge', 'badgeBMW', 'gFlipLat', 'gFlipLong', 'gRange', 'gTrail'];
+const LIVE_KEYS = ['warnOil', 'warnCoolant', 'warnBoost', 'badge', 'badgeBMW', 'gFlipLat', 'gFlipLong', 'gRange', 'gTrail', 'engineNm', 'engineKw'];
 // g (after cauliflowermossgrape's G-Force, MIT, idea only): a sample over G_BAD is a bad reading, not a corner;
 // the rest are averaged over G_AVG_MS so kerbs and potholes don't throw the dot about
 const G_BAD = 3;
@@ -366,7 +388,43 @@ const TILE_BAR = {
     ambient: { raw: 'ambient', min: -20, max: 45 }, gLat: { raw: 'gLat', min: 0, max: 1.2, z: 1, abs: true },
     gLong: { raw: 'gLong', min: 0, max: 1.2, z: 1, abs: true }, fuel: { raw: 'fuel', min: 0, max: 1 },
     range: { raw: 'range', min: 0, max: 700 }, hvSoc: { raw: 'hvSoc', min: 0, max: 100 },
+    // 0.27.0's readouts (sensors.js POLL, _sensor)
+    gearboxOil: { raw: 'gearboxOil', min: 40, max: 130, z: 1 }, rearAxleTemp: { raw: 'rearAxleTemp', min: 20, max: 120, z: 1 },
+    chargeAirTemp: { raw: 'chargeAirTemp', min: 0, max: 80, z: 1 }, exhaustTemp: { raw: 'exhaustTemp', min: 200, max: 1000, z: 1 },
+    radiatorOutTemp: { raw: 'radiatorOutTemp', min: 20, max: 110 }, oilPressure: { raw: 'oilPressure', min: 0, max: 6 },
+    oilLevel: { raw: 'oilLevel', min: 0, max: 1.5 }, batteryVoltage: { raw: 'batteryVoltage', min: 11, max: 15 },
+    boostTarget: { raw: 'boostTarget', min: 0, max: 1.6 }, ignitionTiming: { raw: 'ignitionTiming', min: 0, max: 40 },
+    knockRetard: { raw: 'knockRetard', min: 0, max: 6, z: 1 }, revLimit: { raw: 'revLimit', min: 3000, max: 7000 },
+    fuelRail: { raw: 'fuelRail', min: 0, max: 350 }, lambda: { raw: 'lambda', min: 0.7, max: 1.3 },
+    brakePressure: { raw: 'brakePressure', min: 0, max: 150 }, rearTorque: { raw: 'rearTorque', min: 0, max: 1500, z: 1 },
+    xdriveClutchLoad: { raw: 'xdriveClutchLoad', min: 0, max: 100, z: 1 }, awdSplit: { raw: 'awdSplit', min: 0, max: 50 },
 };
+// a cell's bar coloured for the sensor its slot shows now (a meter with "zones": "sensor", Track's cells; Dec 14 2026):
+// its colours below lo / up to hi / past hi, lo and hi in the sensor's own units (C, bar) on TILE_BAR's min..max, hi the
+// warning setting where there is one and it is on. A sensor not here: one plain colour, so a normal reading of another
+// sensor (14.3 V, an allowed 6,500 rpm, 5 bar of oil pressure, 13 % of xDrive clutch load) is never red nor "cold" blue.
+// Before, the colours and where they changed stayed those of the cell's default sensor.
+const SLOT_ZONES = {
+    oil: { c: [VERDICT.COLD, 'fg', 'hot'], lo: 80, hi: 130, warn: 'warnOil' },
+    coolant: { c: [VERDICT.COLD, 'fg', 'hot'], lo: 60, hi: 115, warn: 'warnCoolant' },
+    boost: { c: ['fg', 'head', 'hot'], lo: 0.96, hi: 1.44, warn: 'warnBoost' },
+    intake: { c: ['fg', 'fg', 'hot'], lo: 60, hi: 60 },
+    chargeAirTemp: { c: ['fg', 'fg', 'hot'], lo: 60, hi: 60 },
+    gearboxOil: { c: [VERDICT.COLD, 'fg', 'hot'], lo: 60, hi: 120 },
+    rearAxleTemp: { c: [VERDICT.COLD, 'fg', 'hot'], lo: 40, hi: 100 },
+};
+// 0.27.0's readouts: how each value is written ('temp' whole degrees in the temperature unit, 'bar1' / 'bar0' bar with 1 / 0
+// decimals or whole psi, 'boost' as {{boost}}, 'nm' whole Nm or lb-ft by the units, 'int', 'f1', 'f2' decimals), and
+// how long a value from the diagnostics stays good (ms; the head unit's own as noted at _sensor)
+const SENS_FMT = {
+    gearboxOil: 'temp', rearAxleTemp: 'temp', chargeAirTemp: 'temp', exhaustTemp: 'temp', radiatorOutTemp: 'temp',
+    oilPressure: 'bar1', fuelRail: 'bar0', brakePressure: 'bar0', boostTarget: 'boost', rearTorque: 'nm', xdriveClutchLoad: 'int',
+    awdSplit: 'int', revLimit: 'int', batteryVoltage: 'f1', oilLevel: 'f1', ignitionTiming: 'f1', knockRetard: 'f1', lambda: 'f2',
+};
+const SENS_IDS = Object.keys(SENS_FMT);
+const SENS_RE = new RegExp('\\b(' + SENS_IDS.join('|') + ')\\b', 'g');   // _setNeeds: which of them a layout shows
+const BDS_FRESH_MS = 30000;      // BasicDataSet's gearbox oil / split: kept this long after the last value
+const BDS_SPLIT_OK = { 2: true, 10: true, SIGNALWERT_IST_GUELTIG: true, SIGNALWERT_IST_GUELTIG__REKALIBRIERUNGSBEDARF: true };
 const TILE_MAX = 14;       // half a flash: red, then the normal colour
 // widgets that show the shift cue (the reaction time is learned only while one of them is drawn)
 const MVIEW_RPM = 8000;            // the M view theme's rev scale: 0..8
@@ -374,6 +432,10 @@ const MVIEW_SPEED = { us: 200, metric: 330 };
 const VDASH_RPM = 8000;            // the Vector theme's rev counter: 0..8
 const MEDIA_IF = 'de.bmw.infotainment.hmi.hmimediastate.HmiMediaState';   // the head unit's now playing (front)
 const MEDIA_TYPES = { 1: 'ARTIST', 2: 'ALBUM', 3: 'TITLE' };
+// CarPlay's player (its own item: the song's title, artist, album): HmiMediaState carries only the artist and the album
+// for CarPlay. currentItemMetadata is a list of { key, value }, key a number or a name, value a union ({ stringValue })
+const MEDIA_PLAYER_IF = 'de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer';
+const MEDIA_KEYS = { 3: 'TITLE', 5: 'ARTIST', 7: 'ALBUM' };
 // what the head unit says when nothing plays (English and Russian menus): no track
 const MEDIA_NONE = /^(no (active )?entertainment source|no media( playing| source)?|no source|no device connected|нет (активного |доступного )?(источника|устройства)( развлечений)?|источник не (выбран|подключ[её]н))$/i;
 /** A song's text for the baked fonts: accents dropped from Latin letters, curly quotes and dashes made plain, Russian,
@@ -388,6 +450,49 @@ function mediaText(v) {
     t = t.replace(MEDIA_LATIN_RUN, (s) => { try { return s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { return s; } });
     return t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d\u00ab\u00bb]/g, '"')
         .replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/\s+/g, ' ').replace(MEDIA_KEEP, '').replace(/\s+/g, ' ').trim();
+}
+/** A player's current item (MediaPlayer currentItemMetadata) as { title, artist, album, keys }; null without a list. */
+function mediaItem(v) {
+    const list = Array.isArray(v) ? v : v && Array.isArray(v.metadata) ? v.metadata : null;
+    if (!list) return null;
+    const out = { title: '', artist: '', album: '', keys: [] };
+    const str = (x, d) => {
+        if (typeof x === 'string') return x;
+        if (!x || typeof x !== 'object' || d > 2 || ArrayBuffer.isView(x)) return '';
+        if (typeof x.stringValue === 'string') return x.stringValue;
+        for (const k of Object.keys(x)) { const t = str(x[k], d + 1); if (t) return t; }
+        return '';
+    };
+    list.forEach((e) => {
+        if (!e || typeof e !== 'object' || e.key === undefined) return;
+        let k = e.key;
+        if (k && typeof k === 'object') k = k.name !== undefined ? k.name : k.value;
+        const name = MEDIA_KEYS[k] || String(k).toUpperCase();
+        if (out.keys.length < 12) out.keys.push(String(k));
+        const f = name.toLowerCase();
+        if ((f === 'title' || f === 'artist' || f === 'album') && !out[f]) out[f] = str(e.value, 0);
+    });
+    return out;
+}
+/**
+ * The speed shown a little ahead of the car's last sample while it speeds up or brakes hard: a x SPEED_LEAD_MS in km/h to
+ * add, a the slope of the samples themselves (car.js speedInfo: no accelerometer bias, no road slope in it), so its error
+ * is at most the change of a within SPEED_LEAD_MS and never adds up (each sample starts again). 0 (none) unless: the
+ * car's own samples (the caller leaves demo data out), SPEED_LEAD_MIN_KMH or more, not in reverse, the last sample at
+ * most SPEED_LEAD_MAX_AGE_MS old, the car sending slowly (median gap SPEED_LEAD_SLOW_GAP_MS or more: a car that sends
+ * 40 times a second needs none), |a| from SPEED_LEAD_MIN_A to SPEED_LEAD_MAX_A m/s^2 (more is a bad reading). At most
+ * SPEED_LEAD_MAX_KMH either way, never below 0 km/h. info: { v, age, a (km/h per s), gapMs }; ms: how far ahead
+ * (SPEED_LEAD_MS when left out: 0, off for now, see there).
+ */
+function speedLead(info, reverse, ms) {
+    const ahead = ms === undefined ? SPEED_LEAD_MS : ms;
+    if (!(ahead > 0)) return 0;
+    if (!info || reverse || !isNum(info.v) || !isNum(info.a) || !isNum(info.gapMs) || !isNum(info.age)) return 0;
+    if (info.v < SPEED_LEAD_MIN_KMH || info.age > SPEED_LEAD_MAX_AGE_MS || info.gapMs < SPEED_LEAD_SLOW_GAP_MS) return 0;
+    const ms2 = Math.abs(info.a) / 3.6;
+    if (ms2 < SPEED_LEAD_MIN_A || ms2 > SPEED_LEAD_MAX_A) return 0;
+    const lead = Math.max(-SPEED_LEAD_MAX_KMH, Math.min(SPEED_LEAD_MAX_KMH, info.a * ahead / 1000));
+    return Math.max(-info.v, lead);
 }
 /** Seconds as m:ss. */
 function clockOf(sec) { const t = Math.max(0, Math.floor(sec)); return Math.floor(t / 60) + ':' + ('0' + (t % 60)).slice(-2); }   // its speed scale: 0..200 mph by 20, 0..330 km/h by 30 (linear)
@@ -418,6 +523,9 @@ const HV_SOC = { ecu: 0x07, did: 'DDBC', bytes: 2, at: 0, factor: 0.1, offset: 0
 const FUEL_OBD = { obd: '2F', bytes: 1, at: 0, factor: 100 / 255, offset: 0, min: 0, max: 100, timeoutMs: 1000 };
 const FUEL_EVERY_MS = 10000, FUEL_RETRY_MS = 300000, FUEL_STALE_MS = 60000;
 const HV_EVERY_MS = 5000, HV_RETRY_MS = 60000, HV_STALE_MS = 20000;
+// the engine-unit poller's pace (_startDme): one round of asks at most this often; the engine's allowed maximum while
+// the oil is cold and no readout shows it, this often (for the log)
+const POLL_TICK_MS = 400, REV_COLD_MS = 10000;
 // BMW's speed scale: even steps to 120 mph (180 km/h), then wider ones to 200 mph (320 km/h)
 const SPEED_SCALE = { us: [0, 20, 40, 60, 80, 100, 120, 160, 200], metric: [0, 30, 60, 90, 120, 150, 180, 250, 320] };
 /** speed (display unit) -> 0..1 along a scale of evenly spaced labels */
@@ -691,7 +799,7 @@ class HudApp {
         if (sensorId) m[id] = sensorId; else delete m[id];
         if (!Object.keys(m).length) delete this.slotPicks[layout];
         try { fs.writeFileSync(this.slotsFile, JSON.stringify(this.slotPicks, null, 1)); } catch (e) { this.log.warn('slots: cannot save ' + this.slotsFile + ' (' + e.message + ')'); }
-        this.widgets.forEach((x) => { x.last = null; });       // the slot texts paint again on the next tick
+        this.widgets.forEach((x) => { x.last = null; x.instant = undefined; });   // the slot texts paint again on the next tick (and which show the speed)
         if (layout === this.activeName && this.shownW) this._setNeeds(this.shownW);
     }
     /** needsBoost / needsIntake from the widgets shown: their own text and the sensors their readout slots show
@@ -704,10 +812,22 @@ class HudApp {
             if (sn) ids.push(sn.id);
         }));
         const j = JSON.stringify(shown) + ' ' + ids.join(' ');
-        this.needsBoost = /boost/.test(j);
+        this.needsBoost = /boost(?!Target)/.test(j);
         this.needsIntake = /intake/.test(j);
         this.needsHv = /hvSoc/.test(j);
-        this.needsFuel = /fuel/i.test(j);
+        this.needsFuel = /fuel(?!Rail)/i.test(j);
+        // 0.27.0's readouts: asked from the car's units only while one shows (_startDme)
+        const need = {};
+        (j.match(SENS_RE) || []).forEach((id) => { need[id] = true; });
+        this.sensNeeds = need;
+    }
+    /** Nothing shown (off, a layout that can't be drawn): no boost, intake, fuel, battery or 0.27.0 readout is asked for
+     *  (before Dec 14 2026 the readouts' needs stayed from the last layout and the gearbox and xDrive units were still
+     *  asked while BMW's own cluster showed, Maps on cluster had it or the car was switching off). */
+    _clearNeeds() {
+        this.shownW = null;
+        this.needsBoost = false; this.needsIntake = false; this.needsHv = false; this.needsFuel = false;
+        this.sensNeeds = {};
     }
     /** A sensor's value now, as its slot shows it ('--' without one). */
     sensorValue(sn) { return sn ? this._token(sn.tok) : '--'; }
@@ -921,14 +1041,23 @@ class HudApp {
             extra['de.bmw.infotainment.KombiIF'].statusMenuCCMessage = (v) => this.alerts.cc(v);
             extra['de.bmw.infotainment.displaydataserver.DisplayDataServer'] = { functionalLibraryData: (v) => this.alerts.assist(v) };
         }
-        // now playing (the Vector layouts' music panel): the head unit's own media state, front screen only. Optional
-        // (app.json): not every unit may have it, and whether CarPlay fills it is not known yet. Added last, so the
-        // one-at-a-time SOME/IP setup (signals.js) reaches every vehicle signal before it, whatever this one does
+        // the car's own values the head unit has without diagnostics (the 0.27.0 readouts, _sensor): the gearbox oil and
+        // the xDrive split (BasicDataSet, optional in app.json: some cars never fill it), the engine's allowed maximum
+        // (VehicleInformation DataPowerTrain2CRC, as the engine sends it to the cluster; the installer drops a field the
+        // unit lacks)
+        extra['de.bmw.infrastructure.analytics.BasicDataSet'] = { basicDataSet: (v) => this._basicData(v) };
+        extra['de.bmw.infrastructure.VehicleInformation'] = { DataPowerTrain2CRC: (v) => this._powerTrain2(v) };
+        // now playing (the Vector and Track music panels): the head unit's own media state, front screen only. Optional
+        // (app.json): not every unit may have it. CarPlay puts only its artist and album there (an F40, Dec 2026): the song
+        // comes from the CarPlay player's own item (MediaPlayer CarPlayMedia) or the main menu's lines (_mediaPick). Added
+        // last, so the one-at-a-time SOME/IP setup (signals.js) reaches every vehicle signal before them, whatever they do
         extra[MEDIA_IF] = {
             $instance: 'HMI_CID',        // the front screen (the unit names its instances; there is no "1")
             playerMetadata: (v) => this._mediaFeed('meta', v),
+            mainMenuMetadata: (v) => this._mediaFeed('menu', v),
             trackProgress: (v) => this._mediaFeed('progress', v),
         };
+        extra[MEDIA_PLAYER_IF] = { $instance: 'CarPlayMedia', currentItemMetadata: (v) => this._mediaFeed('player', v) };
         this.car = new Car(this.ctx, ['rpm', 'speed', 'temps', 'accel', 'gear', 'torque'], extra);
         // "Play demo": this.car becomes the show's stand-in (the car's own data unless the show plays)
         this.demo = new DemoShow(this.car, this._demoHooks(), this.log);
@@ -937,6 +1066,13 @@ class HudApp {
         this.gBuf = [];                  // [t, lat, long] of the last G_AVG_MS
         this.gSm = null;                 // { lat, long, at }: their average
         this.car.onSample((d, t) => this._gSample(d, t), () => { this.gBuf = []; this.gSm = null; this.resetG(); });
+        // the speed readouts paint as a new speed arrives (_speedNow), on the next turn: never inside the SOME/IP callback
+        this.car.onSample((d) => {
+            if (d.speed === this.speedSeen) return;
+            this.speedSeen = d.speed;
+            if (!this.speedKick) this.speedKick = setImmediate(() => { this.speedKick = null; this._guard('speed', () => this._speedNow()); });
+        });
+        this.speedHeld = {};             // _speedHold: per readout unit, the whole number shown and how it last moved
         this.resetG();
         this.score = new ShiftScore(this.car, () => ({
             redline: this.setting('redline'), shiftBefore: this.setting('shiftBefore'), coldGuard: this.setting('coldGuard'),
@@ -1030,7 +1166,14 @@ class HudApp {
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
             this._statusSoon();
         });
-        c.on('budget', (capKb, maxKb, reason) => this.log.info('budget' + tag + ' ' + capKb + '/' + maxKb + ' kb/s (' + reason + ')'));
+        c.on('budget', (capKb, maxKb, reason) => {
+            this.log.info('budget' + tag + ' ' + capKb + '/' + maxKb + ' kb/s (' + reason + ')');
+            // the lowest cap of our connections: a big speed number paints slower while it is low (_speedMs)
+            const caps = this.budgetCaps || (this.budgetCaps = {});
+            caps[ci] = Number(capKb);
+            const all = Object.keys(caps).map((k) => caps[k]).filter(isNum);
+            this.budgetCap = all.length ? Math.min.apply(null, all) : null;
+        });
         c.on('status', (text) => {
             this.log.info('cluster-render status: ' + text);
             this._stallsFromStatus(text);
@@ -1259,11 +1402,16 @@ class HudApp {
     }
 
     /**
-     * Boost, intake, fuel % and hybrid battery from the car's units (config.dme), over the read-only link.
+     * Boost, intake, fuel % and hybrid battery from the car's units (config.dme), over the read-only link, and 0.27.0's
+     * readouts (sensors.js POLL through kit/dids.js DidPoller: gearbox oil, xDrive, oil pressure, rail, ...).
      * The app's two engines (the cluster and the HUD, one process) share one poller: the diagnostic transport turns a
      * request away while it is busy with another (diag.js send), so two pollers would keep delaying each other. main.js
      * sets dmeOff on the one that doesn't poll and dmePeers on the one that does; that one asks for whatever any of
      * them shows and hands every one the values. When the other engine failed to start, each polls on its own.
+     * One request at a time (busy), every POLL_TICK_MS at most one of the readouts' asks, after boost and the older
+     * values and waiting DidPoller.TIMEOUT_MS at most, so they never take the link from boost; nothing in demo, nothing
+     * a readout doesn't show (but the engine's allowed maximum every REV_COLD_MS while the oil is cold, a theme shows
+     * and the head unit doesn't send it, for the log: does a cold B48 cut off lower?).
      */
     _startDme() {
         if (this.dmeOff) return;
@@ -1273,16 +1421,42 @@ class HudApp {
         const dme = this.config.dme;
         const hasBoost = !!(dme && Array.isArray(dme.boost) && dme.boost.length);
         const hasIntake = !!(dme && Array.isArray(dme.intake) && dme.intake.length);
-        let rd = null, busy = false, baro = 101.3, baroAt = 0, intakeAsk = 0, hvAsk = 0, hvMiss = 0, fuelAsk = 0, fuelMiss = 0;
+        let rd = null, link = null, busy = false, baro = 101.3, baroAt = 0, intakeAsk = 0, hvAsk = 0, hvMiss = 0, fuelAsk = 0, fuelMiss = 0;
         try {
             // the kit's read-only link: anything but a read (22 / OBD 01) is refused before it leaves the head unit.
             // silentAfter Infinity: never skip a unit that stopped answering; the retry timers below pace that.
             const { ReadOnlyDiag } = require('./kit/readonly-diag');
-            const { DidReader } = require('./kit/dids');
-            const link = new ReadOnlyDiag(this.ctx.signals, this.log, { silentAfter: Infinity });
+            const { DidReader, DidPoller } = require('./kit/dids');
+            link = new ReadOnlyDiag(this.ctx.signals, this.log, { silentAfter: Infinity });
             Promise.resolve().then(() => link.init()).catch((e) => this.log.info('engine unit link not available: ' + (e && e.message || e)));
             rd = new DidReader(link, { ecu: (dme && dme.ecu) || 18 });
+            // the readouts: each sensor's candidates (app.json config.dme.<id> replaces sensors.js's), its own pace
+            const poll = this.sensPoll = new DidPoller(new DidReader(link, { ecu: (dme && dme.ecu) || 18 }), this.log,
+                { ready: () => link.ready, baro: () => baro, names: sensors.UNIT_NAMES });
+            all.forEach((e) => { e.sensPoll = poll; });
+            Object.keys(sensors.POLL).forEach((id) => {
+                const src = sensors.POLL[id], over = dme && Array.isArray(dme[id]) && dme[id].length ? dme[id] : null;
+                let row = null;
+                const wantRev = () => {           // the engine's allowed maximum: only while the head unit doesn't send it
+                    const h = this.hu && this.hu.revLimit;
+                    if (h && isNum(h.v)) return false;
+                    const oil = this.car.data().oil;
+                    // the cold reads for the log only while a theme shows (none while BMW's own shows, the car switches off...)
+                    return any((e) => e.sensNeeds && e.sensNeeds.revLimit) || (any((e) => !!e.shownW) && isNum(oil) && oil < 80 && Date.now() - row.at >= REV_COLD_MS);
+                };
+                row = poll.add({
+                    key: id, list: over || src.list, everyMs: src.every,
+                    want: id === 'revLimit' ? wantRev : () => any((e) => e.sensNeeds && e.sensNeeds[id]),
+                    put: (v) => {
+                        if (id === 'revLimit') this._revLimitLog(v);
+                        const at = Date.now(), staleMs = Math.max(10000, src.every * 4);
+                        all.forEach((e) => { (e.sensVals || (e.sensVals = {}))[id] = { v, at, staleMs }; });
+                    },
+                });
+            });
         } catch (e) { this.log.info('engine unit boost off: ' + (e && e.message || e)); return; }
+        const poll = this.sensPoll;
+        const baroWanted = () => poll.rows.some((r) => r.cands.some((k) => k.c.baro && !k.gone) && r.at && Date.now() - r.at < 5000);
         this.dmeTimer = setInterval(() => this._guard('engine unit boost', () => {
             const now = Date.now();
             // boost only for an engine whose sport display signal (each has its own Car) has gone quiet
@@ -1290,7 +1464,9 @@ class HudApp {
             const wantIntake = hasIntake && any((e) => e.needsIntake) && now - intakeAsk >= 2000;   // a temperature: every 2 s is plenty
             const wantHv = any((e) => e.needsHv) && now - hvAsk >= (hvMiss >= 3 ? HV_RETRY_MS : HV_EVERY_MS);
             const wantFuel = any((e) => e.needsFuel) && now - fuelAsk >= (fuelMiss >= 3 ? FUEL_RETRY_MS : FUEL_EVERY_MS);
-            if (busy || this.car.data().demo || (!wantBoost && !wantIntake && !wantHv && !wantFuel)) return;
+            if (busy || this.car.data().demo) return;
+            const wantPoll = poll.due(now);
+            if (!wantBoost && !wantIntake && !wantHv && !wantFuel && !wantPoll) return;
             busy = true;
             (async () => {
                 if (wantFuel) {
@@ -1318,16 +1494,29 @@ class HudApp {
                     const t = await rd.value('intake', dme.intake);
                     if (isNum(t)) put({ intakeDme: t, intakeDmeAt: Date.now() });
                 }
-                if (!wantBoost) return;
-                if (now - baroAt > 60000 && Array.isArray(dme.baro)) {
+                // the outside air pressure, once a minute, for boost and the readouts made relative (baro: true)
+                if ((wantBoost || baroWanted()) && now - baroAt > 60000 && dme && Array.isArray(dme.baro)) {
                     baroAt = now;
                     const b = await rd.value('baro', dme.baro);
                     if (isNum(b)) baro = b;
                 }
-                const m = await rd.value('boost', dme.boost);
-                if (isNum(m)) put({ boostDme: (m - baro) / 100, boostDmeAt: Date.now() });
+                if (wantBoost) {
+                    const m = await rd.value('boost', dme.boost);
+                    if (isNum(m)) put({ boostDme: (m - baro) / 100, boostDmeAt: Date.now() });
+                }
+                // the readouts after boost, one ask (DidPoller: a TIMEOUT_MS wait at most, a step ends at a silence), so a
+                // silent gearbox or xDrive unit never holds boost from the engine unit past FRESH_MS
+                if (wantPoll) await poll.step(Date.now());
             })().catch((e) => this.log.info('engine unit boost: ' + (e && e.message || e))).then(() => { busy = false; });
-        }), 400);
+        }), POLL_TICK_MS);
+    }
+
+    /** The engine's allowed maximum read by diagnostics (DME 5544): its changes with the oil temperature, 20 lines. */
+    _revLimitLog(v) {
+        if (v === this.revDiagLast || (this.revDiagLogs = (this.revDiagLogs || 0) + 1) > 20) return;
+        this.revDiagLast = v;
+        const oil = this.car.data().oil;
+        this.log.info('rev limit from the engine (diagnostics): ' + v + ' rpm' + (isNum(oil) ? ', oil ' + Math.round(oil) + ' C' : ''));
     }
 
     stop() {
@@ -1336,6 +1525,7 @@ class HudApp {
         clearInterval(this.statusTimer);
         clearInterval(this.dmeTimer);
         clearInterval(this.claimTimer);
+        if (this.speedKick) { clearImmediate(this.speedKick); this.speedKick = null; }
         clearTimeout(this.statusAskT);
         clearTimeout(this.diagTimer); this.diagTimer = null;
         this.vstate.stop();
@@ -1637,7 +1827,7 @@ class HudApp {
      * candidates the app listens to (its app.json; main.js gives them to the page), so none shows "--" for ever.
      */
     /** What the car sends as now playing (line types, rows) and where the title came from, for a photo of the page. */
-    mediaDiagLine() { return this.mediaShape ? 'Now playing check: ' + this.mediaShape : ''; }
+    mediaDiagLine() { return this.mediaShape ? 'Now playing check: ' + this.mediaShape + (this.mediaTexts ? ' · ' + this.mediaTexts : '') : ''; }
     /** BMW's warnings as the theme's notifications: showing, Check Control numbers and names, the last warning (bmw_alerts.js). */
     alertsDiagLine() { return this.alerts ? this.alerts.diag() : ''; }
 
@@ -1827,6 +2017,113 @@ class HudApp {
         return null;
     }
 
+    /**
+     * One of 0.27.0's readouts (SENS_FMT; sensors.js POLL): deg C, bar, V, litres, Nm, %, rpm or deg, or null (a dash).
+     * From the units' diagnostics while fresh (this.sensVals, filled by the engine that polls, _startDme), else the head
+     * unit's own where it has one (this.hu: BasicDataSet's gearbox oil once it has moved, its xDrive split; the engine's
+     * allowed maximum first from DataPowerTrain2CRC). Made-up but plausible values on demo data, never on the car's.
+     */
+    _sensor(id) {
+        const d = this.car.data();
+        if (d.demo) return this._demoSensor(id, d);
+        const now = Date.now(), hu = this.hu || {}, h = hu[id];
+        if (id === 'revLimit' && h && isNum(h.v)) return h.v;                 // the engine's own, pushed: no age
+        const e = this.sensVals && this.sensVals[id];
+        if (e && isNum(e.v) && now - e.at < e.staleMs) return e.v;
+        if (h && isNum(h.v) && h.moved !== false && now - h.at < BDS_FRESH_MS) return h.v;
+        return null;
+    }
+
+    /** Plausible values for the demo drive (the kit's sim and the Play demo script have none of these). */
+    _demoSensor(id, d) {
+        const rpm = isNum(d.rpm) ? d.rpm : 900, tq = isNum(d.torque) ? Math.max(0, d.torque) : 40, load = Math.min(1, tq / 450);
+        const oil = isNum(d.oil) ? d.oil : 90, gl = isNum(d.gLong) ? d.gLong : 0;
+        switch (id) {
+            case 'gearboxOil': return Math.max(20, oil - 14);
+            case 'rearAxleTemp': return Math.max(15, oil - 38);
+            case 'chargeAirTemp': return 32 + 14 * load;
+            case 'exhaustTemp': return 380 + rpm / 12 + 260 * load;
+            case 'radiatorOutTemp': return isNum(d.coolant) ? d.coolant - 9 : 80;
+            case 'oilPressure': return 1.4 + Math.min(3.2, rpm / 1700);
+            case 'oilLevel': return 1.1;
+            case 'batteryVoltage': return 14.3;
+            case 'boostTarget': return Math.max(0, 1.5 * load - 0.05);
+            case 'ignitionTiming': return 22 - 16 * load;
+            case 'knockRetard': return load > 0.8 ? 1.1 : 0;
+            case 'revLimit': return oil < 60 ? 5000 : 6500;
+            case 'fuelRail': return 60 + 270 * load;
+            case 'lambda': return load > 0.85 ? 0.86 : 1.0;
+            case 'brakePressure': return gl < -0.1 ? Math.min(140, -gl * 110) : 0;
+            case 'rearTorque': return d.speed > 2 ? tq * 1.3 * (gl > 0.2 ? 1.4 : 0.6) : 0;
+            case 'xdriveClutchLoad': return Math.round(10 + 30 * load);
+            case 'awdSplit': return gl > 0.25 ? 38 : 12;
+            default: return null;
+        }
+    }
+
+    /** A 0.27.0 readout's token text (SENS_FMT), '--' without a value. */
+    _sensText(id) {
+        const v = this._sensor(id);
+        if (!isNum(v)) return '--';
+        const usT = this._us('temp'), usP = this._us('pressure');
+        switch (SENS_FMT[id]) {
+            case 'temp': return String(Math.round(usT ? v * 9 / 5 + 32 : v));
+            case 'bar1': return usP ? String(Math.round(Math.max(0, v) * 14.5038)) : Math.max(0, v).toFixed(1);
+            case 'bar0': return String(Math.round(Math.max(0, usP ? v * 14.5038 : v)));
+            case 'boost': return usP ? (v * 14.5038).toFixed(1) : v.toFixed(2);
+            case 'nm': return String(Math.round(this.setting('units') === 'us' ? v * 0.737562 : v));
+            case 'f1': return v.toFixed(1);
+            case 'f2': return v.toFixed(2);
+            default: return String(Math.round(v));
+        }
+    }
+
+    /**
+     * BasicDataSet (the head unit's analytics set): the gearbox oil, raw - 48 (255 none), used only once it has moved by
+     * 1 C from the first value (some cars leave it at one number), and the xDrive split, the rear axle's share in 0.01 %
+     * while its qualifier says valid (not 0 or 65535). The first values go to the log once.
+     */
+    _basicData(v) {
+        if (!v || typeof v !== 'object') return;
+        const hu = this.hu || (this.hu = {}), now = Date.now();
+        const oil = v.valueTemperatureTransmissionOil, split = v.valueDistributionLongitudinalTorqueRearAxisFrontAxis;
+        const q = v.qualifierValueDistributionLongitudinalTorqueRearAxisFrontAxis;
+        if (!this.bdsLogged && !this.dmeOff) { this.bdsLogged = true; this.log.info('BasicDataSet: gearbox oil raw ' + JSON.stringify(oil) + ', xDrive split raw ' + JSON.stringify(split) + ' (' + JSON.stringify(q) + ')'); }
+        if (isNum(oil) && oil !== 255 && oil - 48 >= -40 && oil - 48 <= 160) {
+            const g = hu.gearboxOil || (hu.gearboxOil = { first: oil - 48, moved: false });
+            g.v = oil - 48; g.at = now;
+            if (!g.moved && Math.abs(g.v - g.first) >= 1) { g.moved = true; if (!this.dmeOff) this.log.info('gearbox oil from BasicDataSet: ' + g.v + ' C (it moves)'); }
+        }
+        if (isNum(split) && split !== 0 && split !== 65535 && split <= 10000 && (q === undefined || q === null || BDS_SPLIT_OK[q])) {
+            hu.awdSplit = { v: split / 100, at: now };
+        }
+    }
+
+    /**
+     * VehicleInformation DataPowerTrain2CRC: the engine's allowed maximum (rPMEngineMaximumAllowed x 50 rpm, 255 none) and
+     * whether it has lowered the cut-off (reductionDownControlRPMDrive2: 0 no, 1 a little, 2 a lot). Logged as they change
+     * with the oil temperature (20 lines), to see on a drive whether a cold B48 really cuts off lower: the cold shift
+     * guard (shift_score.js) does not use it yet.
+     */
+    _powerTrain2(v) {
+        if (!v || typeof v !== 'object') return;
+        const hu = this.hu || (this.hu = {});
+        if (!this.dp2Logged && !this.dmeOff) { this.dp2Logged = true; this.log.info('DataPowerTrain2CRC members: ' + Object.keys(v).join(' ').slice(0, 400)); }
+        const raw = v.rPMEngineMaximumAllowed, red = v.reductionDownControlRPMDrive2;
+        const rpm = isNum(raw) && raw !== 255 && raw * 50 >= 2000 && raw * 50 <= 9000 ? raw * 50 : null;
+        hu.revLimit = { v: rpm, at: Date.now(), red };
+        const key = rpm + '|' + JSON.stringify(red);
+        if (key !== this.revLogKey && !this.dmeOff && (this.revLogs = (this.revLogs || 0) + 1) <= 20) {
+            const oil = this.car && this.car.data().oil;
+            this.log.info('rev limit from the engine: ' + (rpm === null ? 'none (' + JSON.stringify(raw) + ')' : rpm + ' rpm') + ', cut-off lowered ' + JSON.stringify(red) +
+                (isNum(oil) ? ', oil ' + Math.round(oil) + ' C' : ''));
+        }
+        this.revLogKey = key;
+    }
+
+    /** What the 0.27.0 readouts get from the car's units now (DidPoller summary), for a diagnostics line; '' when none asked. */
+    sensorsDiagLine() { return this.sensPoll && this.sensPoll.rows.some((r) => r.at) ? 'Car values: ' + this.sensPoll.summary() : ''; }
+
     /** A tyre's pressure ('p', bar) or temperature ('t', C) at corner FL FR RL RR; steady made-up values on the demo drive. */
     /** A TPMS pressure raw (0.1 x the car's unit, 65532 and up = none) in bar: by the car's unit when known, else by the
      *  unit whose plausible tyre pressures the value falls in (bar 0.5-6, psi 7-60, kPa 60-600; psi also means F). */
@@ -1971,16 +2268,18 @@ class HudApp {
         }
         if (name === 'torquePct' || name === 'powerPct') {
             // the car's own sport display % while it sends one, else from the crank torque and app.json
-            // config.engine's peaks (an M40i makes 500 Nm, 285 kW)
+            // engine's peaks: the settings engineNm / engineKw (0.27.0: the F40 question sets the M135i's 450 Nm, 225 kW),
+            // else config.engine's (an M40i makes 500 Nm, 285 kW)
             if (Date.now() - (this.sportAt || 0) < FRESH_MS) {
                 const v = name === 'powerPct' ? this.sportPower : this.sportTorque;
                 if (isNum(v)) return v;
             }
             const e = this.config.engine || {}, d = this.car.data();
             if (!isNum(d.torque)) return null;
-            if (name === 'torquePct') return Math.max(0, d.torque) / (e.torqueNm || 500) * 100;
-            return isNum(d.rpm) ? Math.max(0, d.torque) * d.rpm / 9549 / (e.powerKw || 285) * 100 : null;
+            if (name === 'torquePct') return Math.max(0, d.torque) / (this.setting('engineNm') || e.torqueNm || 500) * 100;
+            return isNum(d.rpm) ? Math.max(0, d.torque) * d.rpm / 9549 / (this.setting('engineKw') || e.powerKw || 285) * 100 : null;
         }
+        if (SENS_FMT[name]) return this._sensor(name);
         if (name === 'mediaPct') { const e = this._mediaElapsed(); return e === null || !this._mediaOn() ? null : e / this.media.total * 100; }   // the song's progress; none while no title shows
         if (name.indexOf('setupLevel:') === 0) { const s = this._setup(); return s ? SETUP_LEVEL[s[name.slice(11)]] || 0 : 0; }
         const d = this.car.data();
@@ -2020,8 +2319,12 @@ class HudApp {
             if (kind === 'slot') return this.sensorValue(sn);
             if (kind === 'slotHead') return sn ? sn.head : '';
             if (kind === 'slotHeadS') return sn ? sn.short || sn.head : '';     // M's slot rows: LAST SHIFT -> SHIFTED
-            // the heading with the unit, for a slot with no unit of its own: "FUEL %" (a temperature's ° is on its value)
-            if (kind === 'slotHeadU') { const u = sn && !sn.suffix ? this.sensorUnit(sn) : ''; return sn ? sn.head + (u ? ' ' + u : '') : ''; }
+            // the heading with the unit, for a slot with no unit of its own: "FUEL %" (a temperature's ° is on its value);
+            // a heading that ends in its unit already keeps one ("LAT G", not "LAT G G")
+            if (kind === 'slotHeadU') {
+                const u = sn && !sn.suffix ? this.sensorUnit(sn) : '';
+                return sn ? sn.head + (u && (' ' + sn.head).slice(-u.length - 1) !== ' ' + u ? ' ' + u : '') : '';
+            }
             if (kind === 'slotUnit') return this.sensorUnit(sn);
             if (kind === 'slotSuffix') return sn && sn.suffix ? sn.suffix : '';
         }
@@ -2037,13 +2340,16 @@ class HudApp {
             case 'runLabel': return us ? '0-60 MPH' : '0-100 KM/H';
             case 'warm': { const o = this._raw('oil'); return isNum(o) ? (o < 80 ? 'WARMING UP' : 'ENGINE WARM') : ''; }
             case 'badge': return badges.text(this.setting('badge'), this.setting('badgeBMW') === true);
-            case 'speed': { const v = this._raw('speed'); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
+            case 'speed': case 'speed2': {          // speed2: the other unit
+                const v = this._speedKmh();
+                if (!isNum(v)) return '--';
+                return String(this._speedHold(tok + (us ? 'u' : 'm'), us !== (tok === 'speed2') ? v * 0.621371 : v, Date.now()));
+            }
             case 'u:speed': return us ? 'MPH' : 'KM/H';
             case 'mediaTitle': return this._mediaOn() ? this.media.title : '';
             case 'mediaArtist': return this._mediaOn() ? this.media.artist : '';
             case 'mediaElapsed': { const e = this._mediaElapsed(); return e === null ? '' : clockOf(e); }
             case 'mediaLeft': { const e = this._mediaElapsed(); return e === null ? '' : '-' + clockOf(this.media.total - e); }
-            case 'speed2': { const v = this._raw('speed'); return fix(isNum(v) ? (us ? v : v * 0.621371) : v, 0); }   // the other unit
             case 'u:speed2Lc': return us ? 'km/h' : 'mph';
             case 'u:speed2': return us ? 'KM/H' : 'MPH';
             case 'oil': case 'coolant': { const v = this._raw(tok); return fix(isNum(v) ? (usT ? v * 9 / 5 + 32 : v) : v, 0); }
@@ -2110,7 +2416,8 @@ class HudApp {
             case 'coldNote': {
                 const sp = this._shift();
                 if (!sp.oilCold) return '';
-                return sp.cold ? 'COLD · LIMIT ' + sp.rpm : 'OIL COLD · GO EASY';
+                // SHIFT, not LIMIT (Dec 14 2026): the cold-engine guard is a hint for the shift point, it limits nothing
+                return sp.cold ? 'COLD · SHIFT ' + sp.rpm : 'OIL COLD · GO EASY';
             }
             case 'gearnum': {
                 const d = this.car.data();
@@ -2145,6 +2452,7 @@ class HudApp {
                 return ((h % 12) || 12) + ':' + pad2(m);
             }
             default:
+                if (SENS_FMT[tok]) return this._sensText(tok);
                 if (tok.indexOf('spd:') === 0) { const v = SPEED_SCALE[us ? 'us' : 'metric'][Number(tok.slice(4))]; return v === undefined ? '' : String(v); }   // speed scale labels
                 if (tok.indexOf('temp:') === 0) { const c = Number(tok.slice(5)); return isNum(c) ? String(usT ? Math.round((c * 9 / 5 + 32) / 10) * 10 : Math.round(c)) : '--'; }   // gauge labels: °F to the 10
                 if (tok.indexOf('setup:') === 0) { const s = this._setup(); return s ? s[tok.slice(6)] || '' : '--'; }
@@ -2229,7 +2537,8 @@ class HudApp {
         this.layoutK = 1;
         if (name === 'off') {
             this._wazeWant();
-            this.problem = null; this.layoutTheme = null; this.needsBoost = false; this.needsIntake = false; this.needsHv = false; this.needsFuel = false;
+            this.problem = null; this.layoutTheme = null;
+            this._clearNeeds();                  // nothing of ours shows: nothing asked from the car's units (_startDme)
             this.log.info('off: nothing drawn, BMW\'s own ' + (this.target === 'panel' ? 'cluster' : 'HUD') + ' shows');
             return;
         }
@@ -2240,6 +2549,7 @@ class HudApp {
             this.problem = e.message;
             if (CAL_LAYOUTS[name] && this.fitPlan && /has no version for/.test(e.message)) this.log.warn(e.message + '; showing nothing');
             else this.log.warn('layout "' + name + '" unusable (' + e.message + '); showing nothing');
+            this._clearNeeds();
             this._wazeWant();
             return;
         }
@@ -2493,8 +2803,9 @@ class HudApp {
     _blitDiff(x, buf) {
         const w = x.w, was = x.px;
         x.px = buf;
-        if (!was || (x.sheet && x.sheet.buf)) { this._blit(x, null, buf); return; }
+        if (!was || (x.sheet && x.sheet.buf)) { x.lastBytes = w.w * w.h * 4; this._blit(x, null, buf); return; }
         const c = changes(was, buf, w.w, w.h);
+        x.lastBytes = c ? c.rect.w * c.rect.h * 4 : 0;          // what the last paint sent (_speedMs)
         if (c) this._blit(x, [c.rect], c.px);
     }
 
@@ -2899,54 +3210,116 @@ class HudApp {
         if (!v || typeof v !== 'object') return;
         if (v.sink !== undefined && v.sink !== 0 && v.sink !== 'FRONT') return;
         const m = this.media || (this.media = { title: '', artist: '', elapsed: 0, total: 0, at: 0, moved: 0 });
-        this.mediaLogged = (this.mediaLogged || 0) + 1;
-        if (this.mediaLogged <= 6) this.log.info('media ' + kind + ': ' + JSON.stringify(v).slice(0, 300));
-        if (kind === 'meta') {
-            const type = (t) => { const k = MEDIA_TYPES[t] || String(t || '').toUpperCase(); return k === 'TRACK' || k === 'SONG' ? 'TITLE' : k; };
-            const text = (x) => { const t = mediaText(x); return MEDIA_NONE.test(t) ? '' : t; };   // a "no source" text is no track
-            const one = { text: text(v.firstLineText), type: type(v.firstLineType) };
-            const two = { text: text(v.secondLineText), type: type(v.secondLineType) };
-            const lines = [one, two].filter((l) => l.text);
-            // the three-row layout's text, the rows the two lines don't already have: some sources (CarPlay, podcasts)
-            // send the artist and the album (or a show and a date) in the two lines and the track only here. Each line
-            // takes away one row of its text, not every row like it: a single is often named like its album
-            // ("Song / Band / Song" leaves "Song")
-            const rows = String(v.threeRowText || '').split(/[\r\n]+/).map(text).filter(Boolean);
-            const left = rows.slice();
-            [one.text, two.text].forEach((t) => { const i = t ? left.indexOf(t) : -1; if (i >= 0) left.splice(i, 1); });
-            const fresh = left.filter((r, i) => left.indexOf(r) === i);
-            const tagged = (k) => (lines.find((l) => l.type === k) || {}).text || '';
-            const plain = (l) => l.text && l.type !== 'ARTIST' && l.type !== 'ALBUM';   // a line not tagged artist or album
-            // the track: a line tagged TITLE; else an untagged first line; else an untagged second line that the three-row
-            // text repeats (it is part of the track's own rows); else a row of its own; else an untagged second line
-            const two3 = plain(two) && rows.indexOf(two.text) >= 0;
-            let title = tagged('TITLE') || (plain(one) ? one.text : '') || (two3 ? two.text : '') || fresh[0] || (plain(two) ? two.text : '');
-            let from = tagged('TITLE') ? 'tagged' : plain(one) ? 'line 1' : two3 ? 'line 2' : fresh[0] ? 'row' : plain(two) ? 'line 2' : '';
-            const artist0 = tagged('ARTIST');
-            let artist = artist0 && artist0 !== title ? artist0 : ((lines.find((l) => l.text !== title && l.type !== 'ALBUM') || {}).text || '');
-            // an artist and an album, and one row that is the album's name: a single named like its album, the row is the track
-            if (!title && tagged('ARTIST') && tagged('ALBUM') && rows.length === 1 && rows[0] === tagged('ALBUM')) { title = rows[0]; from = 'row'; }
-            // nothing but an artist and an album: the artist on the big line, the album under it (never the album alone)
-            if (!title && artist) { title = artist; artist = tagged('ALBUM'); from = 'artist'; }
-            if (!lines.length && !artist) artist = fresh[1] || '';       // rows only: the track, then the artist
-            const typeOf = (l, raw) => (l.text ? l.type || String(raw) : '-');
-            this.mediaShape = typeOf(one, v.firstLineType) + '/' + typeOf(two, v.secondLineType) +
-                (rows.length ? ' + ' + rows.length + ' rows (' + fresh.length + ' new)' : '') + ', title from ' + (from || 'nothing');
-            const seen = this.mediaShapesSeen || (this.mediaShapesSeen = {});   // each shape once, 12 at most
-            if (!seen[this.mediaShape] && Object.keys(seen).length < 12) {
-                seen[this.mediaShape] = true;
-                this.log.info('media shape ' + this.mediaShape + ': ' + JSON.stringify(v).slice(0, 400));
-            }
-            if (title !== m.title || artist !== m.artist) { m.elapsed = 0; m.total = 0; m.moved = 0; }
-            m.title = title; m.artist = artist;
-        } else {
+        const src = this.mediaSrc || (this.mediaSrc = { meta: null, menu: null, player: null });
+        // the player's item may carry the cover's bytes: only its parsed texts are kept and logged, never the raw list
+        const item = kind === 'player' ? mediaItem(v) : null;
+        const n = this.mediaLogged || (this.mediaLogged = {});
+        n[kind] = (n[kind] || 0) + 1;
+        if (n[kind] <= 4) this.log.info('media ' + kind + ': ' + JSON.stringify(kind === 'player' ? item : v).slice(0, 300));
+        if (kind === 'progress') {
             const e = Number(v.elapsed), t = Number(v.total);
+            if (v.trackId !== undefined && v.trackId !== m.trackId) { m.trackId = v.trackId; this._mediaReread(); }   // a new song
             if (!isFinite(e) || !isFinite(t) || v.hasProgress === false) { m.total = 0; return; }
             // milliseconds or seconds: a track over ~3 hours in seconds is unlikely, so a big total is ms
             const k = t > 10800 ? 1000 : 1;
             if (e / k !== m.elapsed) m.moved = Date.now();
             m.elapsed = e / k; m.total = t / k; m.at = Date.now();
+            return;
         }
+        if (kind === 'meta') {
+            const key = [v.trackId, v.firstLineText, v.secondLineText].join('|');
+            if (key !== this.mediaMetaKey) { this.mediaMetaKey = key; this._mediaReread(); }
+        }
+        if (kind === 'player') src.player = item;
+        else src[kind] = v;
+        if (src.meta) this._mediaPick(src);
+    }
+
+    /**
+     * A new song: read the CarPlay player's item once more, a moment later. A unit whose currentItemMetadata has a
+     * getter but no notifier (the installer keeps "r" then) would otherwise keep the first song's title, and the next
+     * song of the same album would match it. At most once every 2 s; nothing when the field or its provider is not there.
+     */
+    _mediaReread() {
+        const now = Date.now();
+        if (now - (this.mediaRereadAt || 0) < 2000) return;
+        this.mediaRereadAt = now;
+        const sub = ((this.car && this.car.subs) || []).find((x) => x && x.iface === MEDIA_PLAYER_IF);
+        const p = sub && sub.proxy;
+        if (!p || typeof p.getValue !== 'function' || !sub.available) return;
+        setTimeout(() => {
+            try { Promise.resolve(p.getValue('currentItemMetadata', 3000)).then((v) => this._guard('media', () => this._mediaFeed('player', v))).catch(() => {}); } catch (e) { /* no getter */ }
+        }, 300);
+    }
+
+    /** The title and artist from the last playerMetadata, completed by the CarPlay player's item or the main menu's lines. */
+    _mediaPick(src) {
+        const m = this.media, v = src.meta;
+        const type = (t) => { const k = MEDIA_TYPES[t] || String(t || '').toUpperCase(); return k === 'TRACK' || k === 'SONG' ? 'TITLE' : k; };
+        const text = (x) => { const t = mediaText(x); return MEDIA_NONE.test(t) ? '' : t; };   // a "no source" text is no track
+        const one = { text: text(v.firstLineText), type: type(v.firstLineType) };
+        const two = { text: text(v.secondLineText), type: type(v.secondLineType) };
+        const lines = [one, two].filter((l) => l.text);
+        // the three-row layout's text, the rows the two lines don't already have: some sources (podcasts) send a show
+        // and a date in the two lines and the episode only here. Each line takes away one row of its text, not every
+        // row like it: a single is often named like its album ("Song / Band / Song" leaves "Song")
+        const rows = String(v.threeRowText || '').split(/[\r\n]+/).map(text).filter(Boolean);
+        const left = rows.slice();
+        [one.text, two.text].forEach((t) => { const i = t ? left.indexOf(t) : -1; if (i >= 0) left.splice(i, 1); });
+        const fresh = left.filter((r, i) => left.indexOf(r) === i);
+        const tagged = (k) => (lines.find((l) => l.type === k) || {}).text || '';
+        const plain = (l) => l.text && l.type !== 'ARTIST' && l.type !== 'ALBUM';   // a line not tagged artist or album
+        // the track: a line tagged TITLE; else an untagged first line; else an untagged second line that the three-row
+        // text repeats (it is part of the track's own rows); else a row of its own; else an untagged second line
+        const two3 = plain(two) && rows.indexOf(two.text) >= 0;
+        let title = tagged('TITLE') || (plain(one) ? one.text : '') || (two3 ? two.text : '') || fresh[0] || (plain(two) ? two.text : '');
+        let from = tagged('TITLE') ? 'tagged' : plain(one) ? 'line 1' : two3 ? 'line 2' : fresh[0] ? 'row' : plain(two) ? 'line 2' : '';
+        const artist0 = tagged('ARTIST'), album0 = tagged('ALBUM');
+        let artist = artist0 && artist0 !== title ? artist0 : ((lines.find((l) => l.text !== title && l.type !== 'ALBUM') || {}).text || '');
+        // an artist and an album, and one row that is the album's name: a single named like its album, the row is the track
+        if (!title && artist0 && album0 && rows.length === 1 && rows[0] === album0) { title = rows[0]; from = 'row'; }
+        // no title in the player's lines (CarPlay: the artist and the album only): the CarPlay player's own item, or the
+        // main menu's line that is neither, but only while they name the same artist or album (never another source's
+        // song left over in them)
+        const same = (a, b) => {   // the same name, or one starting with the other ("Band" and "Band feat. X")
+            const x = a.toLowerCase(), y = b.toLowerCase();
+            if (!x || !y || x === y) return !!x && x === y;
+            const s = x.length < y.length ? x : y, l = s === x ? y : x;
+            return l.indexOf(s) === 0 && /[\s,&(\/;-]/.test(l.charAt(s.length));
+        };
+        const ours = (a, b) => same(a, artist0) || same(b, album0) || same(a, album0) || same(b, artist0);
+        const p = src.player, pt = p ? { title: text(p.title), artist: text(p.artist), album: text(p.album) } : null;
+        const menu = src.menu ? [src.menu.firstLineText, src.menu.secondLineText, src.menu.thirdLineText].map(text) : [];
+        const pState = p ? (pt.title ? (ours(pt.artist, pt.album) ? 'match' : 'other') : 'no title') : '';
+        const menuOther = menu.filter((t) => t && !same(t, artist0) && !same(t, album0));
+        const menuOurs = menu.some((t) => same(t, artist0) || same(t, album0));
+        const mState = src.menu ? (menuOther.length ? (menuOurs ? 'match' : 'other') : 'no title') : '';
+        if (!title && (artist0 || album0)) {
+            if (pState === 'match') { title = pt.title; artist = artist0 || pt.artist; from = 'CarPlay player'; }
+            else if (mState === 'match') { title = menuOther[menuOther.length - 1]; artist = artist0 || ''; from = 'main menu'; }
+        }
+        // nothing but an artist and an album: the artist on the big line, the album under it (never the album alone)
+        if (!title && artist) { title = artist; artist = album0; from = 'artist'; }
+        if (!lines.length && !artist) artist = fresh[1] || '';       // rows only: the track, then the artist
+        const typeOf = (l, raw) => (l.text ? l.type || String(raw) : '-');
+        this.mediaShape = typeOf(one, v.firstLineType) + '/' + typeOf(two, v.secondLineType) +
+            (rows.length ? ' + ' + rows.length + ' rows (' + fresh.length + ' new)' : '') +
+            (src.menu ? ', menu ' + menu.filter(Boolean).length + ' lines (' + mState + ')' : ', no menu') +
+            (p ? ', CarPlay ' + (p.keys.join(' ') || 'empty') + ' (' + pState + ')' : ', no CarPlay item') +
+            ', title from ' + (from || 'nothing');
+        // the texts too (cut), for a photo of Developer details
+        // (the page's fonts have Latin and Russian letters only: any other letter shows as ?)
+        const cut = (t) => (t ? (t.length > 18 ? t.slice(0, 17) + '...' : t).replace(/[^\x20-\x7e\u0410-\u044f\u0401\u0451]/g, '?') : '-');
+        this.mediaTexts = 'lines ' + cut(one.text) + ' | ' + cut(two.text) + (rows.length ? '; rows ' + rows.map(cut).join(' | ') : '') +
+            (src.menu ? '; menu ' + menu.map(cut).join(' | ') : '') + (p ? '; CarPlay ' + cut(pt.title) + ' | ' + cut(pt.artist) + ' | ' + cut(pt.album) : '');
+        const seen = this.mediaShapesSeen || (this.mediaShapesSeen = {});   // each shape once, 12 at most
+        if (!seen[this.mediaShape] && Object.keys(seen).length < 12) {
+            seen[this.mediaShape] = true;
+            this.log.info('media shape ' + this.mediaShape + ': ' + JSON.stringify(v).slice(0, 300) +
+                (src.menu ? ' menu ' + JSON.stringify(src.menu).slice(0, 200) : '') + (p ? ' item ' + JSON.stringify(p).slice(0, 200) : ''));
+        }
+        if (title !== m.title || artist !== m.artist) { m.elapsed = 0; m.total = 0; m.moved = 0; }
+        m.title = title; m.artist = artist;
     }
 
     /** Something is playing that has a title (the music panel shows it; "showWhen": "media"). */
@@ -3028,6 +3401,77 @@ class HudApp {
         return this.tripMs >= 60000 ? this.tripKm / (this.tripMs / 3600000) : null;
     }
 
+    /**
+     * km/h for the speed readouts: the car's speed (a lead while it speeds up or brakes hard, speedLead, is off for now), null
+     * while it is invalid or has stopped coming (car.js speedStale: never a frozen number, DEV_GUIDE 8.1). Demo data as
+     * it is. The 0-60 timer, the trip, the gauges' needles and the stop / moving logic keep the car's own samples.
+     */
+    _speedKmh() {
+        const d = this.car.data(), v = d.speed;
+        if (!isNum(v) || d.demo) return isNum(v) ? v : null;
+        if (typeof this.car.speedStale === 'function' && this.car.speedStale()) return null;
+        const info = typeof this.car.speedInfo === 'function' ? this.car.speedInfo() : null;
+        return Math.max(0, v + speedLead(info, d.stage === 'R' || d.gear === -1));
+    }
+
+    /**
+     * The whole number a speed readout shows for v (its own unit), per readout unit `key`: a new whole number at once
+     * while the speed keeps moving the same way (or by a whole unit or more), but one turning back only SPEED_REVERSE_KMH
+     * past the half or after SPEED_REVERSE_MS: a steady 59.5 shows 59 or 60, not both in turn (each change is an upload).
+     */
+    _speedHold(key, v, now) {
+        const s = this.speedHeld[key], m = Math.round(v);
+        if (!s || Math.abs(v - s.n) >= 1) { this.speedHeld[key] = { n: m, dir: s && m !== s.n ? (m > s.n ? 1 : -1) : 0, at: now }; return m; }
+        if (m === s.n) return m;
+        const dir = m > s.n ? 1 : -1;
+        if (!s.dir || dir === s.dir || Math.abs(v - s.n) >= 0.5 + SPEED_REVERSE_KMH || now - s.at >= SPEED_REVERSE_MS) { s.n = m; s.dir = dir; s.at = now; }
+        return s.n;
+    }
+
+    /** A text that shows the speed: {{speed}}, {{speed2}}, or a readout slot showing it. */
+    _speedish(w) {
+        const t = String(w.text || '');
+        if (/\{\{speed2?\}\}/.test(t)) return true;
+        const re = /\{\{slot:([A-Za-z0-9]+)\}\}/g;
+        let m;
+        while ((m = re.exec(t))) { const sn = this.slotSensor(this.activeName, m[1], this.layoutSlots); if (sn && sn.id === 'speed') return true; }
+        return false;
+    }
+
+    /**
+     * A meter with "zones": "sensor" (Track's cells): its colours and where they change for the sensor its slot shows now
+     * (SLOT_ZONES; a sensor not there one plain colour), sent only when that changes: another pick, a hot temperature
+     * bumped in (smart_temps.js), a warning limit changed. Dyno's meters keep the layout's colours.
+     */
+    _slotZones(x, sn, bar, mn, mx) {
+        const z = sn && bar ? SLOT_ZONES[sn.id] : null;
+        let cs = ['fg', 'fg', 'fg'], at = [1, 1];
+        if (z && mx !== mn) {
+            const lim = z.warn ? this.setting(z.warn) : null;
+            const hi = isNum(lim) && lim > 0 ? lim : z.hi, lo = Math.min(z.lo, hi);
+            const f = (v) => Math.round(Math.min(1, Math.max(0, (v - mn) / (mx - mn))) * 1000) / 1000;
+            cs = z.c; at = [f(lo), f(hi)];
+        }
+        const key = (z ? sn.id : '-') + '|' + at.join(',');
+        if (key === x.zoneKey) return;
+        x.zoneKey = key;
+        const t = this.theme;
+        x.c.uniform(x.ref, 'u_c1', rgb(color(t, cs[0])));
+        x.c.uniform(x.ref, 'u_c2', rgb(color(t, cs[1] || cs[0])));
+        x.c.uniform(x.ref, 'u_c3', rgb(color(t, cs[2] || cs[1] || cs[0])));
+        x.c.uniform(x.ref, 'u_at', at);
+    }
+
+    /** A speed readout's least ms between two paints: SPEED_TEXT_MS, SPEED_SLOW_MS for a big change while the upload cap is low. */
+    _speedMs(x) { return isNum(this.budgetCap) && this.budgetCap < BUDGET_LOW_KB && x.lastBytes > SPEED_BIG_BYTES ? SPEED_SLOW_MS : SPEED_TEXT_MS; }
+
+    /** A new speed sample: the speed readouts now (each at most every _speedMs), not at the next tick. */
+    _speedNow() {
+        if (!this.started || !this.client.ready || this.activeName === 'off') return;
+        const now = Date.now();
+        this.widgets.forEach((x) => { if (x.speedish && x.w.type === 'text') this._update(x, now, false); });
+    }
+
     /** BMW-like tach: a 120 ms filter, and a readout that moves in 50 rpm steps, only by 40 rpm or more. */
     _smoothRpm(now) {
         const test = this._testRpm(now);
@@ -3057,14 +3501,15 @@ class HudApp {
         } else if (w.type === 'nav') this._navUpdate(x, now, force);
         else if (w.type === 'garland') this._garlandTick(x, now);
         else if (w.type === 'text') {
-            if (!force && now - x.lastPaint < (w.rate || TEXT_MS)) return;
             // resolving a text's tokens costs (settings, units, the car's data): an unchanged one is looked at again
             // every TEXT_CHECK_MS; a text coloured by the shift point, a mark or a grade on every tick, and one that
-            // can flash a warning at each flash phase too
+            // can flash a warning at each flash phase too. A speed readout: at each car sample, at its own pace (_speedMs)
             if (x.instant === undefined) {
-                x.instant = !!(w.hotWhen || w.coldWhen || w.near || w.colorBy || /alert/.test(String(w.showWhen || '')));   // a BMW warning: at once
+                x.speedish = this._speedish(w);
+                x.instant = x.speedish || !!(w.hotWhen || w.coldWhen || w.near || w.colorBy || /alert/.test(String(w.showWhen || '')));   // a BMW warning: at once
                 x.warnish = /\{\{(oil|coolant|boost|slot:)/.test(String(w.text || ''));
             }
+            if (!force && now - x.lastPaint < (x.speedish ? this._speedMs(x) : (w.rate || TEXT_MS))) return;
             const phase = Math.floor(now / WARN_FLASH_MS);
             if (!force && !x.instant && now < (x.nextCheck || 0) && !(x.warnish && phase !== x.phase)) return;
             x.nextCheck = now + TEXT_CHECK_MS; x.phase = phase;
@@ -3213,6 +3658,7 @@ class HudApp {
                 const sn = this.slotSensor(this.activeName, w.slot, this.layoutSlots);
                 const bar = sn ? TILE_BAR[sn.id] : null;
                 sig = bar ? bar.raw : null; mn = bar ? bar.min : 0; mx = bar ? (bar.max === 'rpm' ? this._barMax() : bar.max) : 1; ab = !!(bar && bar.abs);
+                if (w.zones === 'sensor') this._slotZones(x, sn, bar, mn, mx);
             }
             let raw = sig ? this._raw(sig) : null;
             if (ab && isNum(raw)) raw = Math.abs(raw);
@@ -3503,5 +3949,8 @@ function mib(bytes) { return (bytes / 1048576).toFixed(1) + ' MiB'; }
 HudApp.LAYER_BUDGET = LAYER_BUDGET;
 HudApp.IMAGE_TYPES = IMAGE_TYPES;
 HudApp.TARGET_SIZES = TARGET_SIZES;
+HudApp.speedLead = speedLead;
+HudApp.SPEED = { SPEED_TEXT_MS, SPEED_SLOW_MS, BUDGET_LOW_KB, SPEED_BIG_BYTES, SPEED_REVERSE_KMH, SPEED_REVERSE_MS, SPEED_LEAD_MS,
+    SPEED_LEAD_MIN_A, SPEED_LEAD_MAX_A, SPEED_LEAD_MIN_KMH, SPEED_LEAD_MAX_KMH, SPEED_LEAD_SLOW_GAP_MS, SPEED_LEAD_MAX_AGE_MS };
 
 module.exports = HudApp;

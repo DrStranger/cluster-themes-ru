@@ -8,6 +8,11 @@
  *   car.setRedline(rpm) -> the demo drive revs to this rpm (default 7000)
  *   car.data()      -> { rpm, speed, gLong, gLat, coolant, oil, gear, torque, demo }
  *   car.onSample(fn)-> fn(data, tMs) on every new speed/rpm/accel sample (also in demo, 20 Hz)
+ *   car.speedInfo() -> { v, age, a, gapMs } of the car's own speed samples (never demo): the last valid km/h, ms since
+ *                      the last sample, the slope in km/h per s over at least SLOPE_MS (null without one), the median gap
+ *                      between samples lately (null before a few); null before the first valid sample
+ *   car.speedStale()-> true while the speed has stopped coming (none for STALE_MS after a moving one) and the rpm still
+ *                      comes: the number on the cluster is old then (DEV_GUIDE 8.1: never a frozen speed)
  *
  * Scalings are BMW's own (M Laptimer TypeConverters); an app's app.json
  * "config.scaling" entries override them. The app's app.json "signals" must
@@ -21,6 +26,11 @@ const Sim = require('./sim');
 const mono = () => { const t = process.hrtime(); return t[0] * 1000 + t[1] / 1e6; };
 // a speed the car marks invalid right after a moving sample still counts as moving this long (an unknown speed is no stop)
 const UNKNOWN_MOVING_MS = 10000;
+// speedInfo: the slope over at least SLOPE_MS of samples (at most 3x that); speedStale: no speed sample for STALE_MS after
+// one of MOVING_KMH or more, while an rpm sample came within RPM_FRESH_MS (the car's data still comes, only the speed not)
+const SLOPE_MS = 200, STALE_MS = 1500, MOVING_KMH = 3, RPM_FRESH_MS = 1000;
+// the once-a-minute rates: these signals' gaps between samples while moving
+const RATE_KEYS = ['speed', 'rpm', 'gLong'];
 
 const SCALE = {
     rpm: { factor: 0.25, offset: 0, invalid: 65535 },
@@ -121,7 +131,13 @@ class Car {
         const put = (k, v, tick) => {
             if (v === null || v === undefined || (typeof v === 'number' && !isFinite(v))) return;
             this.live[k] = v; this.lastCar = Date.now();
-            if (k === 'speed') { this.lastSpeed = v; this.lastSpeedAt = mono(); }
+            if (k === 'speed') {
+                const t = mono();
+                this.lastSpeed = v; this.lastSpeedAt = t;
+                const h = this.speedHist;
+                h.push([t, v]);
+                while (h.length > 2 && t - h[0][0] > 4 * SLOPE_MS) h.shift();
+            }
             // learned gear while driving; nothing at a standstill - the guess can't tell P, N or D
             // there, and "N" shown in park or in D was wrong
             if (k === 'rpm' || k === 'speed') { const g = this.guess.feed(this.live.rpm, this.live.speed); if (g !== null || this.live.speed < 3) this.guessed = this.live.speed < 3 ? undefined : g; }
@@ -139,33 +155,48 @@ class Car {
             if (!isInvalid(scale, raw)) return put(k, sc(scale, raw), tick);
             invalid[k] = (invalid[k] || 0) + 1;
             this.live[k] = null; this.lastCar = Date.now();
-            if (k === 'speed') this.guessed = undefined;
+            if (k === 'speed') { this.guessed = undefined; this.speedHist.length = 0; }    // no slope across an unknown speed
             if (tick && !this.demoActive) this._emit(this.live, this.lastCar);
         };
-        // once a minute, only when there is something to say: invalid markers per field and the longest gap between
-        // two speed samples while moving (how often the car really sends statusCarSpeed2)
-        let speedAt = 0, speedGap = 0;
+        // once a minute, only when there is something to say: invalid markers per field, and how often the car really
+        // sends speed, rpm and g while moving (samples, median and longest gap: the speed readout's pace depends on it)
+        const gaps = {}, lastAt = {};
+        RATE_KEYS.forEach((k) => { gaps[k] = []; lastAt[k] = 0; });
+        const sampled = (k) => {
+            const now = mono();
+            if (lastAt[k] && this.live.speed > MOVING_KMH && gaps[k].length < 6000) gaps[k].push(now - lastAt[k]);
+            lastAt[k] = now;
+        };
+        this.speedHist = [];          // [mono ms, km/h] of the last valid speed samples (speedInfo's slope)
+        this.speedGaps = [];          // ms between the last speed samples, valid or not (speedInfo's gapMs)
+        this.speedSampleAt = 0;       // mono ms of the last speed sample, valid or not
+        this.rpmSampleAt = 0;         // mono ms of the last rpm sample
         const speedSample = (v) => {
             const now = mono();
-            if (speedAt && this.live.speed > 3) speedGap = Math.max(speedGap, now - speedAt);
-            speedAt = now;
-            putRaw('speed', 'speed', v.speedVehicleCentreOfGravity, true);
+            if (this.speedSampleAt) { this.speedGaps.push(now - this.speedSampleAt); if (this.speedGaps.length > 21) this.speedGaps.shift(); }
+            this.speedSampleAt = now;
+            sampled('speed');
+            putRaw('speed', 'speed', v && v.speedVehicleCentreOfGravity, true);
         };
         setInterval(() => {
             const keys = Object.keys(invalid);
-            if (!keys.length && !speedGap) return;
-            this.log.info('signals, last minute:' + (speedGap ? ' longest speed gap while moving ' + Math.round(speedGap) + ' ms' : '') +
-                (keys.length ? ' invalid ' + keys.map((k) => k + ' x' + invalid[k]).join(', ') : ''));
+            const rates = RATE_KEYS.filter((k) => gaps[k].length).map((k) => {
+                const g = gaps[k].sort((a, b) => a - b);
+                return k + ' ' + g.length + ' (p50 ' + Math.round(g[g.length >> 1]) + ' ms, max ' + Math.round(g[g.length - 1]) + ' ms)';
+            });
+            if (!keys.length && !rates.length) return;
+            this.log.info('signals, last minute' + (rates.length ? ' while moving: ' + rates.join(', ') : ':') +
+                (keys.length ? (rates.length ? ';' : '') + ' invalid ' + keys.map((k) => k + ' x' + invalid[k]).join(', ') : ''));
             keys.forEach((k) => { delete invalid[k]; });
-            speedGap = 0;
+            RATE_KEYS.forEach((k) => { gaps[k] = []; });
         }, 60000);
         const watches = {};
         const add = (iface, field, fn) => { (watches[iface] = watches[iface] || {})[field] = fn; };
-        if (groups.includes('rpm')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineSpeed2', (v) => putRaw('rpm', 'rpm', v.actualValueRPMEngineCrankshaft, true));
+        if (groups.includes('rpm')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineSpeed2', (v) => { this.rpmSampleAt = mono(); sampled('rpm'); putRaw('rpm', 'rpm', v.actualValueRPMEngineCrankshaft, true); });
         if (groups.includes('temps')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineTemperature', (v) => { putRaw('coolant', 'temp', v.temperatureEngineDrive); putRaw('oil', 'temp', v.temperatureEngineOilDrive); });
         if (groups.includes('speed')) add('de.bmw.infotainment.vehicle.Vehicle2', 'statusCarSpeed2', speedSample);
         if (groups.includes('accel')) {
-            add('de.bmw.infotainment.vehicle.CDS2', 'statusLongitudinalAccelerationMassCenter', (v) => { const a = sc('accel', v.longitudinalAccelerationCentreOfGravity); put('gLong', a === null ? null : a / 9.80665, true); });
+            add('de.bmw.infotainment.vehicle.CDS2', 'statusLongitudinalAccelerationMassCenter', (v) => { sampled('gLong'); const a = sc('accel', v.longitudinalAccelerationCentreOfGravity); put('gLong', a === null ? null : a / 9.80665, true); });
             add('de.bmw.infotainment.vehicle.CDS2', 'statusLateralAccelerationMassCenter', (v) => { const a = sc('accel', v.lateralAccelerationCentreOfGravity); put('gLat', a === null ? null : a / 9.80665); });
         }
         if (groups.includes('gear')) {
@@ -176,7 +207,10 @@ class Car {
                 if (g !== undefined) put('gear', g);
             });
             const selSeen = [];
+            let dp2Keys = false;
             add('de.bmw.infrastructure.VehicleInformation', 'DataPowerTrain2', (v) => {
+                // its members once (Dec 2026: whether the engine's allowed maximum, rPMEngineMaximumAllowed, is in it too)
+                if (!dp2Keys && v && typeof v === 'object') { dp2Keys = true; this.log.info('DataPowerTrain2 members: ' + Object.keys(v).join(' ').slice(0, 400)); }
                 const raw = v && v.statusGearSelectionDrive, sel = selectionOf(raw);
                 if (selSeen.length < 12 && selSeen.indexOf(String(raw)) < 0) { selSeen.push(String(raw)); this.log.info('gear selection: ' + JSON.stringify(raw)); }
                 if (!sel) return;
@@ -229,6 +263,26 @@ class Car {
         return v === null && this.lastSpeed >= kmh && mono() - this.lastSpeedAt < UNKNOWN_MOVING_MS;
     }
 
+    /** The car's own speed samples now (see the top): { v, age, a, gapMs }, or null before a valid one. */
+    speedInfo() {
+        const h = this.speedHist || [], n = h.length;
+        if (!n) return null;
+        const last = h[n - 1];
+        let a = null;
+        for (let i = n - 2; i >= 0; i--) {
+            const dt = last[0] - h[i][0];
+            if (dt >= SLOPE_MS) { if (dt <= 3 * SLOPE_MS) a = (last[1] - h[i][1]) / (dt / 1000); break; }
+        }
+        const g = (this.speedGaps || []).slice().sort((x, y) => x - y);
+        return { v: last[1], age: mono() - (this.speedSampleAt || last[0]), a, gapMs: g.length >= 5 ? g[g.length >> 1] : null };
+    }
+
+    /** The speed stopped coming while the car moved and its rpm still comes (see the top). */
+    speedStale() {
+        const now = mono();
+        return this.lastSpeed >= MOVING_KMH && this.speedSampleAt > 0 && now - this.speedSampleAt > STALE_MS && now - (this.rpmSampleAt || -1e9) < RPM_FRESH_MS;
+    }
+
     /** Has the car answered: a value arrived, or a signal's provider is available. */
     carPresent() { return this.lastCar > 0 || this.subs.some((s) => s.available); }
 
@@ -260,6 +314,7 @@ class Car {
 }
 
 Car.SIGNALS = SIGNALS;
+Car.SPEED = { SLOPE_MS, STALE_MS, MOVING_KMH, RPM_FRESH_MS };
 Car.GearGuess = GearGuess;
 Car.selectionOf = selectionOf;
 Car.conditionOf = conditionOf;

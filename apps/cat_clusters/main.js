@@ -45,7 +45,7 @@ const ENGINES = {
 };
 const ORDER = ['cluster', 'hud'];   // the page's order; the cluster also starts first and polls the engine unit for both
 /** The settings both engines read, stored without a prefix (app.json lists them after the two blocks). */
-const SHARED = ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'timeZone', 'tankLitres', 'redline',
+const SHARED = ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'timeZone', 'tankLitres', 'engineNm', 'engineKw', 'redline',
     'shiftBefore', 'coldGuard', 'shiftCue', 'smartTemps', 'holiday', 'warnOil', 'warnCoolant', 'warnBoost', 'gFlipLat',
     'gFlipLong', 'gRange', 'gTrail', 'autoStart', 'demo'];
 

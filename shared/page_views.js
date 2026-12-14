@@ -217,8 +217,21 @@ const readouts = {
                 cv.target(x, y, cw, 56, pick(sn), 'sensor:' + sn.id, 10);
             });
         } else {
-            const pitch2 = Math.max(52, Math.min(56, Math.floor((listEnd - ly) / Math.max(1, list.length))));
-            list.forEach((sn, i) => {
+            // a group longer than the rows that fit (Engine has 13 since 0.27.0) goes in pages: the rows less one, and
+            // a last row for the next page (from the last, back to the first); the page with the cell's sensor opens
+            // first. Keeps the view within 30 places (Track's 6 cells: 6 rows; GT3's 7: 4).
+            const fit = Math.max(2, Math.floor((listEnd + 2 - ly - 52) / 52) + 1);
+            const per = list.length > fit ? fit - 1 : list.length, pages = Math.max(1, Math.ceil(list.length / per));
+            const pkey = v.slot + '|' + v.cat;
+            if (v.spageKey !== pkey) {
+                v.spageKey = pkey;
+                const at = cur ? list.findIndex((sn) => sn.id === cur.id) : -1;
+                v.spage = at >= 0 ? Math.floor(at / per) : 0;
+            }
+            if (!(v.spage >= 0 && v.spage < pages)) v.spage = 0;
+            const shown = list.slice(v.spage * per, v.spage * per + per), rows = shown.length + (pages > 1 ? 1 : 0);
+            const pitch2 = Math.max(52, Math.min(56, Math.floor((listEnd - ly) / Math.max(1, rows))));
+            shown.forEach((sn, i) => {
                 const y = ly + i * pitch2, sel = cur && cur.id === sn.id;
                 if (y + 52 > listEnd + 2) return;
                 if (sel) cv.roundRect(px + 10, y, pw - 20, 52, 10, A(C.blue, 0.35));
@@ -227,6 +240,14 @@ const readouts = {
                 p.tx(cv, sensorText(h, sn), px + pw - 24, y + 34, 22, sel ? '#ffffff' : C.dim, { align: 'right', maxW: 130 });
                 cv.target(px + 10, y, pw - 20, 52, pick(sn), 'sensor:' + sn.id, 10);
             });
+            if (pages > 1) {
+                const y = ly + shown.length * pitch2, last = v.spage === pages - 1;
+                cv.fillRect(px + 20, y - 1, pw - 40, 1, C.line);
+                p.tx(cv, last ? L('Back to the start') : L('More sensors'), px + 24, y + 34, 24, C.blueHi, { font: 'bold', maxW: pw - 190 });
+                p.tx(cv, (v.spage + 1) + ' / ' + pages, px + pw - 48, y + 34, 22, C.dim, { align: 'right', maxW: 110 });
+                chevron(cv, px + pw - 30, y + 26, C.blueHi);
+                cv.target(px + 10, y, pw - 20, 52, () => { v.spage = last ? 0 : v.spage + 1; p.kick(); }, 'sensors:more', 10);
+            }
         }
         p.button(cv, resetAt[0], resetAt[1], rw, 52, rt, reset, 'slots:reset', { size: 22 });
     },
@@ -240,6 +261,10 @@ function sensorText(h, sn) {
     unit = unit.replace(/ bar$/, ' ' + L('bar')).replace(/ km\/h$/, ' ' + L('km/h')).replace(/ km$/, ' ' + L('km')).replace(/ kw$/, ' ' + L('kW'))
         .replace(/ hp$/, ' ' + L('hp')).replace(/ nm$/, ' ' + L('Nm')).replace(/ mi$/, ' ' + L('mi'));
     const num = /^-?\d+(\.\d+)?$/.test(String(v)) && String(v).indexOf('.') >= 0 ? PT.num(Number(v), String(v).split('.')[1].length) : /^-?\d{4,}$/.test(String(v)) ? PT.int(v) : String(v);
+    // the 0.27.0 sensors' units, as the page writes them: litres, volts, rpm ("1,2 л", "14,2 В", "6 500 об/мин")
+    if (unit === ' l') return L('{0} L', num);
+    if (unit === ' v') return L('{0} V', num);
+    if (unit === ' rpm') return L('{0} rpm', num);
     return num + unit;
 }
 
@@ -336,6 +361,8 @@ function badgePlace(e, name) {
     } catch (err) { return null; }
 }
 function checkMark(cv, x, y, c) { cv.line(x - 10, y, x - 3, y + 7, 3.5, c); cv.line(x - 3, y + 7, x + 10, y - 8, 3.5, c); }
+/** "›" as two lines (the atlases have no arrows), as page.js chevron(). */
+function chevron(cv, x, y, c) { cv.line(x - 4, y - 8, x + 4, y, 3, c); cv.line(x + 4, y, x - 4, y + 8, 3, c); }
 
 /* ---------------- P4 HUD look ---------------- */
 const COLOURS = () => [
@@ -524,7 +551,7 @@ const alerts = {
         if (p.sitem('coldGuard')) {
             const on = p.sget('coldGuard') === true;
             ry = p.toggleRow(cv, rx, ry, cw, L('Protect a cold engine'), on, () => p.sset('coldGuard', !on), 'set:coldGuard');
-            ry = p.note(cv, rx, ry + 18, L('On a cold engine the lights come on earlier.'), cw) - 4;
+            ry = p.note(cv, rx, ry + 18, L('Only a hint: on a cold engine the lights come on earlier.'), cw) - 4;
         }
         // the lights' test: every display that draws them
         const live = p.live.filter((e) => e.hud.testShift);
@@ -638,6 +665,17 @@ const car = {
                 key: 'tankLitres', title: L('Tank'), value: t, options: (p.sitem('tankLitres').steps || []).map((x) => [x, L('{0} L', x)]), set: (x) => p.sset('tankLitres', x),
             }), 'set:tankLitres');
         }
+        if (p.sitem('engineNm') && p.sitem('engineKw')) {
+            // the engine's peaks: what torque and power in % count from (until the car sends its own %)
+            const nm = p.sget('engineNm'), kw = p.sget('engineKw'), now = ENGINES.find((x) => x[1] === nm && x[2] === kw);
+            const val = (a, b) => L('{0} Nm · {1} kW', a, b);
+            y = p.pickRow(cv, X, y, cw, L('Engine'), val(nm, kw), () => p.pick({
+                title: L('Engine'), value: now ? now[0] : null,
+                options: ENGINES.map((x) => [x[0], x[3] + ' · ' + val(x[1], x[2])]),
+                set: (k) => { const e = ENGINES.find((x) => x[0] === k); if (e) { p.sset('engineNm', e[1]); p.sset('engineKw', e[2]); } },
+            }), 'set:engine');
+            y = p.note(cv, X + 4, y + 20, L('For torque and power in %, while the car does not send its own.'), cw - 8) - 6;
+        }
         if (p.sitem('autoStart')) {
             const on = p.sget('autoStart') !== false;
             y = p.toggleRow(cv, X, y, cw, L('Start with the car'), on, () => p.sset('autoStart', !on), 'set:autoStart');
@@ -668,6 +706,13 @@ const car = {
         }
     },
 };
+
+// the engines the "Engine" row offers: [id, Nm, kW, models] (the models' names stay Latin; the kit's settings list
+// takes any other numbers). The B48 of the M135i / M235i (ADAC: 450 Nm, 225 kW), the B58 app.json's default is.
+const ENGINES = [
+    ['b48', 450, 225, 'M135i, M235i (B48)'],
+    ['b58', 500, 285, 'X3 M40i (B58)'],
+];
 
 /* ---------------- P9 Demo ---------------- */
 const DEMO_DATA = () => [['auto', L('Auto, until the car sends data')], ['on', L('On')], ['off', L('Off')]];

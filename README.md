@@ -6,8 +6,10 @@ HUD. It replaces our two apps Cluster Themes RU and HUD Widgets RU: the same eng
 process, and one simple page on the center screen shows both displays (in Russian on a Russian iDrive, since 0.26.0).
 
 - **Track** ("Daily+"): the speed big in the middle, the gear as a capsule (D4 / S3, blue with a
-  "COLD · LIMIT" note while the cold-engine guard holds the shift point down), shift lights, a shift bar whose
-  red zone starts at the live shift point, zone bars under oil / coolant / boost / fuel, compact tyre boxes,
+  "COLD · SHIFT" note while the cold-engine guard holds the shift point down: a hint, the engine is not limited),
+  shift lights, a shift bar whose red zone starts at the live shift point, six readout cells on the right (2 x 3
+  since 0.27.0: oil, coolant, boost, intake, gearbox oil, rear axle drive out of the box, each changeable) with solid
+  bars zoned for the sensor shown, fuel, compact tyre boxes,
   a NOW PLAYING panel (title, artist, progress) or THIS TRIP (km, time, average) when nothing plays, and the
   Maps on cluster map in the middle ("Show Waze map inside the theme"; the speed moves next to the gear);
   amber only on the speed and the music, grey headers elsewhere; at night headers and bars dim too;

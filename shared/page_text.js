@@ -97,7 +97,7 @@ const RU = {
     'One check needed: the CarPlay map, 3 minutes parked': 'Нужна одна проверка: карта CarPlay, 3 минуты на стоянке',
     'A HUD experiment is waiting: parked only, lever in P': 'Опыт с HUD ждёт вас: только на стоянке, рычаг в P',
     'Check where the HUD is on the windscreen: it was put back in the centre': 'Проверьте, где HUD на стекле: его вернули в центр',
-    'Is this a BMW M135i (F40)? Set a 50 L tank and the badge': 'Это BMW M135i (F40)? Подставить бак 50 л и шильдик',
+    'Is this a BMW M135i (F40)? Set the tank, badge, engine and cut-off': 'Это BMW M135i (F40)? Подставить бак, шильдик, мотор и отсечку',
     // 3. demo
     'Demo running · {0} s left: press to stop': 'Идёт демо · осталось {0} с — нажмите, чтобы остановить',
     // 4. waiting
@@ -184,6 +184,8 @@ const RU = {
     'CELL {0}: PICK A SENSOR': 'ЯЧЕЙКА {0} — ВЫБЕРИТЕ ДАТЧИК',
     'Put back as it was': 'Вернуть как было',
     'Press a cell to pick its sensor from the list.': 'Нажмите ячейку, чтобы выбрать для неё датчик из списка.',
+    'More sensors': 'Ещё датчики',
+    'Back to the start': 'В начало списка',
     'This theme has no cells for sensors. They are in: {0}.': 'В этой теме нет ячеек для датчиков. Они есть в темах: {0}.',
     'Tyre pressure': 'Давление шин',
     'Tyre temperature': 'Температура шин',
@@ -270,7 +272,7 @@ const RU = {
     'Light up earlier by': 'Лампы раньше отсечки на',
     'at the cut-off': 'на отсечке',
     'Protect a cold engine': 'Беречь холодный мотор',
-    'On a cold engine the lights come on earlier.': 'На холодном моторе лампы загораются раньше.',
+    'Only a hint: on a cold engine the lights come on earlier.': 'Только подсказка: на холодном моторе лампы загораются раньше.',
     'Test the lights · 4 s': 'Проверить лампы · 4 с',
     'Testing…': 'Идёт проверка…',
     'Stop first': 'Сначала остановитесь',
@@ -297,6 +299,8 @@ const RU = {
     'CAR': 'МАШИНА',
     'Car: BMW M135i (F40), set it up': 'Машина: BMW M135i (F40) — подставить',
     'Tank': 'Бак',
+    '{0} Nm · {1} kW': '{0} Н·м · {1} кВт',
+    'For torque and power in %, while the car does not send its own.': 'Для момента и мощности в %, пока машина не шлёт свои.',
     'Start with the car': 'Запускать вместе с машиной',
     'Page language': 'Язык страницы',
     'As in iDrive': 'Как в iDrive',
@@ -406,7 +410,8 @@ const RU = {
     'Put the sensors of {0} back as they were?': 'Вернуть датчики темы {0} как было?',
     'Put back': 'Вернуть',
     'Is this a BMW M135i (F40)?': 'Это BMW M135i (F40)?',
-    'I will set a 50 L tank and the M135i badge on the cluster. The cut-off stays: check it against the stock rev counter.': 'Поставлю бак 50 л и шильдик «M135i» на приборах. Отсечку не трогаю — сверьте её со штатным тахометром.',
+    'I will set a 50 L tank, the M135i badge, {0} Nm and {1} kW for the engine and a {2} rpm cut-off. Check the cut-off against the stock rev counter.': 'Поставлю бак 50 л, шильдик M135i, мотор {0} Н·м и {1} кВт и отсечку {2} об/мин. Сверьте отсечку со штатным тахометром.',
+    'I will set a 50 L tank, the M135i badge and {0} Nm and {1} kW for the engine. The cut-off stays at {2} rpm: check it against the stock rev counter.': 'Поставлю бак 50 л, шильдик M135i и мотор {0} Н·м и {1} кВт. Отсечка остаётся {2} об/мин — сверьте её со штатным тахометром.',
     'Yes, set it': 'Да, подставить',
 
     /* ---- app.json's own option labels, where a picker on the page shows them (as the kit's ru catalog says, or
@@ -440,6 +445,7 @@ const RU = {
     'mi': 'миль',
     '{0} L': '{0} л',
     '{0} s': '{0} с',
+    '{0} V': '{0} В',
 
     /* ---- sensor groups and sensors (3.9; shared/sensors.js) ---- */
     'Engine': 'Двигатель',
@@ -469,6 +475,26 @@ const RU = {
     'Tyre temperature, rear right': 'Температура шины: задняя правая',
     'Shift point': 'Точка переключения',
     'Last shift': 'Последнее переключение',
+    // 0.27.0: the car's own values read over diagnostics (F40 M135i: the Aisin gearbox, the xDrive clutch at the rear
+    // axle, the engine unit, the brakes). The names fit a cell row (24 bold, 392 px; 20 at the least).
+    'Gearbox oil temperature': 'Температура масла коробки',
+    'Rear axle drive temperature (xDrive clutch)': 'Температура заднего редуктора',
+    'Charge air temperature (after the intercooler)': 'Воздух после интеркулера',
+    'Exhaust temperature after the catalyst (modelled)': 'Температура выхлопа (расчётная)',
+    'Coolant at the radiator outlet': 'Охлаждающая жидкость после радиатора',
+    'Engine oil pressure': 'Давление масла',
+    'Engine oil level above minimum': 'Уровень масла над минимумом',
+    'Battery voltage (12 V)': 'Напряжение бортсети (12 В)',
+    'Boost target': 'Заданный наддув',
+    'Ignition timing': 'Угол опережения зажигания',
+    'Knock retard': 'Откат зажигания по детонации',
+    'Allowed engine speed (from the engine)': 'Допустимые обороты (от мотора)',
+    'Fuel rail pressure': 'Давление в топливной рампе',
+    'Lambda (air-fuel ratio)': 'Лямбда (состав смеси)',
+    'Brake pressure': 'Давление в тормозах',
+    'Torque to the rear axle': 'Момент на заднюю ось',
+    'xDrive clutch load': 'Нагрузка муфты xDrive',
+    'xDrive split, rear share': 'Доля момента на заднюю ось',
 };
 
 // counts: 'one|other' (the English forms, with {0}) -> the Russian one|few|many
@@ -532,6 +558,9 @@ const WHERE = {
     next: 'рядом', second: 'вторая', third: 'третья',
     'top row': 'верхний ряд', 'second row': 'второй ряд', 'third row': 'третий ряд', 'bottom row': 'нижний ряд',
     'right box': 'правый блок', 'left box': 'левый блок',
+    // Track's six cells (0.27.0): "right box, top left" ...
+    'top left': 'вверху слева', 'top right': 'вверху справа', 'middle left': 'в середине слева',
+    'middle right': 'в середине справа', 'bottom left': 'внизу слева', 'bottom right': 'внизу справа',
 };
 /**
  * "right, top (tall)": each part in Russian (RU words above); English as it is. An unknown word stays English.
@@ -644,6 +673,13 @@ const SENSOR_SHORT = {
     tyreTFL: ['Tyre temp FL', 'Темп. шины ПЛ'], tyreTFR: ['Tyre temp FR', 'Темп. шины ПП'],
     tyreTRL: ['Tyre temp RL', 'Темп. шины ЗЛ'], tyreTRR: ['Tyre temp RR', 'Темп. шины ЗП'],
     shiftAt: ['Shift point', 'Точка перекл.'], lastShift: ['Last shift', 'Посл. перекл.'], time: ['Clock', 'Часы'],
+    gearboxOil: ['Gearbox oil', 'Масло АКПП'], rearAxleTemp: ['Rear axle', 'Зад. редуктор'],
+    chargeAirTemp: ['Charge air', 'Надд. воздух'], exhaustTemp: ['Exhaust', 'Выхлоп'], radiatorOutTemp: ['Radiator out', 'ОЖ после рад.'],
+    oilPressure: ['Oil pressure', 'Давл. масла'], oilLevel: ['Oil level', 'Уровень масла'], batteryVoltage: ['Voltage', 'Напряжение'],
+    boostTarget: ['Boost target', 'Наддув, цель'], ignitionTiming: ['Timing', 'УОЗ'], knockRetard: ['Knock retard', 'Откат УОЗ'],
+    revLimit: ['Rev limit', 'Предел оборотов'], fuelRail: ['Rail pressure', 'Давл. в рампе'], lambda: ['Lambda', 'Лямбда'],
+    brakePressure: ['Brake pressure', 'Тормоз, давл.'], rearTorque: ['Rear torque', 'Момент сзади'],
+    xdriveClutchLoad: ['xDrive clutch', 'Муфта xDrive'], awdSplit: ['Rear share', 'Задняя ось, %'],
 };
 /** The sensor's short name for a narrow cell (sensorName() for one it does not know). */
 function sensorShort(s) {

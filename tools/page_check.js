@@ -687,7 +687,7 @@ const THEME_NAMES = optionLabels('c_hudLayout').concat(optionLabels('h_hudLayout
 const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
     'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'Apple', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
     'COMFORT', 'SPORT PLUS', 'SPORT+', 'SPORT', 'ECO PRO', 'HYBRID', 'ELECTRIC', 'HUD', 'BMW', 'ALPINA', 'PHEV', 'English',
-    'M135i', 'F40', 'M8', 'M3', 'M5', 'Retro 80s', '80s', 'UTC', 'psi', 'dpi', 'mph', 'lb-ft', 'hp', 'g', 'X', 'Z', 'i', 'M', 'P', 'D', 'S',
+    'M135i', 'F40', 'M8', 'M3', 'M5', 'M235i', 'X3 M40i', 'B48', 'B58', 'xDrive', 'Retro 80s', '80s', 'UTC', 'psi', 'dpi', 'mph', 'lb-ft', 'hp', 'g', 'X', 'Z', 'i', 'M', 'P', 'D', 'S',
 ]).sort((a, b) => b.length - a.length);
 /** The Latin left in s once the allowed names, units (°C, °F) and hex numbers (0x351) are taken out; '' when none. */
 function latinLeft(s) {
@@ -957,6 +957,13 @@ async function viewStates(lang) {
     ].concat(['Engine', 'Temps', 'Chassis', 'Fuel', 'Tyres', 'Drive'].map((c) => ({ view: 'p2', state: 'sensor group ' + c, keys: ['cat:' + c] })),
         // the theme with the most cells and the longest group (GT3, Tyres: 8 sensors)
         ['gt3', 'm'].map((t) => ({ view: 'p2', state: t + ', Tyres', keys: ['slots:' + t, 'cat:Tyres'] })), [
+        // a group longer than the rows (Engine 13, Temps 9 since 0.27.0): pages, the last row turns them
+        { view: 'p2', state: 'Engine, page 2', keys: ['cat:Engine', 'sensors:more'] },
+        { view: 'p2', state: 'Engine, page 3', keys: ['cat:Engine', 'sensors:more', 'sensors:more'] },
+        { view: 'p2', state: 'Temps, page 2', keys: ['cat:Temps', 'sensors:more'] },
+        { view: 'p2', state: 'gt3, Engine', keys: ['slots:gt3', 'cat:Engine'] },
+        { view: 'p2', state: 'Track, cell 5', keys: ['slots:track', 'slot:5'] },
+        { view: 'p8', state: 'engine pick', keys: ['set:engine'], expect: L && [/M135i, M235i \(B48\) · 450 Н·м · 225 кВт/, /X3 M40i \(B58\) · 500 Н·м · 285 кВт/] },
         { view: 'p5', state: 'moved', o: { hud: '480x240', values: { h_hudX: 30, h_hudY: -20, h_hudScale: 90 }, files: { 'hud/hud_size.json': { seen: ['800x480', '480x240'], last: '480x240', reset: null } } }, expect: L && [/Сдвиг: 3 вправо, 2 вверх|Сдвиг: 3 вправо, 2 вниз/, /90 %/] },
         { view: 'p5', state: 'G-series', o: { hud: '800x480' } },
         { view: 'p8', state: 'F40 not answered', o: { hud: '480x240' }, expect: L && [/BMW M135i \(F40\)/] },
@@ -994,6 +1001,18 @@ async function viewStates(lang) {
             if (st.view === 'p2' && /Dyno/.test(st.state) && w.lang === 'ru') {
                 const cells = s.keys.filter((k) => /^slot:/.test(k)).length;
                 if (cells !== 13) issue('words', where, cells + ' cells (Dyno has 13)');
+            }
+            if (st.view === 'p2' && /^Track/.test(st.state) && w.lang === 'ru') {
+                const cells = s.keys.filter((k) => /^slot:/.test(k)).length;
+                if (cells !== 6) issue('words', where, cells + ' cells (Track has 6 since 0.27.0)');
+                if (!s.has(/правый блок, в середине справа/)) issue('words', where, 'no "правый блок, в середине справа" (cell 5)');
+            }
+            if (st.view === 'p2' && /, page \d/.test(st.state)) {
+                // every sensor of the group on some page, none twice: the page shows its share and the turn row
+                const n = +/page (\d)/.exec(st.state)[1], sens = s.keys.filter((k) => /^sensor:/.test(k));
+                if (!sens.length || s.keys.indexOf('sensors:more') < 0) issue('views', where, 'page ' + n + ': ' + sens.length + ' sensors, turn row ' + (s.keys.indexOf('sensors:more') >= 0));
+                if (L && /Engine, page 3/.test(st.state) && !s.has(/В начало списка/)) issue('words', where, 'the last page has no "В начало списка"');
+                if (L && /page 2/.test(st.state) && /Engine/.test(st.state) && !s.has(/Ещё датчики/)) issue('words', where, 'page 2 of 3 has no "Ещё датчики"');
             }
         } catch (e) { issue('views', lang + ' ' + st.view + ' [' + st.state + ']', e.message.split('\n')[0]); }
         if (st.after) st.after(w);
@@ -1136,7 +1155,10 @@ async function states(lang) {
         { state: 'demo plays', o: {}, set: (w) => { w.engines.forEach((e) => { if (e.hud) { e.hud.demoPlaying = () => true; e.hud.demoLeft = () => 42000; const d = e.hud.car.data.bind(e.hud.car); e.hud.car.data = () => Object.assign(d(), { demo: true, demoShow: true }); } }); }, expect: L && [/Идёт демо · осталось 42 с/], chip: L ? 'ДЕМО' : 'DEMO' },
         { state: 'demo data', o: {}, set: (w) => { w.engines.forEach((e) => { if (e.hud) { const d = e.hud.car.data.bind(e.hud.car); e.hud.car.data = () => Object.assign(d(), { demo: true }); } }); }, chip: L ? 'ДЕМО-ДАННЫЕ' : 'DEMO DATA' },
         { state: 'F-series, tasks', o: { hud: '480x240', probe: 1 }, expect: L && [/Опыт с HUD ждёт вас: только на стоянке, рычаг в P/, /ещё 1/], task: true, press: L && /МЕСТО НА HUD НАД СКОРОСТЬЮ/i },
-        { state: 'T4 alone', o: { hud: '480x240' }, expect: L && [/Это BMW M135i \(F40\)\? Подставить бак 50 л и шильдик/], task: true, press: L && /Поставлю бак 50 л/ },
+        { state: 'T4 alone', o: { hud: '480x240' }, expect: L && [/Это BMW M135i \(F40\)\? Подставить бак, шильдик, мотор и отсечку/], task: true, press: L && /Поставлю бак 50 л/ },
+        // answered before 0.27.0 (tank and badge only): asked once more while the engine is still the B58's
+        { state: 'T4 again for the engine', o: { hud: '480x240', values: { tankLitres: 50, c_badge: 'M135i' }, files: { 'panel/checks.json': { onMigrated: '2026-12-01T00:00:00.000Z', f40Asked: '2026-12-13T00:00:00.000Z' } } }, expect: L && [/Подставить бак, шильдик, мотор и отсечку/], task: true, press: L && /мотор 450 Н·м и 225 кВт и отсечку 6 500 об\/мин/ },
+        { state: 'T4 answered with the engine', o: { hud: '480x240', values: { tankLitres: 50, c_badge: 'M135i', engineNm: 450, engineKw: 225 }, files: { 'panel/checks.json': { onMigrated: '2026-12-01T00:00:00.000Z', f40Asked: '2026-12-13T00:00:00.000Z' } } }, expect: L && [/Всё работает/] },
         { state: 'HUD put back in the middle', o: { files: { 'hud/hud_size.json': { seen: ['800x480', '480x240'], last: '480x240', reset: '2026-12-13T10:00:00.000Z' } }, hud: '480x240', values: { tankLitres: 50 } }, expect: L && [/Проверьте, где HUD на стекле: его вернули в центр/], task: true, press: L && /Размер/, gone: L && /Проверьте, где HUD/ },
         { state: 'mirror test pending', o: {}, set: () => fs.writeFileSync(process.env.MIRROR_STATUS, JSON.stringify({ version: '0.2.0', at: clock.now(), socket: true, grab: { state: 'waiting' } })),
             after: () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } }, expect: L && [/Нужна одна проверка: карта CarPlay, 3 минуты на стоянке/], task: true, press: L && /ЗЕРКАЛО КАРТЫ CARPLAY/i },
@@ -1172,7 +1194,7 @@ async function states(lang) {
         } catch (e) { issue('views', lang + ' ' + st.state, e.message.split('\n')[0]); }
         if (st.after) st.after(w);
     }
-    // T4: the F40 question sets the tank and the badge, nothing else (spec 3.6, 3.8)
+    // T4: the F40 question sets the tank, the badge, the engine's peaks and (from the default 7,000 only) the cut-off
     if (lang === 'ru') {
         const w = await makeWorld({ name: 'ru T4', lang, hud: '480x240' });
         try {
@@ -1180,16 +1202,47 @@ async function states(lang) {
             const t = classifyMain(s, w).task;
             if (t < 0 || !/M135i/.test(s.label(t))) fail('ru T4 "Это BMW M135i (F40)?"', 'no such task on a 480x240 HUD with a 65 L tank and no badge (status: ' + clip(statusOf(s)) + ')');
             else {
-                const red = w.store.get('redline');
                 s = await pressAt(w, s, t);
-                if (!s.has(/Поставлю бак 50 л/)) issue('words', 'ru T4 question', 'no "Поставлю бак 50 л и шильдик «M135i»..."');
+                if (!s.has(/Поставлю бак 50 л, шильдик M135i, мотор 450 Н·м и 225 кВт и отсечку 6 500 об\/мин/)) issue('words', 'ru T4 question', 'no "Поставлю бак 50 л, шильдик M135i, мотор 450 Н·м и 225 кВт и отсечку 6 500 об/мин..."');
                 s = await press(w, s, /Да, подставить/);
-                ok(w.store.get('tankLitres') === 50 && w.store.get('c_badge') === 'M135i' && w.store.get('redline') === red, 'ru T4 "Да, подставить": tank 50 L, badge M135i, redline untouched',
-                    'tank ' + w.store.get('tankLitres') + ', badge ' + w.store.get('c_badge') + ', redline ' + w.store.get('redline'));
+                const got = () => 'tank ' + w.store.get('tankLitres') + ', badge ' + w.store.get('c_badge') + ', engine ' + w.store.get('engineNm') + ' Nm / ' + w.store.get('engineKw') + ' kW, redline ' + w.store.get('redline');
+                ok(w.store.get('tankLitres') === 50 && w.store.get('c_badge') === 'M135i' && w.store.get('engineNm') === 450 && w.store.get('engineKw') === 225 && w.store.get('redline') === 6500,
+                    'ru T4 "Да, подставить": tank 50 L, badge M135i, engine 450 Nm / 225 kW, cut-off 6,500 (from the default 7,000)', got());
                 s = await frame(w);
                 ok(!/M135i/.test(statusOf(s)), 'ru T4 gone once answered', statusOf(s));
+                // the P8 row shows the engine now: "Двигатель 450 Н·м · 225 кВт"
+                s = await open(w, 'p8');
+                ok(s.has(/450 Н·м · 225 кВт/), 'ru P8 "Двигатель": 450 Н·м · 225 кВт after the F40 question', clip(s.all.join(' / '), 200));
             }
         } catch (e) { fail('ru T4', e.message); }
+        // a cut-off the driver picked stays (only the default 7,000 becomes 6,500)
+        const w2 = await makeWorld({ name: 'ru T4 own cut-off', lang, hud: '480x240', values: { redline: 7500 } });
+        try {
+            let s = await frame(w2);
+            const t = classifyMain(s, w2).task;
+            if (t < 0) fail('ru T4 own cut-off', 'no task (status: ' + clip(statusOf(s)) + ')');
+            else {
+                s = await pressAt(w2, s, t);
+                if (!s.has(/Отсечка остаётся 7 500 об\/мин/)) issue('words', 'ru T4 own cut-off', 'no "Отсечка остаётся 7 500 об/мин"');
+                s = await press(w2, s, /Да, подставить/);
+                ok(w2.store.get('redline') === 7500 && w2.store.get('engineNm') === 450, 'ru T4 with a cut-off of its own: the cut-off stays 7,500, the engine 450 Nm', 'redline ' + w2.store.get('redline') + ', engine ' + w2.store.get('engineNm'));
+            }
+        } catch (e) { fail('ru T4', e.message); }
+        // 0.27.0: Track's three cells became six (1-3 the old rows): a pick stays in its cell, a new cell that would show
+        // it twice gets what the pick had replaced (cell 3 intake: cell 4, intake by default, shows boost), once
+        try {
+            const w3 = await makeWorld({ name: 'ru track6', lang, files: { 'panel/slots.json': { track: { 3: 'intake' } } } });
+            const h = eng(w3, 'cluster'), sl = h.slotsOf('track'), at = (id) => (h.slotSensor('track', id, sl, true) || {}).id;
+            const got = sl.map((x) => x.id + ' ' + at(x.id)).join(', ');
+            ok(sl.length === 6 && at('3') === 'intake' && at('4') === 'boost' && at('5') === 'gearboxOil' && at('6') === 'rearAxleTemp',
+                'Track six cells: a pick of before 0.27.0 stays (cell 3 intake), new cell 4 shows boost, not intake twice', got);
+            const w4 = await makeWorld({ name: 'ru track6 again', lang, dir: w3.dir });
+            const h4 = eng(w4, 'cluster');
+            h4.setSlot('track', '4', null);
+            const w5 = await makeWorld({ name: 'ru track6 third', lang, dir: w3.dir });
+            const h5 = eng(w5, 'cluster'), at5 = (h5.slotSensor('track', '4', h5.slotsOf('track'), true) || {}).id;
+            ok(at5 === 'intake', 'Track six cells: the move runs once (cell 4 put back stays intake at the next start)', 'cell 4 ' + at5);
+        } catch (e) { fail('Track six cells', e.message); }
     }
 }
 function statusOf(s) { return s.texts.filter((t) => !t.frame && t.y > 50 && t.y <= 100).map((t) => t.s).join(' '); }
@@ -1432,7 +1485,7 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.26.0', 'app.json: version 0.26.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.27.0', 'app.json: version 0.27.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
     const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
     const notListed = want.filter((f) => shared.indexOf(f) < 0);

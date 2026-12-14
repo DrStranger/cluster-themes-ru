@@ -2,6 +2,84 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 14 2026
+
+- **Cat Clusters 0.27.0: six readouts in Track, the F40's own values, the CarPlay song, the speed on time.** What the
+  first evening with 0.26.0 on an F40 M135i asked for:
+  - **Track: six cells on the right.** The right column is a 2 x 3 grid now, in the same place (x 1410..1790, y
+    150..656), with its frames in a second boxes layer (`frame_r`, as Dyno's: the main frame holds 12 boxes at most;
+    not the `tiles` shader, which brought KOMBI down in 0.14.1). Cells 1-3 are the old three rows, now the left column
+    (oil, coolant, boost out of the box), so a pick made before stays where it was; 4-6 are new: intake air, gearbox
+    oil and the rear axle drive. Values in `y_val` (a wider one, like a clock, falls back to `small`), a long heading
+    in `v_label` (REAR TORQUE LB-FT). 29 layers on 4 connections (6 + 8 + 7 + 8), 16 effect layers (Dyno runs 18),
+    pixel memory unchanged at 8.2 MiB; nothing under the hood line, the strip or the gear-letter gap. Once, at the
+    first start: a new cell that would show the same sensor as a cell picked before (cell 3 picked to intake: cell 4's
+    default) shows what that pick had replaced instead (boost). The layout is made by `layouts/make_track.py`.
+  - **No more dots by the temperatures.** The bars under the readouts were 34 small segments with 3 px gaps: with
+    nothing lit (a cold engine under the bar's 40 °C, boost at 0, a sensor without a bar) they read as a row of grey
+    dots. They are solid now (no gap and a whole number of pixels per step, so no seams either): blue while cold,
+    white, red when hot, an empty one a faint line. The fuel bar and the music progress bar the same. A cell's bar
+    takes the zones of the sensor the cell shows now (`"zones": "sensor"`, `hud.js` `SLOT_ZONES`: oil, coolant and
+    boost up to their warning settings, intake and charge air, gearbox oil, rear axle drive); any other sensor gets one
+    plain colour, so a normal 14.3 V, an allowed 6,500 rpm or 13 % of xDrive clutch load is neither red nor "cold"
+    blue (they kept the default sensor's colours). Dyno's bars are as before.
+  - **The car's own values, read only** (`shared/sensors.js` POLL, `kit/runtime/dids.js` DidPoller, `hud.js`
+    `_startDme`): 18 new sensors for any readout cell: gearbox oil temperature (the F40's gearbox is an Aisin, whose
+    unit does not know the ZF 8HP identifiers 6000 / DA12 other apps use: EGS 22 403D, 4451, 4092 scaled by the unit's
+    variant from 22 F150, then the engine unit's 4650; or the head unit's BasicDataSet once it moves), the rear axle
+    drive (the xDrive clutch housing, LMV 0x19 22 4018, from BMW's fault records: may not be readable), torque to the
+    rear axle and the xDrive clutch load (LMV), the xDrive split (BasicDataSet, where the car fills it), the engine's
+    allowed speed (the head unit's DataPowerTrain2CRC, else DME 22 5544), oil pressure, oil level above the minimum,
+    battery voltage, boost target, charge air after the intercooler, exhaust after the catalyst (modelled), coolant at
+    the radiator outlet, ignition timing, knock retard, fuel rail pressure, lambda (DME) and brake pressure (DSC). Asked
+    only while a readout shows them (nothing while the theme is off: the page's switch, Maps on cluster holding the
+    cluster, the car switching off), one request at a time over the cluster engine's link, after boost and one ask per
+    0.4 s turn that waits 1 s at most (a silent unit never holds boost from the engine unit), each at its own pace
+    (gearbox, rear axle and radiator temperatures and the allowed engine speed every 5 s; charge air, exhaust, battery voltage and xDrive clutch load
+    every 2 s; oil and rail pressure, boost target and lambda every second; timing, knock, brake pressure and the torque
+    to the rear axle twice a second; oil level once a minute), nothing in demo; a candidate the unit refuses three times
+    is dropped, a silent unit is asked once a minute and given up after five, the first answer of each goes to the log
+    with its bytes. Identifiers and scalings come from BMW's own unit descriptions, read for facts only
+    (`tools/sensor_poll_check.js`), and are not yet checked on a car: a unit that doesn't answer leaves a dash. The
+    xDrive split reads REAR SHARE % (and a heading never repeats its unit: LAT G, not LAT G G). The front
+    differential has no sensor and the car gives no brake temperatures. `kit/runtime/ecus.js`: 0x19 is LMV xDrive,
+    0x38 is CHC chassis (was "VTG xDrive").
+  - **The page:** «Датчики в темах» shows Track's six cells ("правый блок, вверху слева" ...) and every new sensor with
+    a Russian name; a group with more sensors than rows (engine 13, temperatures 9) goes in pages, the last row «Ещё
+    датчики · 1 / 3» and «В начало списка» on the last page, the page with the cell's sensor first; still 30 places a
+    view at most.
+  - **The F40 question** (T4, «Это BMW M135i (F40)? Подставить бак, шильдик, мотор и отсечку»): yes sets the 50 L
+    tank, the M135i badge, the engine's peaks to the M135i's 450 Nm and 225 kW (ADAC) and the cut-off from the default
+    7,000 to 6,500 rpm (one you picked stays; BMW gives no B48 figure, so the question asks to check it against the
+    stock rev counter). Answered before 0.27.0 it is asked once more while the engine is still the X3's.
+  - **Engine peaks as settings:** `engineNm` / `engineKw` (500 Nm / 285 kW, an X3 M40i, by default; app.json
+    `config.engine` stays the fallback), what torque and power in % count from while the car sends no % of its own.
+    On the page: «Машина и единицы» › «Двигатель», M135i / M235i (B48) or X3 M40i (B58).
+  - **The cold "rev limiter" is a hint.** The cold-engine guard (on by default) moves the shift point down to 4,500
+    rpm with the oil at 30 °C and under and back up to the normal one by 80 °C, and Track's shift bar, lights and gear
+    follow it; the app never limits the engine. The page says so now («Только подсказка: на холодном моторе лампы
+    загораются раньше»), and the note by the gear reads COLD · SHIFT 4500 (was COLD · LIMIT). The engine's own allowed
+    maximum (DataPowerTrain2CRC, else DME 22 5544 every 10 s while the oil is cold and a theme shows) and its cut-off
+    reduction flag go to the log as the oil warms, to see whether a cold B48 really cuts off lower; the guard does not
+    use them yet.
+  - **CarPlay: the song and the artist.** On the F40 CarPlay puts only the artist and the album into the head unit's
+    now playing, so Track showed those. The song now comes from the CarPlay player's own item (MediaPlayer
+    CarPlayMedia `currentItemMetadata`, read again when the song changes), else the main menu's third line, only while
+    they name the same artist or album; USB, Bluetooth and radio are as before (`tools/media_check.js`). Not yet
+    confirmed on the car: the line «Now playing check» in «Ещё › Проверки › Подробности для разработчика» tells where
+    the song came from.
+  - **The speed on time.** BMW's own HUD showed the speed sooner than the theme: the theme painted it on its own tick
+    (Track every 300 ms). Now the speed paints as each of the car's samples arrives (about every 100 ms, at most every
+    90 ms, 200 ms for a big number while cluster-render's upload cap is low), a whole km/h turning back needs 0.3 km/h
+    past the half or a second (no flicker at a steady 59.5), and "--" if the speed stops coming while the engine runs.
+    The number is the car's own sample: a lead ahead of it while speeding up or braking (`speedLead`) is built in but
+    off: at 100 ms it took the number back on a gear change (91, then 89) and showed 1 km/h over the car's top speed
+    after a sudden lift; the log's once-a-minute line "signals, last minute while moving" will tell whether it is needed
+    (`tools/speed_check.js`: ramps, gear changes, a sudden lift, hard braking).
+  - Checks: `tools/page_check.js` (Track's six cells and the one-time move, the pages of a long group, the F40
+    question with the engine and the cut-off, «Двигатель»), `tools/sensor_poll_check.js`, `tools/media_check.js`,
+    `tools/speed_check.js`; hud_fit_check, shader_budget, the HMI language build and the kit hooks as before.
+
 ## Dec 13 2026
 
 - **Cat Clusters 0.26.0: a simple page in Russian.** The centre-screen page was two sections of seven tabs each, with
