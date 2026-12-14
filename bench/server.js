@@ -51,6 +51,15 @@
  *   refusal not used yet. Cat Clusters' Checks panel then runs on the bench: gear 0 and speed 0 in the signals is P,
  *   standing.
  *
+ * - BENCH_FAKE_ALERT=<name>: one fixed BMW warning in the cluster theme, without the demo (layout screenshots):
+ *   collision, prewarning, pedestrian, animal, cross, cross_right, wheel, evade, takeover, cc_amber, cc_red, or a step id
+ *   of shared/alerts_demo.js. POST /api/bench/alert {alert: '<name>' | ''} changes it live (kept for app restarts).
+ *   run-app.js puts it behind the car's own warnings and the demo; nothing of it is in the app.
+ * - POST /alerts-demo {play, at: s, step: index | id} (and the studio's POST /api/alerts-demo): the page's "Show BMW
+ *   warnings" demo (shared/alerts_demo.js) on the cluster, at a step or second for screenshots. It starts only parked
+ *   with the lever in P: the studio's route parks the car for it (speed 0, gear 0 = P); this one takes the signals as
+ *   they are (manual gear 0 is P; the demo mode feeds no lever: 'notP').
+ *
  * Bench only, never shipped to the car. No dependencies beyond Node.
  * The app runs on Node 8.16.2 (the car's version) from .cache/node8 when it's
  * there; BENCH_NODE=/path/to/node overrides.
@@ -618,6 +627,7 @@ const state = {
     signals: { t: 'signals', mode: 'demo', values: {} },
     drive: { t: 'drive', value: null },     // the drive mode buttons (FES actualValueModeDrivingExperience), null = car hasn't said
     fakeNav: null,                          // the fake route (POST /nav, fake-nav.js)
+    fakeAlert: undefined,                   // the fixed BMW warning set live (POST /api/bench/alert); undefined: BENCH_FAKE_ALERT's
 };
 let restartTimer = null;
 let stopping = false;
@@ -679,6 +689,7 @@ function forkApp() {
     const c = child;
     if (state.drive.value !== null) c.send(state.drive);
     if (state.fakeNav) c.send(state.fakeNav);
+    if (state.fakeAlert !== undefined) c.send({ t: 'fakeAlert', name: state.fakeAlert });
     const pipe = (stream, level) => {
         let rest = '';
         stream.on('data', (d) => {
@@ -779,6 +790,29 @@ function switchHud(b) {
     return [200, { ok: true, size, changed: true, closed }];
 }
 
+/**
+ * POST /api/bench/alert {alert: '<name>' | '' | null}: the fixed BMW warning on the cluster (BENCH_FAKE_ALERT), live.
+ * The name is checked against shared/alerts_demo.js (read again each time). Returns [status, body].
+ */
+function fakeAlertControl(b) {
+    const raw = b && typeof b === 'object' && !Array.isArray(b) ? b.alert : undefined;
+    if (raw !== null && raw !== undefined && typeof raw !== 'string') return [400, { error: 'bad_request', message: 'alert: a name or ""' }];
+    const name = String(raw || '').trim(), off = !name || name === 'off' || name === 'none';
+    let note = null, names = [];
+    try {
+        const f = path.join(ROOT, 'shared', 'alerts_demo.js');
+        [f, path.join(ROOT, 'shared', 'bmw_alerts.js')].forEach((x) => { delete require.cache[require.resolve(x)]; });
+        const AD = require(f);
+        names = Object.keys(AD.FIXED).concat(['cross_right'], AD.STEPS.map((x) => x.id)).filter((x, i, all) => all.indexOf(x) === i);
+        note = off ? null : AD.fixed(name);
+    } catch (e) { return [500, { error: 'no_alerts_demo', message: 'shared/alerts_demo.js: ' + e.message }]; }
+    if (!off && !note) return [400, { error: 'bad_request', message: 'no alert "' + name + '": one of ' + names.join(', ') }];
+    state.fakeAlert = off ? '' : name;
+    if (child) child.send({ t: 'fakeAlert', name: state.fakeAlert });
+    log('info', 'bench: fixed BMW warning ' + (off ? 'off' : name + ' (' + note.head + ' / ' + note.title + ')'));
+    return [200, { ok: true, alert: off ? null : name, note }];
+}
+
 /* ---------- HTTP ---------- */
 
 /** The body of a POST as JSON: the legacy routes keep their leniency (empty or unparsable: {}). */
@@ -831,6 +865,10 @@ async function handleWeb(req, res) {
     }
     if (req.method === 'POST' && url === '/api/bench/probe') {
         const [status, out] = probeControl(body);
+        return security.sendJson(res, status, out);
+    }
+    if (req.method === 'POST' && url === '/api/bench/alert') {
+        const [status, out] = fakeAlertControl(body);
         return security.sendJson(res, status, out);
     }
     if (url.indexOf('/api/') === 0) {
@@ -895,6 +933,13 @@ async function handleWeb(req, res) {
         if (!child) { res.writeHead(409); return res.end('app not running'); }
         child.send({ t: 'demo', play: b.play !== false, at: Number(b.at) || 0 });
         log('info', 'bench: ' + (b.play !== false ? 'play' : 'stop') + ' the demo');
+        res.writeHead(204); return res.end();
+    }
+    if (req.method === 'POST' && url === '/alerts-demo') {
+        // the page's "Show BMW warnings" (hud.playAlertsDemo / stopAlertsDemo); body { play, at: s into it, step: index | id }
+        if (!child) { res.writeHead(409); return res.end('app not running'); }
+        child.send({ t: 'alertsDemo', play: b.play !== false, at: Number(b.at) || 0, step: b.step });
+        log('info', 'bench: ' + (b.play !== false ? 'show' : 'stop') + ' the BMW warnings demo');
         res.writeHead(204); return res.end();
     }
     if (req.method === 'POST' && url === '/restart') {

@@ -435,6 +435,13 @@ function renderShows() {
   const b = $('#demoBtn');
   b.textContent = playing ? 'Остановить показ' + (left > 0 ? ' · ' + Math.ceil(left / 1000) + ' с' : '') : 'Демо-показ 60 с';
   b.classList.toggle('on', playing);
+  const ab = $('#alertsBtn');
+  if (ab) {
+    const aLeft = v.alertsDemo || 0, aOn = aLeft > 0 || !!(S.studio && S.studio.alertsDemo && S.studio.alertsDemo.playing);
+    const step = v.alertsStep;
+    ab.textContent = aOn ? 'Остановить уведомления' + (aLeft > 0 ? ' · ' + Math.ceil(aLeft / 1000) + ' с' : '') + (step ? ' · ' + (step.i + 1) + '/' + step.n : '') : 'Уведомления BMW 59 с';
+    ab.classList.toggle('on', aOn);
+  }
   const st = v.shiftTest || {};
   $('#shiftBtn').classList.toggle('on', !!(st.panel || st.hud));
   const note = $('#showNote');
@@ -483,6 +490,15 @@ async function demo() {
   const res = r.results || {};
   const bad = TARGETS.filter((t) => res[t] && res[t] !== 'started').map((t) => TARGET_NAMES[t] + ': ' + (DEMO_REASONS[res[t]] || res[t]));
   S.demoMsg = bad.length ? 'Не запустился — ' + bad.join('; ') : 'Показ идёт на обоих дисплеях';
+  S.demoMsgUntil = Date.now() + 6000;
+  renderShows();
+}
+async function alertsDemo() {
+  const v = S.values || {};
+  const playing = (v.alertsDemo || 0) > 0 || !!(S.studio && S.studio.alertsDemo && S.studio.alertsDemo.playing);
+  const r = await act(postJSON('/api/alerts-demo', { play: !playing }));
+  if (!r || playing) return;
+  S.demoMsg = r.result === 'started' ? 'Уведомления BMW идут на приборке' : 'Не запустились — ' + (DEMO_REASONS[r.result] || r.result || r.error);
   S.demoMsgUntil = Date.now() + 6000;
   renderShows();
 }
@@ -600,6 +616,7 @@ function build() {
     if (r) toast('Приложение перезапускается…');
   });
   $('#demoBtn').addEventListener('click', demo);
+  if ($('#alertsBtn')) $('#alertsBtn').addEventListener('click', alertsDemo);
   const hs = $('#hudSize');
   if (hs) fill(hs, h('span', { class: 'hs-label' }, 'HUD:'), HUD_SIZES.map(([v, label]) => h('button', { 'data-v': v, onclick: () => setHudSize(v) }, label)));
   $('#shiftBtn').addEventListener('click', shiftTest);

@@ -720,21 +720,76 @@ const DEMO_DATA = () => [['auto', L('Auto, until the car sends data')], ['on', L
 function demoState(p) {
     const all = p.live.filter((e) => e.hud.playDemo);
     const on = all.filter((e) => e.hud.demoPlaying());
-    const ready = on.length ? [] : all.filter((e) => e.hud.demoBlocked() === null);
     const reasons = all.map((e) => e.hud.demoBlocked());
-    const why = on.length || ready.length ? null : reasons.indexOf('moving') >= 0 ? 'moving' : reasons.every((r) => r === 'off') ? 'off' : 'notready';
+    // a real BMW warning on the cluster: no drive demo anywhere (the HUD's would run on beside it)
+    const ready = on.length || reasons.indexOf('real') >= 0 ? [] : all.filter((e, i) => reasons[i] === null);
+    const why = on.length || ready.length ? null : reasons.indexOf('moving') >= 0 ? 'moving' : reasons.indexOf('real') >= 0 ? 'real'
+        : reasons.every((r) => r === 'off') ? 'off' : 'notready';
     const left = on.length ? Math.max.apply(null, on.map((e) => e.hud.demoLeft())) : 0;
     return { all, on, ready, why, left };
 }
+/**
+ * The BMW warnings demo (alerts_demo.js, the cluster only): { h (the cluster's engine or null), on, why (hud.js
+ * alertsDemoBlocked, 'nocluster' without a cluster engine), left ms, step { i, n, id }, ended { why, key, at, ago } }.
+ */
+function alertsState(p) {
+    const h = p.E.cluster && p.E.cluster.hud && p.E.cluster.hud.playAlertsDemo ? p.E.cluster.hud : null;
+    if (!h) return { h: null, on: false, why: 'nocluster', left: 0, step: null, ended: null };
+    const on = h.alertsDemoPlaying();
+    return { h, on, why: on ? null : h.alertsDemoBlocked(), left: on ? h.alertsDemoLeft() : 0, step: on ? h.alertsDemoStep() : null, ended: h.alertsDemoEnded() };
+}
+/** Every demo stops (the drive's on each display, BMW's warnings on the cluster): one at a time. */
+function stopDemos(p) {
+    p.live.forEach((e) => {
+        if (e.hud.demoPlaying && e.hud.demoPlaying()) e.hud.stopDemo();
+        if (e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying()) e.hud.stopAlertsDemo();
+    });
+}
+const ENDED_MS = 60000;         // "Stopped: ..." stays this long after the show stopped by itself
+/** Why the BMW warnings demo can't start, in the page's words. */
+function alertsWhy(p, why) {
+    if (why === 'nocluster') return p.E.cluster && !p.E.cluster.hud ? L('Cluster did not start: details in More › Checks') : L('BMW warnings show on the cluster only');
+    if (why === 'moving') return L('Stop the car to play the demo');
+    if (why === 'notP') return L('Put the lever in P and stop');
+    if (why === 'off') return L('Turn on a theme on the cluster first');
+    if (why === 'held') return L('The cluster is taken: Maps on cluster, another app or BMW');
+    if (why === 'notready') return L('The cluster is not drawing yet');
+    if (why === 'alertsOff') return L('Turn on "BMW warnings inside the theme": More › Cluster look');
+    if (why === 'noWidgets') { const c = p.E.cluster; return L('The {0} theme draws no BMW warnings: pick another theme', p.themeName(c, c.hud.activeName)); }
+    if (why === 'notag') return L('The cluster can\'t show the DEMO tag now');
+    if (why === 'real') return L('A real BMW message is on the cluster now');
+    return '';
+}
+/** Why the BMW warnings demo stopped by itself (alerts_demo.js ended().key), in the page's words; '' for a stop pressed or its end. */
+function alertsStopped(e) {
+    const k = e.key || (/real/.test(e.why) ? 'real' : e.why === 'the car moved' ? 'moving' : e.why === 'the cluster theme is off' ? 'off' : '');
+    if (k === 'real') return L('Stopped: a real BMW message came');
+    if (k === 'moving') return L('Stopped: the car moved');
+    if (k === 'notP') return L('Stopped: the lever left P');
+    if (k === 'off') return L('Stopped: the cluster theme went off');
+    if (k === 'held') return L('Stopped: another app or BMW took the cluster');
+    if (k === 'notready') return L('Stopped: the cluster stopped drawing');
+    if (k === 'noWidgets') return L('Stopped: this theme draws no BMW warnings');
+    if (k === 'notag') return L('Stopped: the DEMO tag went off the cluster');
+    if (k === 'rebuild') return L('Stopped: the theme changed, start it again');
+    if (k === 'alertsOff') return L('Stopped: BMW warnings inside the theme went off');
+    return '';
+}
+const CW = 610, XR = X + 658;                    // two columns: the drive at X, BMW's warnings at XR (950)
 const demo = {
     title: () => L('Demo'),
     hint: () => '',
     draw(p, cv) {
-        const d = demoState(p), playing = d.on.length > 0;
-        p.button(cv, X, 64, 360, 80, playing ? L('Stop the demo') : L('Play the demo'), () => {
+        const d = demoState(p), playing = d.on.length > 0, a = alertsState(p);
+        // the drive (left)
+        p.label(cv, X, 84, L('DRIVE'), CW);
+        p.button(cv, X, 100, 360, 80, playing ? L('Stop the demo') : L('Play the demo'), () => {
             const now = d.all.filter((e) => e.hud.demoPlaying());
             if (now.length) now.forEach((e) => e.hud.stopDemo());
-            else d.all.forEach((e) => { if (e.hud.demoBlocked() === null) e.hud.playDemo(); });
+            else {
+                stopDemos(p);
+                if (!d.all.some((e) => e.hud.demoBlocked() === 'real')) d.all.forEach((e) => { if (e.hud.demoBlocked() === null) e.hud.playDemo(); });
+            }
             p.kick();
         }, 'demo:play', { primary: !playing, disabled: !playing && !!d.why, icon: playing ? 'stop' : 'play', size: 26 });
         const where = (list) => (list.length > 1 ? 'both' : list.length ? list[0].id : '');
@@ -743,15 +798,36 @@ const demo = {
             const s = Math.ceil(d.left / 1000), w = where(d.on);
             line = w === 'both' ? L('Running on the cluster and HUD · {0} s left', s) : w === 'hud' ? L('Running on the HUD · {0} s left', s) : L('Running on the cluster · {0} s left', s);
         } else if (d.why === 'moving') line = L('Stop the car to play the demo');
+        else if (d.why === 'real') line = L('A real BMW message is on the cluster now');
         else if (d.why === 'off') line = L('Turn on a theme on the cluster or HUD first');
         else if (d.why) line = p.E.cluster && p.E.cluster.hud ? L('The cluster is not drawing yet') : L('The HUD is not drawing yet');
-        if (line) p.tx(cv, line, X, 186, 24, playing ? C.blueHi : C.text, { maxW: BW });
-        let y = p.note(cv, X, 228, L('About a minute: revs, shifts and warnings. Only when stopped.'), BW);
+        if (line) p.note(cv, X, 218, line, CW, { size: 24, color: playing ? C.blueHi : C.text, lines: 2 });
+        const y1 = p.note(cv, X, 286, L('About a minute: revs, shifts and warnings. Only when stopped.'), CW);
+        // BMW's warnings on the cluster (right)
+        p.label(cv, XR, 84, L('BMW WARNINGS'), CW);
+        const can = a.on || !a.why;
+        p.button(cv, XR, 100, 480, 80, a.on ? L('Stop the show') : L('Show BMW warnings'), () => {
+            if (a.h.alertsDemoPlaying()) a.h.stopAlertsDemo();
+            else { stopDemos(p); a.h.playAlertsDemo(); }
+            p.kick();
+        }, 'demo:alerts', { primary: !a.on, disabled: !can || !a.h, icon: a.on ? 'stop' : 'play', size: 26 });
+        if (a.on) {
+            p.note(cv, XR, 218, L('Running on the cluster · {0} s left', Math.ceil(a.left / 1000)), CW, { size: 24, color: C.blueHi, lines: 1 });
+            if (a.step) p.note(cv, XR, 250, L('{0} of {1}: {2}', a.step.i + 1, a.step.n, PT.alertStep(a.step.id)), CW, { lines: 1 });
+        } else {
+            const why = alertsWhy(p, a.why), e = a.ended;
+            // ago: by the show's steady clock (the head unit's time may be set meanwhile)
+            const stopped = e && (typeof e.ago === 'number' ? e.ago : Date.now() - e.at) < ENDED_MS ? alertsStopped(e) : '';
+            if (why) p.note(cv, XR, 218, why, CW, { size: 24, color: C.text, lines: 2 });
+            else if (stopped) p.note(cv, XR, 218, stopped, CW, { size: 24, color: C.amber, lines: 2 });
+        }
+        const y2 = p.note(cv, XR, 286, L('About a minute: a collision, a pedestrian, an animal, the wheel and BMW messages, as the theme draws them. On the cluster only, parked with the lever in P.'), CW);
+        // the demo data, under both
         if (p.sitem('demo')) {
             const v = p.sget('demo'), list = DEMO_DATA(), o = list.find((x) => x[0] === v);
-            p.pickRow(cv, X, y + 20, 820, L('Demo data'), o ? o[1] : String(v), () => p.pick({ title: L('Demo data'), options: list, value: v, set: (x) => p.sset('demo', x) }), 'set:demo');
+            p.pickRow(cv, X, Math.max(y1, y2) + 12, 820, L('Demo data'), o ? o[1] : String(v), () => p.pick({ title: L('Demo data'), options: list, value: v, set: (x) => p.sset('demo', x) }), 'set:demo');
         }
-        if (playing && !p._demoTimer) p._demoTimer = setTimeout(() => { p._demoTimer = null; p.kick(); }, 1000);
+        if ((playing || a.on) && !p._demoTimer) p._demoTimer = setTimeout(() => { p._demoTimer = null; p.kick(); }, 1000);
     },
 };
 
@@ -789,9 +865,9 @@ function tiles(p) {
     out.push({ id: 'gmeter', icon: 'gmeter', title: L('G-meter'), value: L('range {0} g', PT.num(p.sget('gRange'), 1)) + ' · ' + (tr ? L('trail {0} s', tr) : L('no trail')), run: () => p.open({ v: 'gmeter' }) });
     const zone = String(PT.zoneName(p.sget('timeZone'))).replace(/\s*\(.*\)$/, '');
     out.push({ id: 'car', icon: 'car', title: L('Car and units'), value: [p.sget('units') === 'us' ? L('mph') : L('km/h'), L('tank {0} L', p.sget('tankLitres')), zone].join(' · '), run: () => p.open({ v: 'car' }) });
-    out.push({ id: 'demo', icon: 'play', title: L('Demo'), value: L('a show while parked, about a minute'), run: () => p.open({ v: 'demo' }) });
+    out.push({ id: 'demo', icon: 'play', title: L('Demo'), value: L('a drive and BMW warnings, while parked'), run: () => p.open({ v: 'demo' }) });
     return out;
 }
 
 const VIEWS = { modes, readouts, clusterLook, badge, hudLook, position, alerts, gmeter, car, demo };
-module.exports = { VIEWS, tiles, WARN_KEYS, warnText, demoState };
+module.exports = { VIEWS, tiles, WARN_KEYS, warnText, demoState, alertsState };

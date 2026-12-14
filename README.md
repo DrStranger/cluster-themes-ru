@@ -13,7 +13,9 @@ process, and one simple page on the center screen shows both displays (in Russia
   a NOW PLAYING panel (title, artist, progress) or THIS TRIP (km, time, average) when nothing plays, and the
   Maps on cluster map in the middle ("Show Waze map inside the theme"; the speed moves next to the gear);
   amber only on the speed and the music, grey headers elsewhere; at night headers and bars dim too;
-- BMW's Check Control messages and collision warnings as Track's own notifications, in Russian;
+- BMW's Check Control messages and collision warnings as the theme's own notifications in every built-in cluster theme
+  (since 0.27.0; Track only before; an own `my_*` layout made before 0.27.0 has none), in Russian; «Ещё › Демо ›
+  Показать уведомления BMW» shows each kind in a minute, parked with the lever in P. Not yet checked on a car;
 - song titles keep Russian, Ukrainian and Belarusian letters (`shared/hud.js` `mediaText`, fonts `ru_title` / `ru_artist`
   baked from Roboto Condensed, SIL OFL 1.1, `tools/bake_fonts.py`);
 - defaults: Track on the cluster in every drive mode, Daily on the HUD, km/h, °C, bar, 24-hour clock, Moscow time

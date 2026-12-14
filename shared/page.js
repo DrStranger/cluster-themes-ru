@@ -302,9 +302,11 @@ class Page {
         this.cuts = 0; this.cutList = [];
         cv.clear(C.bg);
         cv.gradientRect(0, 0, W, bottom + 8, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
-        // the header: the app's name, no tabs; an amber chip while demo data shows or the demo plays
+        // the header: the app's name, no tabs; an amber chip while demo data shows or a demo plays (the drive, or BMW's
+        // warnings: alerts_demo.js, on the car's own data)
         const dd = this.live.map((e) => e.hud.car && e.hud.car.data && e.hud.car.data()).filter(Boolean);
-        const demo = dd.some((d) => d.demo), show = dd.some((d) => d.demo && d.demoShow);
+        const warns = this.live.some((e) => e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying());
+        const demo = warns || dd.some((d) => d.demo), show = warns || dd.some((d) => d.demo && d.demoShow);
         G.frame(cv, this.theme(), [], -1, demo ? [{ text: show ? L('DEMO') : L('DEMO DATA'), color: '#ffb020' }] : []);
         const v = this.gpu ? this.top() : { v: 'main' };
         // the view under an open list or question takes no taps (nor anything on the picture path)

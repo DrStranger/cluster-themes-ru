@@ -21,6 +21,7 @@
  *   wazeText(code, theme)  the map-in-the-theme status, by waze.js info().code ('noWindow': the theme has no map)
  *   zoneName(v), zoneOrder(values)  the clock's time zone (shared/tz.js) and the zone list, Russia's first in Russian
  *   probeWhy(reason)       cluster-render's reason for a HUD probe step that did not run, in a few words
+ *   alertStep(id)          a step of the BMW warnings demo (alerts_demo.js ids: carEarly, car, person, ...)
  *   missing()              the keys L() was asked for in Russian and RU does not have (tools/page_check.js)
  *
  * Russian is short and plain, as on BMW's own screens: the page draws it at 20 px and more, in the widths of
@@ -100,6 +101,7 @@ const RU = {
     'Is this a BMW M135i (F40)? Set the tank, badge, engine and cut-off': 'Это BMW M135i (F40)? Подставить бак, шильдик, мотор и отсечку',
     // 3. demo
     'Demo running · {0} s left: press to stop': 'Идёт демо · осталось {0} с — нажмите, чтобы остановить',
+    'BMW warnings demo · {0} s left: press to stop': 'Показ уведомлений · осталось {0} с — нажмите, чтобы остановить',
     // 4. waiting
     'Connecting to the cluster…': 'Подключаюсь к приборам…',
     'The car is off: the themes come back by themselves': 'Машина выключена — темы вернутся сами',
@@ -165,7 +167,6 @@ const RU = {
     'trail {0} s': 'след {0} с',
     'no trail': 'без следа',
     'tank {0} L': 'бак {0} л',
-    'a show while parked, about a minute': 'показ на стоянке, около минуты',
     'CarPlay mirror': 'зеркало CarPlay',
     'place on the HUD': 'место на HUD',
     'waiting: {0}': 'ждёт: {0}',
@@ -330,6 +331,31 @@ const RU = {
     'About a minute: revs, shifts and warnings. Only when stopped.': 'Около минуты: обороты, переключения и предупреждения. Только стоя.',
     'Demo data': 'Демо-данные',
     'Auto, until the car sends data': 'Авто — пока машина не прислала данные',
+    'a drive and BMW warnings, while parked': 'поездка и уведомления BMW, стоя',
+    'DRIVE': 'ПОЕЗДКА',
+    'BMW WARNINGS': 'УВЕДОМЛЕНИЯ BMW',
+    'Show BMW warnings': 'Показать уведомления BMW',
+    'Stop the show': 'Остановить показ',
+    '{0} of {1}: {2}': '{0} из {1}: {2}',
+    'About a minute: a collision, a pedestrian, an animal, the wheel and BMW messages, as the theme draws them. On the cluster only, parked with the lever in P.':
+        'Около минуты: столкновение, пешеход, животное, руль и сообщения BMW — так, как их рисует тема. Только на приборах, на стоянке, рычаг в P.',
+    'BMW warnings show on the cluster only': 'Уведомления BMW показываются только на приборах',
+    'Turn on a theme on the cluster first': 'Сначала включите тему на приборах',
+    'Turn on "BMW warnings inside the theme": More › Cluster look': 'Включите «Предупреждения BMW внутри темы»: Ещё › Вид приборов',
+    'The {0} theme draws no BMW warnings: pick another theme': 'Тема {0} не рисует уведомления BMW — выберите другую',
+    'A real BMW message is on the cluster now': 'Сейчас на приборах настоящее сообщение BMW',
+    'Stopped: a real BMW message came': 'Показ остановлен: пришло настоящее сообщение BMW',
+    'Stopped: the car moved': 'Показ остановлен: машина поехала',
+    'Stopped: the cluster theme went off': 'Показ остановлен: тема на приборах выключилась',
+    'The cluster is taken: Maps on cluster, another app or BMW': 'Приборы заняты: «Карты на приборах», другое приложение или BMW',
+    'The cluster can\'t show the DEMO tag now': 'Приборы сейчас не могут показать метку DEMO',
+    'Stopped: the lever left P': 'Показ остановлен: рычаг вышел из P',
+    'Stopped: another app or BMW took the cluster': 'Показ остановлен: приборы заняло другое приложение или BMW',
+    'Stopped: the cluster stopped drawing': 'Показ остановлен: приборы перестали рисовать',
+    'Stopped: this theme draws no BMW warnings': 'Показ остановлен: эта тема не рисует уведомления BMW',
+    'Stopped: the DEMO tag went off the cluster': 'Показ остановлен: метка DEMO пропала с приборов',
+    'Stopped: the theme changed, start it again': 'Показ остановлен: тема сменилась — запустите снова',
+    'Stopped: BMW warnings inside the theme went off': 'Показ остановлен: «Предупреждения BMW внутри темы» выключены',
 
     /* P10 Checks */
     'One-off experiments and data for the developer. You do not need to come here in everyday life.': 'Разовые опыты и данные для разработчика. В обычной жизни сюда заходить не нужно.',
@@ -736,6 +762,34 @@ function wazeText(code, theme) {
     return L(WAZE[code] || WAZE.waiting, theme);
 }
 
+/* ---- the BMW warnings demo's steps (alerts_demo.js ids), as More > Demo names them (never "Check Control") ---- */
+const ALERT_STEPS = {
+    carEarly: 'Car ahead: early warning',
+    car: 'Car ahead: collision warning',
+    person: 'Pedestrian ahead',
+    animal: 'Animal on the right',
+    cross: 'Cross traffic from the left',
+    wheel: 'Take the wheel',
+    evade: 'Evasive steering aid',
+    takeover: 'Take over',
+    ccAmber: 'An amber BMW message',
+    ccRed: 'A red BMW message',
+};
+Object.assign(RU, {
+    'Car ahead: early warning': 'Машина впереди: внимание',
+    'Car ahead: collision warning': 'Машина впереди: опасность столкновения',
+    'Pedestrian ahead': 'Пешеход впереди',
+    'Animal on the right': 'Животное справа',
+    'Cross traffic from the left': 'Поперечное движение слева',
+    'Take the wheel': 'Возьмите руль',
+    'Evasive steering aid': 'Помощь при уклонении',
+    'Take over': 'Возьмите управление',
+    'An amber BMW message': 'Жёлтое сообщение BMW',
+    'A red BMW message': 'Красное сообщение BMW',
+});
+/** A step of the BMW warnings demo by its id (alerts_demo.js); unknown: ''. */
+function alertStep(id) { return Object.prototype.hasOwnProperty.call(ALERT_STEPS, id) ? L(ALERT_STEPS[id]) : ''; }
+
 /* ---- the clock's time zone (shared/tz.js names) ---- */
 Object.assign(RU, {
     'Not set (UTC)': 'Не задан (UTC)',
@@ -840,5 +894,5 @@ function missing() { return Array.from(missed); }
 
 module.exports = {
     L, N, lang, num, int, where, themeName, themeTag, sensorName, sensorShort, catName, wazeText, zoneName, zoneOrder,
-    probeWhy, missing, RU, RU_PLURAL, TAGS, NAMES, WAZE, WHERE, WHERE_SHORT, SENSOR_SHORT,
+    probeWhy, alertStep, missing, RU, RU_PLURAL, TAGS, NAMES, WAZE, WHERE, WHERE_SHORT, SENSOR_SHORT, ALERT_STEPS,
 };

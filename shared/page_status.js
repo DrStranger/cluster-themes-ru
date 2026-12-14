@@ -13,7 +13,8 @@
  * The phrase is worked out from the engines' own fields (activeName, vehHeld, claimBy, screen, problem, their
  * cluster-render client and its hello), waze.js info(), the mirror helper's status, the HUD probe, hud_size.json and
  * checks.json; nothing in hud.js changes for it. The first that applies shows: 1 a fault (amber), 2 a task (amber, a
- * press opens the view for it; "· 2 more" when there are more), 3 the demo (a press stops it), 4 waiting (blue), 5 the
+ * press opens the view for it; "· 2 more" when there are more), 3 a demo, the drive or BMW's warnings (a press stops
+ * both), 4 waiting (blue), 5 the
  * map in the theme (amber), 6 all well (green), or BMW's own on both (grey).
  *
  * checks.json: { onMigrated, mirrorDone, mirrorAskedAt, mirrorNoRemind, probeDone, probeNoRemind, positionSeen,
@@ -248,11 +249,17 @@ class PageStatus {
             const t = this.tasks();
             if (t.length) return { tone: 'task', text: t[0].text, tail: t.length > 1 ? L('· {0} more', t.length - 1) : '', run: t[0].run, task: t[0].id };
         }
-        // 3. the demo
+        // 3. a demo: the drive, or BMW's warnings on the cluster (alerts_demo.js); a press stops both
         const demo = live.filter((e) => e.hud.demoPlaying && e.hud.demoPlaying());
-        if (demo.length) {
+        const warns = live.filter((e) => e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying());
+        if (demo.length || warns.length) {
+            const stopAll = () => { live.forEach((e) => { if (e.hud.demoPlaying && e.hud.demoPlaying()) e.hud.stopDemo(); if (e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying()) e.hud.stopAlertsDemo(); }); p.kick(); };
+            if (warns.length) {
+                const left = Math.max.apply(null, warns.map((e) => e.hud.alertsDemoLeft()));
+                return { tone: 'demo', text: L('BMW warnings demo · {0} s left: press to stop', Math.ceil(left / 1000)), run: stopAll };
+            }
             const left = Math.max.apply(null, demo.map((e) => e.hud.demoLeft ? e.hud.demoLeft() : 0));
-            return { tone: 'demo', text: L('Demo running · {0} s left: press to stop', Math.ceil(left / 1000)), run: () => { demo.forEach((e) => e.hud.stopDemo()); p.kick(); } };
+            return { tone: 'demo', text: L('Demo running · {0} s left: press to stop', Math.ceil(left / 1000)), run: stopAll };
         }
         // 4. waiting
         if (offline.length) return { tone: 'wait', text: L('Connecting to the cluster…') };

@@ -18,7 +18,8 @@ tools/            bake_fonts.py re-bakes each target's fonts from tools/fonts-sr
                   previews.py shoots the centre screen's layout pictures on the bench,
                   shader_budget.js checks every built-in layout's effect shaders,
                   hud_fit_check.js checks the HUD layouts at 800x480 and 480x240 (docs/F_SERIES_HUD.md),
-                  page_check.js checks the centre-screen page in English and Russian (below)
+                  page_check.js checks the centre-screen page in English and Russian (below),
+                  alerts_check.js BMW's warnings in the cluster themes and the «Показать уведомления BMW» demo
 scripts/          deploy.sh pushes layout files to the car over SSH
 docs/images/      the screenshots and GIFs in the READMEs, taken from the bench
 mgu-repo.json     tells the Store how to build the apps
@@ -84,13 +85,19 @@ atlases' own axes and packs them under each size; the existing glyphs stay byte 
 ```sh
 node tools/page_check.js                       # every view, en and ru, 800x480 and 480x240 HUD, both drawing paths
 node tools/page_check.js --png /tmp/page       # and a picture of each
+node tools/alerts_check.js                     # BMW's warnings: the real path, the demo, the block in every cluster theme
 node kit/tools/test_hmi_language.js --build   # built as the Store builds it (only mgu-repo.json's paths), then checked
 node kit/tools/test_kit_hooks.js
 EMU_HMI_LANGUAGE=RUSSISCH HUD_CLUSTER_SOCKET=<a fake cluster-render socket> node kit/tools/emu.js cat_clusters
 ```
 
 `page_check.js` runs the real page and engines (not started) against a cluster-render stand-in and virtual clocks and
-writes nothing in the repo. In the emulator (http://localhost:8077: the mouse is touch, `[` `]` turn, Enter presses,
+writes nothing in the repo. Its worlds park the car in P (`lever` in `makeWorld`) and connect the connections a layout
+asks for as a started engine would. A new cluster layout needs BMW's alert block (the `alert_*` widgets: two `box`
+layers with `showWhen` `alertRed` / `alertAmber`, three texts with `{{alertHead}}`, `{{alertTitle}}`, `{{alertSub}}`,
+`"ellipsis": true` on the title and the line under it); `alerts_check.js` section 9 checks it in every built-in theme,
+with the map down and up: fonts and heights, inside its box, clear of the speed, the gear and the rev scales, the
+DEMO tag clear, 8 layers a connection. In the emulator (http://localhost:8077: the mouse is touch, `[` `]` turn, Enter presses,
 the arrows push) the stub head unit answers `HMIContext` with `EMU_HMI_LANGUAGE`; the engines need a cluster-render
 at `HUD_CLUSTER_SOCKET` (the bench's, or a stand-in), else the page says cluster-render is missing. The bench takes the
 HUD slot probe with `BENCH_HUD_PROBE=1` (bench/README.md; gear 0 and speed 0 in its signals are P, standing), else

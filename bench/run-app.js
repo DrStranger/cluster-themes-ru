@@ -20,6 +20,15 @@
  * manual values (with waves evaluated here every 50 ms), and start the demo or the shift-light test on both engines
  * with the speed held at 0. No car code is changed: the engine class is wrapped as it is loaded.
  *
+ * BMW's warnings on the cluster (bench only): BENCH_FAKE_ALERT=<name> (or the IPC message fakeAlert, POST
+ * /api/bench/alert) shows one fixed notification in the cluster theme, without the demo and without the DEMO tag, for
+ * a layout's screenshots: collision, prewarning, pedestrian, animal, cross, cross_right (the longest title), wheel,
+ * evade, takeover, cc_amber, cc_red, or a step id of shared/alerts_demo.js; off / none / '' clears it. It sits behind a
+ * real one (the studio's «Предупреждение» toggle) and behind the BMW warnings demo, and touches no signal. The IPC
+ * message alertsDemo { play, at (s), step (index or id), hold } starts or stops the demo itself on the cluster engine;
+ * hold parks the car for it (speed 0 and the lever at P, as the demo needs: alerts_demo.js) and the reply's at is where
+ * it really started (clamped to 0-58 s).
+ *
  * The HUD's size comes from cluster-render's hello (the F40's is 480x240, docs/F_SERIES_HUD.md): an engine reports
  * its size, its design size and where its layout came from (design, hand-made "@WxH", or fitted), a draft for
  * another size than the design's carries "size" and is served by the engine's loadSized, and the studio asks the
@@ -66,6 +75,9 @@ const quietUntil = { panel: 0, hud: 0 };        // the folder watch's rebuild af
 let nightForce = process.env.BENCH_NIGHT === '1' ? true : process.env.BENCH_NIGHT === '0' ? false : null;
 let editHud = false;                            // the HUD layout is being edited: no hudX / hudY / hudScale (JSON px = screen px)
 let hold = false;                               // the manual speed is held at 0 (the demo show, the shift-light test)
+let park = false;                               // ... and the lever at P (the BMW warnings demo starts only in P: alerts_demo.js)
+// the fixed BMW warning on the cluster (BENCH_FAKE_ALERT, IPC fakeAlert): its name, '' for none
+let fakeAlert = String(process.env.BENCH_FAKE_ALERT || '').trim();
 // the widget types drawn as pixels: a copy of hud.js IMAGE_TYPES (shared/hud.js, "const IMAGE_TYPES"); keep the two in step
 const IMAGE_TYPES = { text: true, scale: true, stripe: true, badge: true, gridlabels: true, icon: true, swatchimg: true, nav: true, garland: true };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -241,8 +253,14 @@ function wrapEngine(Base) {
             });
             this.__upSize = keyOf(sizeOf(this));
             engineUp(this, false);
+            // the fixed BMW warning (BENCH_FAKE_ALERT): behind the car's own and the demo's, the setting still rules
+            if (this.alerts) {
+                const A = this.alerts, realNow = A.now.bind(A);
+                A.now = function () { const n = realNow(); return n || (A.enabled() ? fakeNote() : null); };
+                if (fakeAlert) fakeNote(true);
+            }
         }
-        _chosenName() { return force[this.target] || super._chosenName(); }
+        _chosenName(own) { return force[this.target] || super._chosenName(own); }
         _offset() { return editHud && this.target === 'hud' ? { x: 0, y: 0 } : super._offset(); }
         _scale() { return editHud && this.target === 'hud' ? 1 : super._scale(); }
         _rebuildInner() {
@@ -271,6 +289,20 @@ function wrapEngine(Base) {
     }
     Wrapped.__bench = true;
     return Wrapped;
+}
+
+/** The fixed notification BENCH_FAKE_ALERT / fakeAlert names (shared/alerts_demo.js fixed()), or null; say: log it. */
+let fakeCache = { name: null, note: null };
+function fakeNote(say) {
+    if (!fakeAlert) return null;
+    if (fakeCache.name !== fakeAlert) {
+        const AD = engineModule('alerts_demo'), n = AD && AD.fixed ? AD.fixed(fakeAlert) : undefined;
+        fakeCache = { name: fakeAlert, note: n || null };
+        if (n === undefined) log.warn('bench: BENCH_FAKE_ALERT "' + fakeAlert + '": no such alert (' + (AD && AD.FIXED ? Object.keys(AD.FIXED).concat(['cross_right']).join(', ') : 'alerts_demo.js missing') + ')');
+        else say = true;
+    }
+    if (say && fakeCache.note) log.info('bench: fixed BMW warning on the cluster: ' + fakeAlert + ' (' + fakeCache.note.head + ' / ' + fakeCache.note.title + (fakeCache.note.sub ? ' / ' + fakeCache.note.sub : '') + ')');
+    return fakeCache.note ? Object.assign({}, fakeCache.note) : null;
 }
 
 /** engineUp (API.md §7.3): who the engine is, its size now and its design size; again: sent after a size change. */
@@ -361,9 +393,11 @@ function current() {
     const now = Date.now(), v = Object.assign({}, manual);
     Object.keys(waves).forEach((k) => { v[k] = waveAt(waves[k], now); });
     if (hold) v.speed = 0;
+    if (park) v.gear = 0;                 // gear 0: N_OR_P, the lever P (below)
     return v;
 }
 const feedSpeed0 = () => hu.feed('de.bmw.infotainment.vehicle.Vehicle2', 'statusCarSpeed2', { speedVehicleCentreOfGravity: 0 });
+const feedP = () => hu.feed('de.bmw.infrastructure.VehicleInformation', 'statusGearboxDrive', { statusActualGearDrive: 'N_OR_P', statusActualStageDrive: 'P' });
 
 // the drive mode buttons, sent once a second as the car does on change (wire numbers: 1 Sport, 4 Comfort, 7 Eco Pro)
 setInterval(() => { if (drive !== null) hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusFESVehicleDynamicSwitchHMI', { actualValueModeDrivingExperience: drive }); }, 1000);
@@ -426,11 +460,14 @@ setInterval(() => {
     out.boost = hud._boost();
     out.fuelL = hud.fuelL; out.range = hud.rangeKm; out.ambient = hud.ambient;
     const demo = {}, shiftTest = {};
+    let alertsDemo = 0, alertsStep = null;
     huds.forEach((h) => {
         try { demo[h.target] = h.demoLeft(); } catch (e) { demo[h.target] = 0; }
         shiftTest[h.target] = !!h.shiftTesting();
+        // the BMW warnings demo (the cluster engine only; engines before 0.27.0 have none)
+        try { if (h.alertsDemoPlaying && h.alertsDemoPlaying()) { alertsDemo = h.alertsDemoLeft(); alertsStep = h.alertsDemoStep(); } } catch (e) { /* none */ }
     });
-    send({ t: 'values', mode, values: out, demo, shiftTest, hold });
+    send({ t: 'values', mode, values: out, demo, shiftTest, hold, alertsDemo, alertsStep, fakeAlert: fakeAlert || null });
 }, 250);
 
 // what each engine hides now (media, map, alerts, abnormal temperatures...) and where the HUD sits: sent when it changes.
@@ -451,18 +488,21 @@ setInterval(() => huds.forEach((h) => {
 /* ---------------- the speed held at 0 (the studio's demo and shift-light buttons) ---------------- */
 
 let holdTimer = null, holdUntil = 0;
-function holdSpeed(ms) {
+/** The speed held at 0 for ms (lever: the lever at P too) while a demo or the shift-light test runs. */
+function holdSpeed(ms, lever) {
     hold = true;
     holdUntil = Math.max(holdUntil, Date.now() + ms);
     feedSpeed0();                         // synchronous: the engines see a standing car before the show is asked to start
+    if (lever) { park = true; feedP(); }  // ... parked in P (the BMW warnings demo)
     if (holdTimer) return;
     holdTimer = setInterval(() => {
-        const busy = huds.some((h) => h.demoPlaying() || h.shiftTesting());
+        const busy = huds.some((h) => h.demoPlaying() || h.shiftTesting() || !!(h.alertsDemoPlaying && h.alertsDemoPlaying()));
         if (!busy || Date.now() > holdUntil) releaseHold();
     }, 250);
 }
 function releaseHold() {
     hold = false;
+    park = false;
     holdUntil = 0;
     clearInterval(holdTimer); holdTimer = null;
 }
@@ -620,6 +660,43 @@ function onDemo(m) {
     reply(m, { ok: true, results });
 }
 
+/**
+ * The BMW warnings demo on the cluster engine (shared/alerts_demo.js): { play, at: seconds into it, step: a step's index
+ * (0-9) or id ('person'), hold: the speed held at 0 }. The drive demo stops first on every engine (one at a time).
+ * Reply { ok, result: 'started' | 'stopped' | why it can't (hud.js alertsDemoBlocked), at: ms, step }.
+ */
+function onAlertsDemo(m) {
+    const eng = huds.find((h) => typeof h.playAlertsDemo === 'function' && h.alertsDemo);
+    if (!eng) return reply(m, { ok: false, result: 'nocluster', error: 'no engine shows BMW warnings (the cluster engine of Cat Clusters 0.27.0 and newer)' });
+    if (!m.play) { eng.stopAlertsDemo(); releaseHold(); return reply(m, { ok: true, result: 'stopped' }); }
+    const AD = engineModule('alerts_demo');
+    let at = 0;
+    if (m.step !== undefined && m.step !== null && m.step !== '') {
+        const which = /^\d+$/.test(String(m.step)) ? Number(m.step) : String(m.step);
+        const ms = AD && AD.stepAt ? AD.stepAt(which) : null;
+        if (ms === null) return reply(m, { ok: false, result: 'bad_step', error: 'no step ' + JSON.stringify(m.step) + ' (0-' + ((AD && AD.STEPS ? AD.STEPS.length : 10) - 1) + ' or ' + (AD && AD.STEPS ? AD.STEPS.map((x) => x.id).join(', ') : 'an id') + ')' });
+        at = ms;
+    } else if (isNum(Number(m.at)) && Number(m.at) > 0) at = Number(m.at) * 1000;
+    if (AD && AD.clampAt) at = AD.clampAt(at);               // where the show really starts (0 .. 58 s)
+    if (m.hold) holdSpeed(65000, true);                     // parked: speed 0, the lever at P
+    huds.forEach((h) => { if (h.demoPlaying()) h.stopDemo(); });
+    if (eng.alertsDemoPlaying()) eng.stopAlertsDemo();       // a jump: start again at the new place
+    const ok = eng.playAlertsDemo(at);
+    const result = ok ? 'started' : (eng.alertsDemoBlocked() || 'moving');
+    if (!ok && m.hold) releaseHold();
+    log.info('bench: BMW warnings demo ' + (ok ? 'started at ' + (at / 1000) + ' s' : 'refused (' + result + ')'));
+    reply(m, { ok: true, result, at, step: ok ? eng.alertsDemoStep() : null });
+}
+
+/** The fixed BMW warning (BENCH_FAKE_ALERT): { name } ('' / 'off' clears it). Reply { ok, alert, note }. */
+function onFakeAlert(m) {
+    const name = String(m.name === null || m.name === undefined ? '' : m.name).trim();
+    fakeAlert = name === 'off' || name === 'none' ? '' : name;
+    const note = fakeNote(true);
+    if (!fakeAlert) log.info('bench: fixed BMW warning off');
+    reply(m, { ok: !fakeAlert || !!note, alert: fakeAlert || null, note, error: fakeAlert && !note ? 'no such alert "' + fakeAlert + '"' : undefined });
+}
+
 function onShiftTest(m) {
     const results = {};
     if (m.hold) holdSpeed(8000);
@@ -650,6 +727,8 @@ process.on('message', (m) => {
         else if (m.t === 'shiftTest') onShiftTest(m);
         else if (m.t === 'nav') fakeNav.set(m.scenario);
         else if (m.t === 'demo') onDemo(m);
+        else if (m.t === 'alertsDemo') onAlertsDemo(m);
+        else if (m.t === 'fakeAlert') onFakeAlert(m);
         else if (m.t === 'night') {
             const v = m.value === true ? true : m.value === false ? false : null;
             if (v !== nightForce) {

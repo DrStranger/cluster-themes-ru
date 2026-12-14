@@ -48,7 +48,8 @@
  * kit's settings list (app.json labels and options) has Russian for everything; app.json has c_on, h_on, uiLanguage,
  * only BTN_SETTINGS and lists the new files. Each view is drawn in its key states too (en and ru, GPU and software
  * path, 800x480 and 480x240): on / off, by drive mode, an engine missing, cluster-render missing or connecting, the
- * screen or the HUD taken, the car off, a fault, the demo, the tasks, every map code, the PHEV modes, every sensor
+ * screen or the HUD taken, the car off, a fault, the demo and BMW's warnings demo (playing, its step, each reason it
+ * can't start, stopped by a real warning; one demo at a time through the two buttons), the tasks, every map code, the PHEV modes, every sensor
  * group, Dyno's 13 cells, a moved HUD, the mirror helper's states, the probe panel's states.
  *
  * It loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel and shared/hud are
@@ -77,10 +78,11 @@ const EXTRA = 49;           // the GPU path's room below the page (G.pageBottom 
 
 /* ---------------- a virtual clock (before anything else loads) ---------------- */
 
-const REAL = { setTimeout: global.setTimeout, clearTimeout: global.clearTimeout, setInterval: global.setInterval, clearInterval: global.clearInterval, now: Date.now };
+const REAL = { setTimeout: global.setTimeout, clearTimeout: global.clearTimeout, setInterval: global.setInterval, clearInterval: global.clearInterval, now: Date.now, hrtime: process.hrtime };
 let CURRENT = null;          // the world being tested (its timers go with it)
 const clock = (() => {
-    let now = REAL.now(), seq = 0;
+    let now = REAL.now(), seq = 0, wall = 0;          // wall: Date.now()'s offset from the steady clock (a time fix, setWall)
+    const START = now;
     const q = new Map();
     class Handle {
         constructor(id) { this.id = id; }
@@ -101,9 +103,20 @@ const clock = (() => {
     global.setInterval = (fn, ms, ...a) => add(fn, ms, a, true);
     global.clearTimeout = clear;
     global.clearInterval = clear;
-    Date.now = () => now;
+    Date.now = () => now + wall;
+    // the steady clock (car.js, alerts_demo.js): it moves with the timers, never with the wall clock
+    process.hrtime = (prev) => {
+        const ms = now - START + 1e6, s = Math.floor(ms / 1000), ns = Math.round((ms - s * 1000) * 1e6);
+        if (!prev) return [s, ns];
+        let ds = s - prev[0], dns = ns - prev[1];
+        if (dns < 0) { ds--; dns += 1e9; }
+        return [ds, dns];
+    };
+    process.hrtime.bigint = REAL.hrtime.bigint;
     return {
         now: () => now,
+        /** The head unit's time set (GPS, the network): Date.now() jumps by ms, the steady clock and the timers don't. */
+        setWall(ms) { wall = ms; },
         /** Move the clock ms on, running what falls due in order (the promises they start settle in between). */
         async tick(ms) {
             const end = now + (ms || 0);
@@ -353,7 +366,9 @@ let worldSeq = 0;
  * A world: fresh data, a settings store, the two engines (as main.js makes them), the page on a stand-in ctx.
  * o: { name, lang 'en'|'ru', hud '800x480'|'480x240', probe 1|0|undefined (the hello says nothing), noCluster, noHud,
  *      path 'gpu'|'soft', values {store key: value}, files {data-relative path: content}, dir (reuse a data folder),
- *      noRender (cluster-render never answers), uiLanguage (follow the setting as the kit does) }
+ *      noRender (cluster-render never answers), uiLanguage (follow the setting as the kit does), lever (the car's own
+ *      selector, 'P' by default as a parked car says it: alerts_demo.js starts only in P; null: never said),
+ *      pageEngines (the ids the page is given, e.g. ['hud']: an app without a cluster engine) }
  */
 async function makeWorld(o) {
     o = o || {};
@@ -397,15 +412,32 @@ async function makeWorld(o) {
         }
         return { id, name: e.name, hud, settings, cfg: Object.assign({ title: APP_JSON.title }, CFG[id] || {}) };
     });
-    // as hud.start() would, without its timers: connection 0 of each engine, hello and ready from the stand-in
-    w.engines.forEach((e) => { if (e.hud) { e.hud.client.closed = false; e.hud.client._open(); } });
+    // as main.js: a real BMW warning stops the drive demo on both displays (the cluster's engine sees it)
+    const clE = w.engines.find((e) => e.id === 'cluster'), hudE = w.engines.find((e) => e.id === 'hud');
+    if (clE && clE.hud && hudE && hudE.hud) clE.hud.demoPeers = [hudE.hud];
+    // the car's own lever, as its gearbox says it (kit car.js live.stage), without making the car "present" (that would
+    // end the demo data): a parked car in P unless the world says otherwise
+    const lever = o.lever === undefined ? 'P' : o.lever;
+    w.engines.forEach((e) => { if (e.hud && e.hud.demo && e.hud.demo.real && lever) e.hud.demo.real.live.stage = lever; });
+    // as hud.start() would, without its timers: connection 0 of each engine, hello and ready from the stand-in; the
+    // connections a layout asks for later ("conn" 1-3) connect as they are made, as on a started engine (hud.js _clientAt)
+    w.engines.forEach((e) => {
+        if (!e.hud) return;
+        const at = e.hud._clientAt.bind(e.hud);
+        e.hud._clientAt = (i) => {
+            const n = e.hud.clients.length, c = at(i);
+            e.hud.clients.slice(Math.max(1, n)).forEach((x) => { if (!x.sock && !w.noRender) { x.closed = false; x._open(); } });
+            return c;
+        };
+        e.hud.client.closed = false; e.hud.client._open();
+    });
     await flush();
     w.ctx = fakeCtx(w, o);
     i18n.forceLanguage(w.lang);
     if (o.uiLanguage) hmiLanguage.followUiLanguage(w.store, w.ctx.ui, logger(w, 'kit'));
     const Page = pageClass();
     try {
-        w.page = new Page(w.ctx, w.engines);
+        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines);
         await Promise.resolve(w.page.start());
     } catch (e) { problem('page start [' + w.name + ']', e && e.stack || e); w.page = null; }
     await flush();
@@ -686,7 +718,7 @@ function optionLabels(key) { const s = APP_JSON.settings.find((x) => x.key === k
 const THEME_NAMES = optionLabels('c_hudLayout').concat(optionLabels('h_hudLayout')).filter((n) => !/[()]/.test(n) && !/calibration/i.test(n));
 const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
     'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'Apple', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
-    'COMFORT', 'SPORT PLUS', 'SPORT+', 'SPORT', 'ECO PRO', 'HYBRID', 'ELECTRIC', 'HUD', 'BMW', 'ALPINA', 'PHEV', 'English',
+    'COMFORT', 'SPORT PLUS', 'SPORT+', 'SPORT', 'ECO PRO', 'HYBRID', 'ELECTRIC', 'HUD', 'BMW', 'ALPINA', 'PHEV', 'English', 'DEMO',
     'M135i', 'F40', 'M8', 'M3', 'M5', 'M235i', 'X3 M40i', 'B48', 'B58', 'xDrive', 'Retro 80s', '80s', 'UTC', 'psi', 'dpi', 'mph', 'lb-ft', 'hp', 'g', 'X', 'Z', 'i', 'M', 'P', 'D', 'S',
 ]).sort((a, b) => b.length - a.length);
 /** The Latin left in s once the allowed names, units (°C, °F) and hex numbers (0x351) are taken out; '' when none. */
@@ -900,7 +932,7 @@ const EXPECT = {
     p6: [/МИГАТЬ КРАСНЫМ, ЕСЛИ ВЫШЕ/i, /ЛАМПЫ ПЕРЕКЛЮЧЕНИЯ/i, /Отсечка/, /Беречь холодный мотор/, /Проверить лампы/],
     p7: [/Шкала/, /След/, /Поменять лево и право/, /Торможение сверху/, /Сбросить/],
     p8: [/МАШИНА/i, /Бак/, /Запускать вместе с машиной/, /Язык страницы/, /Скорость/, /Температура/, /Давление/, /Мощность/, /Часы/, /Часовой пояс/],
-    p9: [/Показать демо/, /Демо-данные/],
+    p9: [/ПОЕЗДКА/, /Показать демо/, /УВЕДОМЛЕНИЯ BMW/, /Показать уведомления BMW/, /Демо-данные/],
     p10: [/ЗЕРКАЛО КАРТЫ CARPLAY/i, /МЕСТО НА HUD НАД СКОРОСТЬЮ/i, /Калибровка/, /Подробности для разработчика/],
     calibration: [/Сетка на приборах/, /Окно карты на приборах/, /Сетка на HUD/, /Окно HUD/, /Убрать калибровку/],
     badge: [/СЕРИЯ/i, /МОДЕЛЬ/i, /Буквы BMW перед моделью/, /Без шильдика/],
@@ -969,8 +1001,38 @@ async function viewStates(lang) {
         { view: 'p8', state: 'F40 not answered', o: { hud: '480x240' }, expect: L && [/BMW M135i \(F40\)/] },
         { view: 'p8', state: 'US units', o: { values: { units: 'us', clock: '12h', timeZone: 10001 } } },
         { view: 'p9', state: 'moving', set: (w) => w.engines.forEach((e) => { if (e.hud) e.hud.demoBlocked = () => 'moving'; }), expect: L && [/Остановитесь, чтобы показать демо/] },
+        { view: 'p9', state: 'a real BMW warning up (the drive demo)', set: (w) => w.engines.forEach((e) => { if (e.hud) e.hud.demoBlocked = () => (e.id === 'cluster' ? 'real' : null); }), expect: L && [/Сейчас на приборах настоящее сообщение BMW/] },
         { view: 'p9', state: 'playing', set: (w) => w.engines.forEach((e) => { if (e.hud) { e.hud.demoPlaying = () => true; e.hud.demoLeft = () => 42000; } }), expect: L && [/Остановить демо/, /осталось 42 с/] },
-        { view: 'p9', state: 'both off', o: { values: { c_on: false, h_on: false } }, expect: L && [/Сначала включите тему/], noPlay: true },
+        { view: 'p9', state: 'both off', o: { values: { c_on: false, h_on: false } }, expect: L && [/Сначала включите тему на приборах или HUD/, /^Сначала включите тему на приборах$/], noPlay: true, noAlerts: true },
+    ], ['800x480', '480x240'].reduce((out, hud) => out.concat([
+        // the BMW warnings demo (alerts_demo.js) on the cluster: its states, in both HUD sizes (stand-ins on the engine)
+        { view: 'p9', state: 'warnings playing ' + hud, o: { hud }, set: (w) => { const c = eng(w, 'cluster'); c.alertsDemoPlaying = () => true; c.alertsDemoLeft = () => 42000; c.alertsDemoStep = () => ({ i: 2, n: 10, id: 'person' }); },
+            expect: L && [/Остановить показ/, /^Идёт на приборах · осталось 42 с$/, /^3 из 10: Пешеход впереди$/] },
+        { view: 'p9', state: 'warnings, the longest step ' + hud, o: { hud }, set: (w) => { const c = eng(w, 'cluster'); c.alertsDemoPlaying = () => true; c.alertsDemoLeft = () => 9000; c.alertsDemoStep = () => ({ i: 9, n: 10, id: 'car' }); },
+            expect: L && [/^10 из 10: Машина впереди: опасность столкновения$/] },
+        { view: 'p9', state: 'warnings while moving ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoBlocked = () => 'moving'; }, expect: L && [/Остановитесь, чтобы показать демо/], noAlerts: true },
+        { view: 'p9', state: 'BMW warnings off ' + hud, o: { hud, values: { c_bmwAlerts: false } }, expect: L && [/Включите «Предупреждения BMW внутри темы»/], noAlerts: true },
+        { view: 'p9', state: 'a theme without warnings ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoBlocked = () => 'noWidgets'; }, expect: L && [/Тема Track не рисует уведомления BMW — выберите другую/], noAlerts: true },
+        { view: 'p9', state: 'a real BMW message ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoBlocked = () => 'real'; }, expect: L && [/Сейчас на приборах настоящее сообщение BMW/], noAlerts: true },
+        { view: 'p9', state: 'stopped by a real one ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoEnded = () => ({ why: 'a real BMW warning', at: clock.now() }); }, expect: L && [/Показ остановлен: пришло настоящее сообщение BMW/] },
+        { view: 'p9', state: 'stopped as the car moved ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoEnded = () => ({ why: 'the car moved', at: clock.now() }); }, expect: L && [/Показ остановлен: машина поехала/] },
+        { view: 'p9', state: 'cluster theme off ' + hud, o: { hud, values: { c_on: false } }, expect: L && [/^Сначала включите тему на приборах$/], noAlerts: true },
+        { view: 'p9', state: 'no cluster engine ' + hud, o: { hud, noCluster: true }, expect: L && [/Приборы не запустились — подробности: «Ещё» › «Проверки»/], noAlerts: true },
+        // why it can't start (hud.js alertsDemoBlocked), each in the page's words (2 lines at most, nothing cut)
+        { view: 'p9', state: 'warnings, the lever not in P ' + hud, o: { hud, lever: 'D' }, expect: L && [/^Поставьте рычаг в P и остановитесь$/], noAlerts: true },
+        { view: 'p9', state: 'warnings, no lever from the car ' + hud, o: { hud, lever: null }, expect: L && [/^Поставьте рычаг в P и остановитесь$/], noAlerts: true },
+        { view: 'p9', state: 'warnings, the cluster taken ' + hud, o: { hud }, set: (w) => { toClient(eng(w, 'cluster').client, { ev: 'target', target: 'panel', state: 'parked', holder: 'foreign', reason: 'parked behind foreign' }); },
+            expect: L && [/Приборы заняты: «Карты на приборах», другое приложение или BMW/], noAlerts: true },
+        { view: 'p9', state: 'warnings, not drawing yet ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoBlocked = () => 'notready'; }, expect: L && [/^Приборы ещё не рисуют$/], noAlerts: true },
+        { view: 'p9', state: 'warnings, no DEMO tag ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoBlocked = () => 'notag'; }, expect: L && [/^Приборы сейчас не могут показать метку DEMO$/], noAlerts: true },
+        { view: 'p9', state: 'warnings, no cluster at all ' + hud, o: { hud, pageEngines: ['hud'] }, expect: L && [/^Уведомления BMW показываются только на приборах$/], noAlerts: true },
+    ]).concat([
+        // why it stopped by itself (alerts_demo.js ended().key), in the page's words
+        ['notP', /Показ остановлен: рычаг вышел из P/], ['off', /Показ остановлен: тема на приборах выключилась/],
+        ['held', /Показ остановлен: приборы заняло другое приложение или BMW/], ['notready', /Показ остановлен: приборы перестали рисовать/],
+        ['noWidgets', /Показ остановлен: эта тема не рисует уведомления BMW/], ['notag', /Показ остановлен: метка DEMO пропала с приборов/],
+        ['alertsOff', /Показ остановлен: «Предупреждения BMW внутри темы» выключены/], ['rebuild', /Показ остановлен: тема сменилась — запустите снова/],
+    ].map((k) => ({ view: 'p9', state: 'stopped: ' + k[0] + ' ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoEnded = () => ({ why: k[0], key: k[0], at: Date.now(), ago: 1000 }); }, expect: L && [k[1]] }))), []), [
         { view: 'p10', state: 'mirror waiting', pre: mirror({ grab: { state: 'waiting' } }), after: noMirror },
         { view: 'p10', state: 'mirror running', pre: mirror({ busy: { op: 'stream', step: 'grab 2/3' }, grab: { state: 'running' } }), after: noMirror },
         { view: 'p10', state: 'mirror done', pre: mirror({ grab: { state: 'done', jpeg: { bytes: 41000, w: 1088, h: 480, ms: 61 }, stream: [{ name: 'a', geo: '1088x480', fps: 10, fpsMeas: 9.8, cpu: { grabber: 12, node: 3, winston: 1, system: 20 }, tempBefore: 51, tempAfter: 53 }] }, carplay: { screen: 'map' } }), after: noMirror },
@@ -998,6 +1060,8 @@ async function viewStates(lang) {
             checkFrame(s, { view: st.view, state: st.state, dev: st.dev });
             (st.expect || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re); });
             if (st.noPlay && s.keys.indexOf('demo:play') >= 0) issue('words', where, '"Показать демо" can be pressed with both displays off (hud.js demoBlocked / _demoModes ignore on = false)');
+            if (st.noAlerts && s.keys.indexOf('demo:alerts') >= 0) issue('words', where, '"Показать уведомления BMW" can be pressed though it can\'t start (hud.js alertsDemoBlocked)');
+            if (st.view === 'p9' && !st.noAlerts && !/no cluster/.test(st.state) && s.keys.indexOf('demo:alerts') < 0) issue('views', where, 'no target demo:alerts');
             if (st.view === 'p2' && /Dyno/.test(st.state) && w.lang === 'ru') {
                 const cells = s.keys.filter((k) => /^slot:/.test(k)).length;
                 if (cells !== 13) issue('words', where, cells + ' cells (Dyno has 13)');
@@ -1154,6 +1218,10 @@ async function states(lang) {
         { state: 'HUD problem', o: {}, set: (w) => { const h = eng(w, 'hud'); h.problem = 'layout "daily": bad'; h._status(); }, expect: L && [/Ошибка на HUD/] },
         { state: 'demo plays', o: {}, set: (w) => { w.engines.forEach((e) => { if (e.hud) { e.hud.demoPlaying = () => true; e.hud.demoLeft = () => 42000; const d = e.hud.car.data.bind(e.hud.car); e.hud.car.data = () => Object.assign(d(), { demo: true, demoShow: true }); } }); }, expect: L && [/Идёт демо · осталось 42 с/], chip: L ? 'ДЕМО' : 'DEMO' },
         { state: 'demo data', o: {}, set: (w) => { w.engines.forEach((e) => { if (e.hud) { const d = e.hud.car.data.bind(e.hud.car); e.hud.car.data = () => Object.assign(d(), { demo: true }); } }); }, chip: L ? 'ДЕМО-ДАННЫЕ' : 'DEMO DATA' },
+        // the BMW warnings demo (alerts_demo.js) runs on the car's own data: the chip says DEMO all the same
+        { state: 'BMW warnings demo plays', o: {}, set: (w) => { const c = eng(w, 'cluster'); c.alertsDemoPlaying = () => true; c.alertsDemoLeft = () => 42000; }, expect: L && [/Показ уведомлений · осталось 42 с/], chip: L ? 'ДЕМО' : 'DEMO' },
+        { state: 'BMW warnings demo plays, F-series', o: { hud: '480x240', values: { tankLitres: 50, engineNm: 450, engineKw: 225, c_badge: 'M135i' }, files: { 'panel/checks.json': { onMigrated: '2026-12-01T00:00:00.000Z', f40Asked: '2026-12-13T00:00:00.000Z', f40EngineAsked: '2026-12-13T00:00:00.000Z' } } },
+            set: (w) => { const c = eng(w, 'cluster'); c.alertsDemoPlaying = () => true; c.alertsDemoLeft = () => 42000; }, expect: L && [/Показ уведомлений · осталось 42 с/], chip: L ? 'ДЕМО' : 'DEMO' },
         { state: 'F-series, tasks', o: { hud: '480x240', probe: 1 }, expect: L && [/Опыт с HUD ждёт вас: только на стоянке, рычаг в P/, /ещё 1/], task: true, press: L && /МЕСТО НА HUD НАД СКОРОСТЬЮ/i },
         { state: 'T4 alone', o: { hud: '480x240' }, expect: L && [/Это BMW M135i \(F40\)\? Подставить бак, шильдик, мотор и отсечку/], task: true, press: L && /Поставлю бак 50 л/ },
         // answered before 0.27.0 (tank and badge only): asked once more while the engine is still the B58's
@@ -1460,7 +1528,7 @@ function atlasBoxes(PT) {
  * the calls Node 8 lacks, in the page's files (comments and strings left out, roughly).
  */
 function node8Apis() {
-    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|hud_probe|settings_view|waze|cluster_render_client)\.js$/.test(f));
+    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|hud_probe|settings_view|waze|cluster_render_client|alerts_demo|bmw_alerts)\.js$/.test(f));
     const NEW = [[/\.flat(Map)?\(/, 'Array flat / flatMap (Node 11)'], [/Object\.fromEntries/, 'Object.fromEntries (Node 12)'], [/\.finally\(/, 'Promise finally (Node 10)'],
         [/\.trim(Start|End)\(/, 'trimStart / trimEnd (Node 10)'], [/\.matchAll\(/, 'matchAll (Node 12)'], [/\.replaceAll\(/, 'replaceAll (Node 15)'],
         [/\bglobalThis\b/, 'globalThis (Node 12)'], [/Promise\.(allSettled|any)\b/, 'Promise.allSettled / any (Node 12.9 / 15)'], [/\.at\(-?\d/, 'Array / String at() (Node 16.6)'],
@@ -1487,7 +1555,7 @@ function appJson() {
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
     ok(APP_JSON.version === '0.27.0', 'app.json: version 0.27.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
-    const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
+    const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
     const notListed = want.filter((f) => shared.indexOf(f) < 0);
     ok(!notListed.length, 'app.json "shared" lists the page\'s new files (else the build leaves them out)', notListed.join(', '));
     const keysBefore = ['c_hudLayout', 'c_byMode', 'h_hudLayout', 'h_hudX', 'tankLitres', 'timeZone', 'redline', 'demo'];
@@ -1853,10 +1921,50 @@ async function noRemind() {
     }
 }
 
+/* ---------------- More > Demo: one demo at a time (the drive, demo_script.js; BMW's warnings, alerts_demo.js) ---------------- */
+
+async function demoButtons() {
+    for (const lang of ['ru', 'en']) {
+        const T = lang + ' Демо';
+        let w;
+        try {
+            w = await makeWorld({ name: lang + ' demo buttons', lang });
+            await clock.tick(1100);
+            const c = eng(w, 'cluster'), h = eng(w, 'hud');
+            let s = await open(w, 'p9');
+            if (!ok(s.keys.indexOf('demo:play') >= 0 && s.keys.indexOf('demo:alerts') >= 0, T + ': both buttons can be pressed', s.keys.join(' '))) continue;
+            s = await pressKey(w, s, 'demo:play');
+            const drive = c.demoPlaying() && h.demoPlaying();
+            s = await pressKey(w, s, 'demo:alerts');
+            ok(drive && c.alertsDemoPlaying() && !c.demoPlaying() && !h.demoPlaying(), T + ': "Show BMW warnings" stops the drive demo on both displays and starts on the cluster',
+                J({ drive, alerts: c.alertsDemoPlaying(), c: c.demoPlaying(), h: h.demoPlaying() }));
+            ok((s.tabs && s.tabs.badges || []).some((b) => b.text === (lang === 'ru' ? 'ДЕМО' : 'DEMO')), T + ': the header says DEMO while BMW\'s warnings play', J(s.tabs && s.tabs.badges));
+            if (lang === 'ru') ok(s.has(/^Остановить показ$/) && s.has(/^1 из 10: Машина впереди: внимание$/) && s.has(/^Идёт на приборах · осталось 59 с$/), T + ': "Остановить показ", the step and the time left', clip(s.all.join(' / '), 200));
+            await clock.tick(12000);
+            s = await frame(w);
+            if (lang === 'ru') ok(s.has(/^3 из 10: Пешеход впереди$/), T + ': the step moves on with the show', clip(s.all.join(' / '), 200));
+            s = await pressKey(w, s, 'demo:play');
+            ok(!c.alertsDemoPlaying() && c.demoPlaying() && h.demoPlaying(), T + ': "Play the demo" stops BMW\'s warnings and plays on both displays');
+            s = await pressKey(w, s, 'demo:play');
+            s = await pressKey(w, s, 'demo:alerts');
+            const ph = w.page.status.phrase({});
+            ok(ph.tone === 'demo' && typeof ph.run === 'function', T + ': the main screen\'s line says the warnings demo plays', J(ph.text));
+            ph.run();
+            ok(!c.alertsDemoPlaying() && !c.demoPlaying(), T + ': pressing that line stops it');
+            // the car's own speed: the button goes grey and says why (hud.js alertsDemoBlocked, the real Car)
+            c.demo.real.live.speed = 20;
+            s = await frame(w);
+            ok(s.keys.indexOf('demo:alerts') < 0 && (lang !== 'ru' || s.has(/Остановитесь, чтобы показать демо/)), T + ': at 20 km/h the button can\'t be pressed and says why');
+            c.demo.real.live.speed = 0;
+        } catch (e) { fail(T, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    }
+}
+const J = (x) => JSON.stringify(x);
+
 /* ---------------- the run ---------------- */
 
 async function main() {
-    const t0 = process.hrtime();
+    const t0 = REAL.hrtime();
     const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js'];
     info('shared/', files.map((f) => f + (fs.existsSync(path.join(SHARED, f)) ? '' : ' (missing)')).join(', '));
     if (!ENGINES || !SHARED_KEYS) { fail('apps/cat_clusters/main.js', 'ENGINES / SHARED not readable'); return finish(t0); }
@@ -1883,6 +1991,7 @@ async function main() {
     try { await probeScenes(); } catch (e) { fail('probe run to the end', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await mirrorButton(); } catch (e) { fail('mirror test', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await noRemind(); } catch (e) { fail('Не напоминать', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await demoButtons(); } catch (e) { fail('Демо', e.stack.split('\n').slice(0, 3).join(' | ')); }
     return finish(t0);
 }
 
@@ -1925,11 +2034,11 @@ function finish(t0) {
         });
         info('pictures', names.size + ' in ' + PNG_DIR);
     }
-    const dt = process.hrtime(t0);
+    const dt = REAL.hrtime(t0);
     console.log('\n' + passed + ' ok, ' + failed + ' failed, ' + skipped + ' skipped (' + (dt[0] + dt[1] / 1e9).toFixed(1) + ' s)');
     process.exit(failed ? 1 : 0);
 }
 
 if (require.main === module) main().catch((e) => { console.error(e && e.stack || e); process.exit(2); });
 // (for a test of this checker itself: node -e "require('./tools/page_check.js')._")
-else module.exports = { _: { makeWorld, frame, press, pressAt, find, back, clock, toClient, setDrive, waitOp, stepEv, shown, endBack, flush } };
+else module.exports = { _: { makeWorld, frame, press, pressAt, pressKey, open, find, back, clock, toClient, setDrive, waitOp, stepEv, shown, endBack, flush } };

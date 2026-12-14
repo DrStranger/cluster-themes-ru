@@ -25,6 +25,12 @@
  *   the fonts can draw })
  * alerts.cc(msg), alerts.assist(msg): the signals; alerts.now(): the notification showing, or null:
  * { kind, red, head, title, sub }; alerts.diag(): the settings page's line.
+ * alerts.realNow(): the car's own notification only; alerts.enabled(): the setting.
+ *
+ * The BMW warnings demo (alerts_demo.js, the page's "Show BMW warnings") sets alerts.demo: now() gives its notification
+ * only while the car has none of its own, and a real warning or a fresh Check Control message stops it at once. The
+ * demo touches nothing here: no names read or kept, no timers, nothing logged as a BMW warning.
+ * BmwAlerts.ccNote(n, nm, more): a Check Control notification (the real path's and the demo's).
  */
 
 const LASTING = [275];                         // numbers known to stay listed after their pop-up
@@ -81,6 +87,18 @@ function namesIn(v, out) {
 }
 const redColor = (c) => c === 'RED' || c === 1 || c === 'ROT';
 
+/**
+ * A Check Control notification: n the message's number (null: none known, the demo's), nm its name { name, red } or
+ * null, more how many other messages are listed. Without a name: "Message N" and where to read it; a name without a
+ * number (the demo) says where to read it too, so no number of BMW's is made up.
+ */
+function ccNote(n, nm, more) {
+    const num = listedNumber(n);
+    const tail = more > 0 ? ' · ещё ' + more : '';
+    return { kind: 'cc', red: !!(nm && nm.red), head: 'CHECK CONTROL', title: nm ? nm.name : 'Сообщение BMW' + (num ? ' №' + n : ''),
+        sub: (nm && num ? '№' + n : 'Подробности в iDrive: Мой автомобиль') + tail };
+}
+
 class BmwAlerts {
     constructor(opts) {
         this.o = opts;
@@ -108,21 +126,36 @@ class BmwAlerts {
         this.assistSeen = false;   // functionalLibraryData came at all
         this.ccSeen = false;       // statusMenuCCMessage came at all
         this.raw = 0;              // raw values logged so far
+        this.demo = null;          // the BMW warnings demo (alerts_demo.js) while one is made: it sets this itself
     }
 
     _on() { return this.o.enabled() !== false; }
+    /** "BMW warnings inside the theme" is on. */
+    enabled() { return this._on(); }
 
-    /** The notification showing now, or null. */
+    /** The notification showing now, or null: the car's own first, the demo's (alerts.demo) only while it has none. */
     now() {
         if (!this._on()) return null;
+        const r = this._real();
+        if (r) return r;
+        return this.demo && this.demo.playing() ? this.demo.note() : null;
+    }
+
+    /** The car's own notification now (never the demo's), or null. */
+    realNow() { return this._on() ? this._real() : null; }
+
+    _real() {
         if (this.assistShow) return Object.assign({ red: true }, this.assistShow);
         // a red message first (brakes, oil...), else the newest
         const n = this.ccShow.find((m) => this.names[m] && this.names[m].red) || this.ccShow[0];
         if (n === undefined) return null;
-        const nm = this.names[n];
-        const more = this.ccShow.length > 1 ? ' · ещё ' + (this.ccShow.length - 1) : '';
-        return { kind: 'cc', red: !!(nm && nm.red), head: 'CHECK CONTROL', title: nm ? nm.name : 'Сообщение BMW №' + n,
-            sub: (nm ? '№' + n : 'Подробности в iDrive: Мой автомобиль') + more };
+        return ccNote(n, this.names[n], this.ccShow.length - 1);
+    }
+
+    /** A real warning came: the demo gives way at once (not at its next tick). */
+    _realCame(why) {
+        if (!this.demo || !this.demo.playing()) return;
+        try { this.demo.stop(why, 'real'); } catch (e) { this.log.warn('alerts demo stop: ' + e); }
     }
 
     /* ---------------- Check Control ---------------- */
@@ -153,6 +186,7 @@ class BmwAlerts {
         });
         if (fresh.some((n) => !this.names[n] && !this.asked[n])) this._readNames();
         if (this.ccShow.join() !== was) this.log.info('check control shown: ' + (this.ccShow.join(', ') || 'none'));
+        if (fresh.length && this._on()) this._realCame('a real BMW message');
     }
 
     _hideAfter(n, ms) {
@@ -226,6 +260,7 @@ class BmwAlerts {
                 sta: v.trafficJamAssist && { w: v.trafficJamAssist.steeringWheel, esa: v.trafficJamAssist.staESA }, col: v.ldmSymColor }).slice(0, 200));
             clearTimeout(this.holdTimer); this.holdTimer = null;
             this.assistShow = w;
+            if (this._on()) this._realCame('a real BMW warning');
         } else {
             this.log.info('BMW warning over');
             clearTimeout(this.holdTimer);
@@ -236,10 +271,12 @@ class BmwAlerts {
     /* ---------------- the settings page ---------------- */
 
     diag() {
-        const n = this.now();
+        const n = this.realNow();
+        const st = this.demo && this.demo.playing() ? this.demo.step() : null;
         return 'BMW warnings: ' + (!this._on() ? 'off' : n ? 'showing ' + n.kind + (n.kind === 'cc' ? ' ' + this.ccShow[0] : '') : 'quiet') +
             ' · CC ' + (this.ccSeen ? (this.listed.join(', ') || 'none') + ', ' + Object.keys(this.names).length + ' names' : 'no signal') +
-            ' · assist ' + (this.assistSeen ? (this.assistLast ? 'last ' + this.assistLast : 'quiet') : 'no signal');
+            ' · assist ' + (this.assistSeen ? (this.assistLast ? 'last ' + this.assistLast : 'quiet') : 'no signal') +
+            (st ? ' · demo ' + (st.i + 1) + '/' + st.n + ' ' + st.id : '');
     }
 
     stop() {
@@ -251,4 +288,6 @@ class BmwAlerts {
 
 BmwAlerts.assistWarning = assistWarning;
 BmwAlerts.namesIn = namesIn;
+BmwAlerts.ccNote = ccNote;
+BmwAlerts.WBK_TEXT = WBK_TEXT;
 module.exports = BmwAlerts;

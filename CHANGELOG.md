@@ -4,8 +4,9 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 14 2026
 
-- **Cat Clusters 0.27.0: six readouts in Track, the F40's own values, the CarPlay song, the speed on time.** What the
-  first evening with 0.26.0 on an F40 M135i asked for:
+- **Cat Clusters 0.27.0: BMW's warnings in every cluster theme, six readouts in Track, the F40's own values, the
+  CarPlay song, the speed on time.** What the first evening with 0.26.0 on an F40 M135i asked for, and a safety gap
+  closed (with any theme but Track the cluster hid BMW's warnings):
   - **Track: six cells on the right.** The right column is a 2 x 3 grid now, in the same place (x 1410..1790, y
     150..656), with its frames in a second boxes layer (`frame_r`, as Dyno's: the main frame holds 12 boxes at most;
     not the `tiles` shader, which brought KOMBI down in 0.14.1). Cells 1-3 are the old three rows, now the left column
@@ -76,9 +77,59 @@ Newest first. Dates are when the build was pushed.
     off: at 100 ms it took the number back on a gear change (91, then 89) and showed 1 km/h over the car's top speed
     after a sudden lift; the log's once-a-minute line "signals, last minute while moving" will tell whether it is needed
     (`tools/speed_check.js`: ramps, gear changes, a sudden lift, hard braking).
+  - **BMW's warnings in every cluster theme.** The theme's layer lies over BMW's own pop-ups, so with any theme but
+    Track a collision warning, «Возьмите руль» or a Check Control message only chimed. Every built-in cluster theme
+    now draws them over itself as Track does (the alert box, amber or red, with its head, title and the line under it),
+    placed per theme clear of the speed, the gear and the rev scale and inside what the driver sees, with the map down
+    and up, within 8 layers a connection with the DEMO tag; Russian on the cluster as before (`shared/bmw_alerts.js`).
+    A long Check Control name shows whole in a theme's smaller "fit" font before it is cut with "..." (`hud.js`: fit
+    first, then ellipsis; no theme has such a font yet). An own `my_*` layout made in the studio before 0.27.0 from any
+    theme but Track has no alert box: there BMW's warnings still only chime (copy the `alert_*` widgets of its theme,
+    or make it again). Not yet checked on a car: the real warnings' path (`functionalLibraryData`,
+    `statusMenuCCMessage` and the names from `ccList`; unconfirmed since it came in 0.22.0) and the blocks' places on
+    the real screen; Dyno and Track are the heaviest at 29 layers each, 35 with the HUD's 6 (cluster-render 0.4.2 and
+    newer take 96). Dyno with «Leave BMW's bottom strip clear» has no room left for the holiday lights.
+  - **«Показать уведомления BMW»** (Ещё › Демо, a second button beside the drive demo: «ПОЕЗДКА» | «УВЕДОМЛЕНИЯ BMW»):
+    59 s of BMW's warnings in the cluster theme, one after another, while parked: ВНИМАНИЕ, then ОПАСНОСТЬ СТОЛКНОВЕНИЯ
+    for a car ahead, a pedestrian ahead, an animal on the right, cross traffic from the left, «Возьмите руль», «Помощь
+    при уклонении», «Возьмите управление», an amber Check Control message («Давление в шинах») and a red one («Давление
+    масла двигателя», «· ещё 1»). Each step is the signal the car sends, turned into the notification by the real
+    path's own code (`shared/alerts_demo.js`), so it looks as a real one would, but for the line under a Check Control
+    message: a real one known by name says its number («№N»), the demo's names are plain words of ours with «Подробности
+    в iDrive: Мой автомобиль» instead of a made-up BMW number; no cyclist (BMW sends no symbol for one). Only parked, by
+    the car's own data: the lever in P and under 3 km/h (a car that never says where its lever is counts as parked on
+    its own valid speed under 3 km/h with no gear in; no speed at all never counts); it stops at once when the lever leaves P or
+    the car reaches 3 km/h,
+    at a real warning (which always shows first, at once), when the cluster can't show it (the theme switched off, Maps
+    on cluster, another app or BMW holding the cluster, the cluster not drawing or the car switching off, a theme
+    without the block, the DEMO tag's layer refused or its connection down: a demo warning is never up without its
+    DEMO tag), when «Предупреждения BMW внутри темы» is switched off, and at its end (timed by a steady clock: setting
+    the head unit's time changes nothing); never resumed after a restart; one demo at a time (each button stops the
+    other). Another theme picked mid-show (or the theme rebuilt) stops it, «Показ остановлен: тема сменилась —
+    запустите снова»: the layers are made anew and its box would be up before its DEMO tag. The box, its words and the
+    DEMO tag change at the same tick of the engine (a text could lag up to 200 ms).
+    It changes nothing of the real path: no message names read, nothing saved, nothing sent to the car, no chime, and
+    BMW's own HUD stays quiet. The page says why it can't start (moving, the lever not in P, the theme off, the cluster
+    taken, the setting off, a theme without the block, no DEMO tag, a real message showing) or why it stopped, and shows
+    the step («3 из 10: Пешеход впереди»); the main screen's line «Показ уведомлений · осталось N с — нажмите, чтобы
+    остановить» stops it. The HUD app has none: BMW's own HUD draws its warnings. Not yet checked on a car: the show on
+    the F40's themes, the refusal out of P and over 3 km/h (whether the F40 sends its lever position at all: without it
+    the show goes by the speed alone), the line «BMW warnings: … demo i/n» in the developer details.
+  - The drive demo («Показать демо») stops when a real BMW warning comes and doesn't start while one shows («Сейчас на
+    приборах настоящее сообщение BMW»): a real warning never shows beside the DEMO tag.
+  - Bench: `BENCH_FAKE_ALERT=collision` (prewarning, pedestrian, animal, cross, cross_right, wheel, evade, takeover,
+    cc_amber, cc_red) or `POST /api/bench/alert` keeps one fixed warning in the cluster theme for screenshots, without
+    the demo; `POST /api/alerts-demo {"play": true, "step": "person"}` (or `"at"` in seconds, answered clamped to 0-58)
+    jumps the demo to a step, the car parked for it (speed 0, the lever at P); the studio's «Уведомления BMW 59 с».
   - Checks: `tools/page_check.js` (Track's six cells and the one-time move, the pages of a long group, the F40
-    question with the engine and the cut-off, «Двигатель»), `tools/sensor_poll_check.js`, `tools/media_check.js`,
-    `tools/speed_check.js`; hud_fit_check, shader_budget, the HMI language build and the kit hooks as before.
+    question with the engine and the cut-off, «Двигатель», «Ещё › Демо» in its states and one demo at a time),
+    `tools/alerts_check.js` (new: the warnings' real path, the demo's steps and timing, a real warning first, the lever
+    and the speed, the clock set, each thing that keeps the cluster from showing it, the box, words and tag at one
+    tick, no side effects, fit before ellipsis, the block in every cluster theme with the map down and up: fonts,
+    heights, inside its box, "ellipsis", clear of speed, gear and the rev scales, the DEMO tag clear),
+    `tools/sensor_poll_check.js`,
+    `tools/media_check.js`, `tools/speed_check.js`; hud_fit_check, shader_budget, the HMI language build and the kit
+    hooks as before.
 
 ## Dec 13 2026
 

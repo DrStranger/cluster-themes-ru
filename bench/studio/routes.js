@@ -104,6 +104,7 @@ module.exports = function studio(ctx) {
         forced: { panel: null, hud: null },
         hold: false,
         demo: { playing: false },
+        alertsDemo: { playing: false },        // the BMW warnings demo on the cluster (shared/alerts_demo.js)
     };
     const lastGood = { panel: null, hud: null };
     // every edit gets an id (studio.editing[t].id): a window whose id is no longer the current one has lost the edit
@@ -381,8 +382,10 @@ module.exports = function studio(ctx) {
             return true;
         }
         if (m.t === 'values') {
-            const playing = !!m.demo && Object.keys(m.demo).some((k) => m.demo[k] > 0), hold = !!m.hold;
-            if (playing !== studio.demo.playing || hold !== studio.hold) { studio.demo = { playing }; studio.hold = hold; broadcastStudio(); }
+            const playing = !!m.demo && Object.keys(m.demo).some((k) => m.demo[k] > 0), hold = !!m.hold, warns = m.alertsDemo > 0;
+            if (playing !== studio.demo.playing || hold !== studio.hold || warns !== studio.alertsDemo.playing) {
+                studio.demo = { playing }; studio.hold = hold; studio.alertsDemo = { playing: warns }; broadcastStudio();
+            }
             return false;
         }
         if (m.t === 'status') { if (m.byTarget) statusBy = Object.assign({ panel: '', hud: '' }, m.byTarget); return false; }
@@ -394,7 +397,7 @@ module.exports = function studio(ctx) {
         replayLater.panel = false; replayLater.hud = false;
         reports = { panel: null, hud: null };
         visibles = { panel: null, hud: null };
-        if (studio.demo.playing || studio.hold) { studio.demo = { playing: false }; studio.hold = false; broadcastStudio(); }
+        if (studio.demo.playing || studio.hold || studio.alertsDemo.playing) { studio.demo = { playing: false }; studio.alertsDemo = { playing: false }; studio.hold = false; broadcastStudio(); }
         recheck();
     }
     function onExit(c) {
@@ -514,6 +517,16 @@ module.exports = function studio(ctx) {
         const r = await ipc({ t: 'demo', play, at, hold: true });
         ctx.log('info', 'studio: ' + (play ? 'play' : 'stop') + ' the demo: ' + JSON.stringify(r.results));
         return { ok: !!r.ok, results: r.results || {} };
+    };
+    // the BMW warnings demo on the cluster (shared/alerts_demo.js): { play, at: s into it, step: index 0-9 or id }; the
+    // speed is held at 0 for it, the drive demo stops first. Reply { ok, result: started | stopped | why not, at: ms, step }
+    POST['/api/alerts-demo'] = async (b) => {
+        const play = b.play !== false, at = Math.max(0, Number(b.at) || 0);
+        if (b.step !== undefined && b.step !== null && typeof b.step !== 'number' && typeof b.step !== 'string') throw httpError(400, 'bad_request', 'step: номер шага (0-9) или его id');
+        const r = await ipc({ t: 'alertsDemo', play, at, step: b.step, hold: true });
+        ctx.log('info', 'studio: ' + (play ? 'show' : 'stop') + ' the BMW warnings demo: ' + (r.result || r.error));
+        if (r.result === 'bad_step') throw httpError(400, 'bad_request', r.error);
+        return { ok: !!r.ok, result: r.result || null, at: r.at || 0, step: r.step || null, error: r.error };
     };
     POST['/api/shift-test'] = async () => {
         const r = await ipc({ t: 'shiftTest', hold: true });

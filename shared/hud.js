@@ -37,8 +37,9 @@
  * Effect shaders: cluster-render's v_uv has (0,0) at the TOP-left (PROTOCOL.md; confirmed on the car,
  * Nov 4 2026, when a box's header strip drew at the bottom). The bench draws the same way.
  *
- * Layer packing (Nov 5 2026): cluster-render draws at most 8 layers per client connection (its
- * CompositorLimits.per_client; 32 across all clients; a 9th is refused with "too many layers"), which the car
+ * Layer packing (Nov 5 2026): cluster-render older than 0.4.2 drew at most 8 layers per client connection (its
+ * CompositorLimits.per_client then; 32 across all clients; 0.4.2 and newer take 64 a connection and 96 across every
+ * connection, the bench's limits too, and the engine still aims for 8 a connection), which the car
  * photos showed as a theme's shaders plus the first few text widgets. So the image widgets (text, scale, stripe, badge, gridlabels, icon, swatchimg) are
  * packed into SHEETS, one image layer per sheet, instead of one layer each. Widgets are grouped by
  * (class, z) and placed in file order: a widget goes into the first sheet of its group opened after every
@@ -225,7 +226,8 @@
  *   under (smart_temps.js).
  * Text "showWhen": "media" / "!media" (something with a title is playing, HmiMediaState, or not) and "mapUp" / "!mapUp"
  *   (the Waze map shows inside the theme): empty otherwise, without a rebuild. Text "ellipsis": true: a text wider than
- *   the box is cut to fit, ending in "...".
+ *   the box is cut to fit, ending in "..."; with "fit" too, only after the smallest fit font is still too wide (a long
+ *   Check Control name shows whole in a smaller font first).
  * Switch-off guard (vehicle_state.js): no new layer while BMW's vehicle state is off / switching on / off, the layers
  *   dropped at 12 or 5 and under, built again when the car is on.
  * HUD holiday colours (shared/hud_holiday.js, the "holiday" setting on the HUD target): the theme's accents in the holiday's
@@ -274,6 +276,11 @@
  * past the shift point and holds there; only while the car stands. Shift scoring keeps the car's own rpm.
  * Play demo (demo_script.js, the page's button): a scripted one-minute drive on the real HUD / cluster with a DEMO tag,
  * only while the car stands; it stops past 5 km/h of the car's own speed. this.car is its stand-in for the kit's Car.
+ * Show BMW warnings (alerts_demo.js, the page's second demo button, the cluster only): about a minute of BMW's warnings
+ * as the theme draws them, behind any real one, with the DEMO tag lit; only parked (the real car's lever in P, under
+ * 3 km/h) and only while the cluster shows it (_alertsDemoWhy: the theme up and ours on the display, the alert block,
+ * the DEMO tag on the cluster). One demo at a time: each stops the other (alertsDemoBlocked, playAlertsDemo,
+ * stopAlertsDemo, alertsDemoPlaying...).
  * Night colours (Cluster Themes "nightDim" on Auto): after sunset (sun.js, at _sunPlace(): the time zone's middle) a layout's own theme is
  * built with its whites and greys at 60 %; the minute timer rebuilds at sunset and sunrise.
  *
@@ -314,6 +321,7 @@ const hudHoliday = require('./hud_holiday');
 const DemoShow = require('./demo_script');
 const Garland = require('./garland');               // the holiday light string (widget type "garland")
 const BmwAlerts = require('./bmw_alerts');          // BMW's Check Control messages and collision warnings as the theme's notifications
+const AlertsDemo = require('./alerts_demo');        // "Show BMW warnings": the cluster's notifications, scripted, while parked
 const DEMO_AMBER = [255, 176, 40];      // the DEMO tag's colour
 const CAL_LAYOUTS = { grid: true, wincal: true, mapcal: true };
 // sharing the HUD with other kit apps (Redline, issue #4): kit/runtime/hud_claim.js, from cauliflowermossgrape's kit
@@ -333,7 +341,7 @@ const STATUS_ASK_MS = 2000;      // after a rebuild: ask cluster-render for its 
 const STALL_WARN_MS = 5000;
 const LAYER_BUDGET = 8;          // cluster-render's limit per client connection (CompositorLimits.per_client; confirmed on the car Nov 5 2026)
 const NAV_PIC = [200, 76];       // the nav widget's picture, whatever its box (hud_nav.js NW x NH)
-const MAX_CONN = 4;              // connections a layout may ask for ("conn"): 32 layers service-wide / 8 per connection
+const MAX_CONN = 4;              // connections a layout may ask for ("conn"): 4 x 8 layers an engine (the service takes 96 in all)
 // The map (Waze on Cluster, 1088x480) where "start panel" put it on the panel, BMW's own map view (the calibration
 // theme's window): the themes' windows were drawn around it, so a hosted map shows that same part, 1:1 where it fits.
 const MAP_SLOT = [416, 120, 1088, 480];
@@ -700,6 +708,7 @@ class HudApp {
         this.needsFuel = false;          // a shown widget uses the fuel level
         this.dmeOff = false;             // another engine of the app asks the engine unit for this one too (_startDme)
         this.dmePeers = [];              // the other engines this one asks it for; both set by main.js before start()
+        this.demoPeers = [];             // the cluster's: the HUD engine, whose drive demo stops with ours at a real BMW warning (main.js)
         this.boostPeak = null;           // bar, the highest boost since the last 0-60 run started ({{boostPeak}})
         this.runs = new Runs(ctx.dataDir, this.log);   // the 0-60 timer (runs.js)
         this.runs.onStart = () => { this.boostPeak = null; };
@@ -1062,6 +1071,11 @@ class HudApp {
         // "Play demo": this.car becomes the show's stand-in (the car's own data unless the show plays)
         this.demo = new DemoShow(this.car, this._demoHooks(), this.log);
         this.car = this.demo.car;
+        // "Show BMW warnings" (the cluster only): the REAL car's speed (this.demo.real), never the drive demo's
+        this.alertsDemo = this.alerts ? new AlertsDemo(this.alerts, this.demo.real, this.log, {
+            why: () => this._alertsDemoWhy(),
+            change: () => this._alertsDemoChange(),
+        }) : null;
         this.car.setRedline(this.setting('redline'));
         this.gBuf = [];                  // [t, lat, long] of the last G_AVG_MS
         this.gSm = null;                 // { lat, long, at }: their average
@@ -1520,6 +1534,7 @@ class HudApp {
     }
 
     stop() {
+        if (this.alertsDemo) this._guard('alerts demo stop', () => this.alertsDemo.stop('app stop', 'app'));
         clearInterval(this.tickTimer);
         clearInterval(this.themeTimer);
         clearInterval(this.statusTimer);
@@ -1622,15 +1637,17 @@ class HudApp {
         if (this.vstate.hold()) return 'off';           // the switch-off guard (_vehKeep keeps what is up at 8)
         return this._chosenName();
     }
-    /** The layout the driver picked for now, before anything that makes us step aside. */
-    _chosenName() {
+    /** The layout the driver picked for now, before anything that makes us step aside; for own = { mode, phev }: for
+     *  that drive mode instead of the one now (the car's own while the drive demo plays). */
+    _chosenName(own) {
         if (this.setting('on') === false) return 'off';     // the page's on / off switch (c_on / h_on), the choice kept
-        if (this.setting('byMode') === true && this.drivePhev) {
-            const v = this.setting(PHEV_KEY[this.drivePhev]);
+        const mode = own ? own.mode : this.driveMode, phev = own ? own.phev : this.drivePhev;
+        if (this.setting('byMode') === true && phev) {
+            const v = this.setting(PHEV_KEY[phev]);
             if (v && v !== 'same') return v;
         }
-        if (this.setting('byMode') === true && this.driveMode && MODE_KEY[this.driveMode]) {
-            const v = this.setting(MODE_KEY[this.driveMode]);
+        if (this.setting('byMode') === true && mode && MODE_KEY[mode]) {
+            const v = this.setting(MODE_KEY[mode]);
             if (v) return v;
         }
         return this.setting('hudLayout');
@@ -1765,7 +1782,7 @@ class HudApp {
         const r = this.resolved;
         const name = this._layoutLabel(this.activeName) + (this.fitPlan ? ' · ' + visible.sizeKey(this.size) : '') + (r && r.source === 'fit' ? ' · fitted' : '');
         const d = this.car.data();
-        const demo = d.demoShow ? ', playing the demo' : d.demo ? ', demo data' : '';
+        const demo = (d.demoShow ? ', playing the demo' : d.demo ? ', demo data' : '') + (this.alertsDemoPlaying() ? ', showing the BMW warnings demo' : '');
         const drawn = this._drawnNote();
         const conns = this._connCount();
         const layers = ', ' + this._layerCount(this._layerRefs().length) + (conns > 1 ? ' on ' + conns + ' connections' : '')
@@ -1903,20 +1920,126 @@ class HudApp {
 
     /* ---------------- "Play demo" (demo_script.js) ---------------- */
 
-    /** Why the demo can't start now ('moving', 'off': nothing would show, 'notready': cluster-render not connected), else null. */
+    /** Why the demo can't start now ('moving', 'real': a real BMW warning shows on the cluster, 'off': nothing would show,
+     *  'notready': cluster-render not connected), else null. */
     demoBlocked() {
         if (this.demo.playing()) return null;
         if (!this.demo.standing()) return 'moving';
+        if (this.alerts && this.alerts.realNow()) return 'real';    // a real BMW warning is up: never beside a DEMO tag
         if (this.screen.yielded || this.claimBy) return 'off';
         if (!this.client.ready) return 'notready';
         return this._demoModes().length || this._chosenName() !== 'off' ? null : 'off';
     }
     /** Start the show (about a minute; at: ms into it, the bench's screenshots); false when it can't run now. */
-    playDemo(at) { return !this.demoBlocked() && this.demo.start(at); }
+    playDemo(at) {
+        if (this.demoBlocked()) return false;
+        if (this.alertsDemoPlaying()) this.alertsDemo.stop('the drive demo', 'drive');     // one demo at a time
+        return this.demo.start(at);
+    }
     stopDemo() { this.demo.stop('Stop pressed'); }
     demoPlaying() { return this.demo.playing(); }
     /** ms of the show left, 0 when it doesn't play. */
     demoLeft() { return this.demo.left(); }
+
+    /* ---------------- "Show BMW warnings" (alerts_demo.js, the cluster only) ---------------- */
+
+    /**
+     * Why it can't start now, in this order, else null: 'nocluster' (no BMW warnings on this engine: the HUD, whose
+     * warnings BMW's own HUD draws), 'moving' (the car's own speed 3 km/h or more), 'notP' (the car's own lever not
+     * in P, or not known: alerts_demo.js parkedWhy), then the cluster (_alertsDemoWhy): 'off' (the theme switched
+     * off), 'held' (Maps on cluster, another app or BMW has the cluster), 'notready' (not drawing: cluster-render not
+     * connected, the car switching off), 'alertsOff' ("BMW warnings inside the theme" off), 'noWidgets' (the theme
+     * draws no BMW warnings), 'notag' (the DEMO tag can't be on the cluster), 'real' (a real one shows now).
+     */
+    alertsDemoBlocked() {
+        if (!this.alertsDemo) return 'nocluster';
+        if (this.alertsDemo.playing()) return null;
+        const parked = this.alertsDemo.parkedWhy();
+        if (parked) return parked;
+        const why = this._alertsDemoWhy();
+        if (why === 'off' || why === 'held' || why === 'notready') return why;
+        if (!this.alerts.enabled()) return 'alertsOff';
+        if (why) return why;
+        if (this.alerts.realNow()) return 'real';
+        return null;
+    }
+    /** Start it (about a minute; at: ms into it, the bench's screenshots); the drive demo stops first. False when it can't. */
+    playAlertsDemo(at) {
+        if (this.alertsDemoBlocked()) return false;
+        if (this.alertsDemo.playing()) return true;
+        if (this.demo.playing()) this.demo.stop('the BMW warnings demo');      // one demo at a time
+        return this.alertsDemo.start(at);
+    }
+    stopAlertsDemo() { if (this.alertsDemo) this.alertsDemo.stop('Stop pressed', 'stop'); }
+    alertsDemoPlaying() { return !!(this.alertsDemo && this.alertsDemo.playing()); }
+    /** ms of it left, 0 when it doesn't play. */
+    alertsDemoLeft() { return this.alertsDemo ? this.alertsDemo.left() : 0; }
+    /** The step on now (or next): { i, n, id, title }, null when it doesn't play. */
+    alertsDemoStep() { return this.alertsDemo ? this.alertsDemo.step() : null; }
+    /** Its last stop: { why, key, at, ago }, or null. */
+    alertsDemoEnded() { return this.alertsDemo ? this.alertsDemo.ended() : null; }
+    /** The layout drawn now shows BMW's warnings (a widget with "showWhen" alertUp, alertRed or alertAmber). */
+    _alertWidgets() {
+        const on = (sw) => (Array.isArray(sw) ? sw.some(on) : sw === 'alertUp' || sw === 'alertRed' || sw === 'alertAmber');
+        return (this.shown || []).some((w) => w && on(w.showWhen));
+    }
+    /**
+     * Why the cluster can't show the BMW warnings demo now (checked at its start and at each of its ticks: it stops),
+     * else null: 'off' (the theme switched off on the page or set to Off), 'held' (someone else has the cluster: our
+     * target parked or waiting behind Maps on cluster, another app or BMW, the screen given to our other engine, another
+     * app's claim), 'notready' (cluster-render not connected, the car switching off, our target not shown yet),
+     * 'noWidgets' (the theme drawn has no alert block: a calibration picture, an own my_* layout made without one),
+     * 'notag' (the DEMO tag can't be on the cluster: no room for it, its layer refused, in error, waiting or stalled,
+     * its connection down). A demo warning must never be up where the driver can't see it marked as one.
+     */
+    _alertsDemoWhy() {
+        // while the drive demo plays (it stops first) its drive mode stands in for the car's: judge by the car's own
+        const keep = this.demo && this.demo.playing() && this.demoKeep;
+        if (this._chosenName(keep ? { mode: keep.mode, phev: keep.phev || null } : null) === 'off') return 'off';
+        const ts = this.targetState, away = !!ts && ts.state !== 'shown' && ts.state !== 'lingering';
+        if ((this.screen && this.screen.yielded) || this.claimBy || (away && ts.holder)) return 'held';
+        if (!this.client.ready || this.vstate.hold() || away || !this.activeName || this.activeName === 'off') return 'notready';
+        if (!this._alertWidgets()) return 'noWidgets';
+        if (this._demoTagWhy()) return 'notag';
+        return null;
+    }
+    /**
+     * Why the DEMO tag may not be on the cluster, else null: 'none' (not placed: no room), 'connection' (its connection
+     * down), else its layer's state when it isn't shown ('error', 'waiting', 'suspended', 'hidden', 'stalled' past
+     * STALL_WARN_MS, any state cluster-render adds later: PROTOCOL.md counts an unknown one as not shown). No state yet
+     * (just made) and a short 'stalled' (its first pixels on their way) count as shown.
+     */
+    _demoTagWhy() {
+        const x = this.widgets && this.widgets.get('demo_tag');
+        if (!x || !x.c || !x.ref) return 'none';
+        if (!x.c.ready) return 'connection';
+        const st = this.layerStates.get(x.ci + ':' + x.ref);
+        if (!st || st.state === 'shown' || (st.state === 'stalled' && !st.long)) return null;
+        return st.state || 'unknown';
+    }
+    /** It started, stopped or moved on: the DEMO tag (a calibration layout gets it only by a rebuild) and the status. */
+    _alertsDemoChange() {
+        if (CAL_LAYOUTS[this.activeName] && !this.demo.playing()) this._rebuild(); else this._status();
+    }
+    /** The DEMO tag lights while either demo plays. */
+    _demoTagOn() { return !!(this.demo && this.demo.playing()) || this.alertsDemoPlaying(); }
+    /**
+     * BMW's warning or the DEMO tag changed since the last tick: the alert texts (a "showWhen" with alert in it) and the
+     * tag repaint at this tick, with the alert box's layer (shown or hidden at every tick). A text otherwise repaints at
+     * most every TEXT_MS: a demo's «Тормозите» would stay up to 200 ms after its box and tag had gone (the car moved),
+     * and a real warning's box would carry the demo's words for as long.
+     */
+    _alertsTogether() {
+        const n = this.alerts ? this.alerts.now() : null;
+        const key = (this._demoTagOn() ? 'demo' : '') + (n ? '|' + n.red + '|' + n.head + '|' + n.title + '|' + n.sub : '');
+        if (key === this.alertKey) return;
+        this.alertKey = key;
+        this.widgets.forEach((x) => {
+            if (x.alertish === undefined) x.alertish = x.w.tone === 'demo' || /alert/.test(String(x.w.showWhen || ''));
+            if (x.alertish) x.lastPaint = 0;
+        });
+    }
+
     /** With "Change with the drive mode" on: Comfort then Sport, leaving out one whose layout is off (it would show nothing). */
     _demoModes() {
         if (this.setting('byMode') !== true || this.setting('on') === false) return [];
@@ -2515,6 +2638,14 @@ class HudApp {
     _rebuildInner() {
         if (!this.client.ready) return; // the 'ready' handler calls us again
         if (this._vehKeep()) return;
+        // every layer is made anew: the demo's box (an effect) would be up at once and its DEMO tag only once its sheet's
+        // pixels arrive (a big sheet, often on another connection): the warnings demo stops rather than show unmarked
+        // (by the reason when there is one: the theme switched off, the cluster taken, the car switching off, a calibration
+        // picture next; else 'rebuild': a theme changed or rebuilt, the page says to start it again)
+        if (this.alertsDemoPlaying()) {
+            const why = this._alertsDemoWhy() || (CAL_LAYOUTS[this._layoutName()] ? 'noWidgets' : 'rebuild');
+            this.alertsDemo.stop(AlertsDemo.STOP[why] || why, why);
+        }
         this.rebuildAtStop = false;
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
         this.placed = [];
@@ -2635,7 +2766,7 @@ class HudApp {
         // the demo show's DEMO tag (demo_script.js), after the light string (an empty tag must not take its place), at a free spot that costs the fewest layers and pixels. It is in every
         // layout (drawn empty until the show plays), so pressing Play changes one small image and rebuilds nothing;
         // the calibration layouts only get it while the show plays (there it would cost a layer)
-        if (this.demo && (this.demo.playing() || !CAL_LAYOUTS[name])) {
+        if (this.demo && (this._demoTagOn() || !CAL_LAYOUTS[name])) {
             const tag = DemoShow.tagWidget(this.target, shown, (l) => { const p = this._plan(l, Math.floor(area / SHEET_AREA_FRAC), waste); return { over: over(p), layers: p.length, px: p.reduce((a, e) => a + (e.kind === 'sheet' ? e.w * e.h : 0), 0) }; }, this.geo);
             if (tag) shown.push(tag);
         }
@@ -3375,6 +3506,14 @@ class HudApp {
         this.flash = flashing ? Math.floor(now / 62.5) % 2 === 0 : false;
         // the count-in's latched flash: the shift bars and arcs flash with it at 5 Hz (shift_cue.js)
         if (!flashing && this._countIn() && this.cue.now.shift) this.flash = this.cue.blink(now);
+        // a real BMW warning ends the drive demo as it ends the warnings demo: a real one never shows beside the DEMO tag
+        // (its stop may rebuild the layout: this tick draws nothing more, the next one draws the new layers); the HUD's
+        // drive demo stops with it (the HUD engine has no BMW warnings of its own to see it by)
+        if (this.alerts && this.alerts.realNow()) {
+            this.demoPeers.forEach((p) => { try { if (p.demoPlaying()) p.demo.stop('a real BMW warning on the cluster'); } catch (e) { this.log.warn('demo peer stop: ' + e); } });
+            if (this.demo.playing()) { this.demo.stop('a real BMW warning'); return; }
+        }
+        this._alertsTogether();
         // one closure per tick, not a closure and a label string per widget (20 Hz): the label only when one throws
         this.widgets.forEach((x) => { try { this._update(x, now, false); } catch (e) { this.log.error('hud widget ' + x.w.id + ': ' + (e && e.stack || e)); } });
     }
@@ -3532,20 +3671,21 @@ class HudApp {
             if (!force && key === x.last) return;
             x.last = key; x.lastPaint = now;
             // "fit": smaller fonts to fall back on when the text is wider than the box (a readout slot showing a
-            // longer value than its default) or has a character the font lacks (Retro's seven-segment digits have no
-            // letters, + or °), on the same baseline
+            // longer value than its default, a long Check Control name) or has a character the font lacks (Retro's
+            // seven-segment digits have no letters, + or °), on the same baseline
             let font = w.font, offsetY = 0;
-            // "ellipsis": a longer text (a song title) is cut to fit, ending in ...
-            if (w.ellipsis && this.text.measure(s, font, w.spacing) > w.w) {
-                let t = s;
-                while (t.length > 1 && this.text.measure(t.replace(/\s+$/, '') + '...', font, w.spacing) > w.w) t = t.slice(0, -1);
-                s = t.replace(/\s+$/, '') + '...';
-            }
             const has = (n) => { const g = this.text.loadFont(n).metrics.glyphs; return s.split('').every((ch) => ch === ' ' || g[ch]); };
             if (w.fit && (this.text.measure(s, font, w.spacing) > w.w || !has(font))) {
                 const f = w.fit.find((n) => has(n) && this.text.measure(s, n, w.spacing) <= w.w) || w.fit[w.fit.length - 1];
                 offsetY = this.text.loadFont(w.font).metrics.baseline - this.text.loadFont(f).metrics.baseline;
                 font = f;
+            }
+            // "ellipsis": a text still too long in the font it ends up with (after "fit": the whole name in a smaller
+            // font before any of it is cut; a song title) is cut to fit, ending in ...
+            if (w.ellipsis && this.text.measure(s, font, w.spacing) > w.w) {
+                let t = s;
+                while (t.length > 1 && this.text.measure(t.replace(/\s+$/, '') + '...', font, w.spacing) > w.w) t = t.slice(0, -1);
+                s = t.replace(/\s+$/, '') + '...';
             }
             const buf = this.text.drawText(w.w, w.h, s, {
                 font, offsetY, color: color(this.theme, role), align: w.align, spacing: w.spacing,
@@ -3555,7 +3695,7 @@ class HudApp {
             this._blitDiff(x, buf);
         } else if (w.type === 'badge') {
             if (!force && now - x.lastPaint < TEXT_MS) return;
-            const s = (w.navHide && this.navShown) || (w.tone === 'demo' && !(this.demo && this.demo.playing())) ? '' : this._resolve(w.text);
+            const s = (w.navHide && this.navShown) || (w.tone === 'demo' && !this._demoTagOn()) ? '' : this._resolve(w.text);
             let tone = VERDICT.COLD, fresh = false;
             if (w.tone === 'demo') { tone = DEMO_AMBER; fresh = true; }  // the demo show's DEMO tag
             if (w.tone === 'verdict' && this.score.last) {

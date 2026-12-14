@@ -73,5 +73,8 @@ export function plural(n, one, few, many) {
   return many;
 }
 
-export const DEMO_REASONS = { moving: 'машина едет', off: 'тема выключена', notready: 'нет связи с cluster-render', stopped: 'показ остановлен' };
+export const DEMO_REASONS = { moving: 'машина едет', off: 'тема выключена', notready: 'нет связи с cluster-render', stopped: 'показ остановлен',
+  nocluster: 'нет приборки', notP: 'рычаг не в P', held: 'приборку заняли «Карты на приборах», другое приложение или BMW',
+  alertsOff: 'выключены «Предупреждения BMW внутри темы»', noWidgets: 'в теме нет уведомлений BMW', notag: 'метка DEMO не видна на приборке',
+  real: 'идёт настоящее уведомление' };
 export const TARGET_NAMES = { panel: 'Приборка', hud: 'HUD' };

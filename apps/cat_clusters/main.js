@@ -135,6 +135,8 @@ function startEngines(base) {
     // one engine-unit poller for both: the diagnostic link turns a request away while another is out, so two would
     // keep delaying each other. The cluster's asks for whatever either shows and hands both the values (hud.js _startDme).
     if (cluster && hud) { cluster.dmePeers = [hud]; hud.dmeOff = true; }
+    // a real BMW warning (the cluster's to see) stops the drive demo on both displays (hud.js _tick)
+    if (cluster && hud) cluster.demoPeers = [hud];
     engines.forEach((en) => {
         if (!en.hud) return;
         const log = en.hud.log;
@@ -148,6 +150,7 @@ function startEngines(base) {
             en.hud = null;
             // the cluster's start failed before the HUD's: the HUD asks the engine unit itself then
             if (en.id === 'cluster' && engines[1].hud) { engines[1].hud.dmeOff = false; engines[1].hud.dmePeers = []; }
+            if (en.id === 'hud' && engines[0].hud) engines[0].hud.demoPeers = [];
         }
     });
     return engines;

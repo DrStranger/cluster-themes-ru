@@ -170,7 +170,8 @@ studio = {
   editing: { panel: null | { name, base, title, id, size }, hud: null | { name, base, title, id, size } },   // id: §5.3; size: '480x240' | null (0.25.0)
   forced:  { panel: null | 'my_x', hud: null | 'my_x' },   // a my_* shown outside editing (look)
   hold: false,                      // run-app holds the manual speed at 0 (demo / shift test)
-  demo: { playing: false }          // true while either engine plays the show
+  demo: { playing: false },         // true while either engine plays the show
+  alertsDemo: { playing: false }    // 0.27.0: true while the cluster plays the BMW warnings demo (shared/alerts_demo.js)
 }
 signals = { t: 'signals', mode: 'manual', values: { ...merged manual values, wave objects included } }
 lastGood = { panel: layoutJSON | null, hud: layoutJSON | null }   // the last draft run-app accepted
@@ -358,6 +359,15 @@ Response: `{ ok: true, studio }`.
 `{ ok, results: { panel: 'started'|'moving'|'off'|'notready'|'stopped', hud: ... } }`. The Russian labels for the
 reasons: `moving` «машина едет», `off` «тема выключена», `notready` «нет связи с cluster-render».
 
+**`POST /api/alerts-demo {play: true|false, at?: s, step?: 0-9 | id}`** (0.27.0) sends IPC `{t:'alertsDemo', rid, play, at,
+step, hold: true}`: the page's «Показать уведомления BMW» (shared/alerts_demo.js) on the cluster engine, the drive demo
+stopped first, the car parked for it (speed 0, the lever at P: the demo starts only in P). `step` (an index or
+`carEarly`, `car`, `person`, `animal`, `cross`, `wheel`, `evade`, `takeover`, `ccAmber`, `ccRed`) lands 1 s into that
+step, else `at` seconds into the show. Response `{ ok, result: 'started' | 'stopped' | 'nocluster' | 'moving' | 'notP' |
+'off' | 'held' | 'notready' | 'alertsOff' | 'noWidgets' | 'notag' | 'real', at: ms (where it really started, 0-58000),
+step: { i, n, id, title } | null }`; a step that doesn't exist: `400 bad_request`. The reasons in Russian: words.js
+`DEMO_REASONS`.
+
 **`POST /api/shift-test {}`** sends IPC `{t:'shiftTest', rid, hold: true}`. Response:
 `{ ok, results: { panel: true|false, hud: true|false } }`.
 
@@ -459,6 +469,17 @@ endpoint.
 `POST /signals /drive /shift-test /nav /demo /restart /cap /setting`, as in server.js:603-662. `/shift-test` and `/demo`
 still reach every engine (run-app.js:178-184) without `hold`.
 
+### 5.4b A fixed BMW warning (0.27.0)
+
+**`POST /api/bench/alert {alert: '<name>' | '' | null}`** (server.js `fakeAlertControl`, before the studio's routes):
+one fixed notification in the cluster theme, as `BENCH_FAKE_ALERT` sets it at the start, for a theme's screenshots
+without the demo (no DEMO tag). Names: shared/alerts_demo.js `FIXED` (`collision`, `prewarning`, `pedestrian`, `animal`,
+`cross`, `wheel`, `evade`, `takeover`, `cc_amber`, `cc_red`), `cross_right` (the longest title) or a step id; `''`,
+`'off'` or `null` clears it. Response `{ ok, alert, note: { kind, red, head, title, sub } | null }`; an unknown name:
+`400 bad_request` with the list. Kept in `state.fakeAlert` and sent to a new app process (IPC `fakeAlert`). run-app.js
+wraps the cluster engine's `alerts.now()`: the car's own warning, then the demo's, then this one, and none while
+«Предупреждения BMW внутри темы» is off.
+
 ### 5.5 The HUD's size (0.25.0)
 
 **`POST /api/bench/hud {size: '800x480'|'480x240'}`** (server.js `switchHud`, before the studio's routes, so it works for
@@ -493,7 +514,7 @@ already does).
 | `settings` | `schema`, `values` (the whole store: `c_*`, `h_*`, shared) | `c_cameraNotch` for the car view; `c_byMode`, `h_byMode`. |
 | `status` | `s` (combined) **plus new `byTarget: { panel: '…', hud: '…' }`** | The status line under each display. |
 | `app` | `state: 'running'|'stopped'` | — |
-| `values` | `mode`, `values` (the cluster's view) **plus new `demo: { panel: msLeft, hud: msLeft }`, `shiftTest: { panel: bool, hud: bool }`, `hold: bool`** | Demo countdown, button states. |
+| `values` | `mode`, `values` (the cluster's view) **plus new `demo: { panel: msLeft, hud: msLeft }`, `shiftTest: { panel: bool, hud: bool }`, `hold: bool`**; 0.27.0: `alertsDemo` (ms left, 0), `alertsStep` (`{ i, n, id, title }` or null), `fakeAlert` (its name or null) | Demo countdown, button states. |
 | `log` | `level`, `text` | Hidden in the studio (shown on /engineer). |
 
 ### 6.2 New events
@@ -546,6 +567,8 @@ value for a key drops that key's wave, and `null` deletes the key.
 | `{t:'editHud', on: Boolean}` | `editHud = on`, then `hudEngine._place()` (no rebuild). |
 | `{t:'demo', rid?, play, at, hold?}` | With `hold`: set `hold = true` and feed speed 0 **synchronously** (`hu.feed(... statusCarSpeed2 {speedVehicleCentreOfGravity: 0})`, which is synchronous: hu-stub.js:256), then `playDemo(at)` on every engine. Release `hold` once no engine `demoPlaying()` (checked every 250 ms, 65 s max), or on `play:false` (`stopDemo()` on each). Reply `{t:'reply', rid, ok, results}`, where a result is `'started'` or `h.demoBlocked()`. |
 | `{t:'shiftTest', rid?, hold?}` | With `hold`: as above, then `testShift()` on each engine. Release `hold` once no engine `shiftTesting()` (8 s max). Reply `{t:'reply', rid, ok, results}`. |
+| `{t:'alertsDemo', rid?, play, at?, step?, hold?}` (0.27.0) | On the engine with `playAlertsDemo` and `alerts` (the cluster): `step` (index or id) through `AlertsDemo.stepAt`, else `at` s, clamped by `AlertsDemo.clampAt` (0-58 s); with `hold` as `demo` and the lever at P too (gear 0 in the manual feed, `statusGearboxDrive` P at once); every engine's drive demo stops, a running warnings demo starts again at the new place; `playAlertsDemo(ms)`. Release `hold` as `demo` (`alertsDemoPlaying()` counts as busy). Reply `{t:'reply', rid, ok, result: 'started' \| 'stopped' \| alertsDemoBlocked(), at (the clamped ms), step}`. |
+| `{t:'fakeAlert', rid?, name}` (0.27.0) | The fixed BMW warning (`BENCH_FAKE_ALERT`): `name` from `AlertsDemo.fixed`, `''` / `off` clears it. Reply `{t:'reply', rid, ok, alert, note}`. |
 
 While `hold` is true, the 50 ms feed sends speed 0 whatever `manual.speed` or its wave says (run-app.js:109).
 
