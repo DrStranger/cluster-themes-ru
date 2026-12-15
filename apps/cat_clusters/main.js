@@ -106,11 +106,13 @@ function engineCtx(base, id, settings, signals) {
 }
 
 let engines = null;
+/** The trip recorder «Самописец» (shared/recorder.js), made with the engines; null when it did not start. */
+let recorder = null;
 /**
  * Both engines, made once per process: by background() when the car starts the app (app.json "autostart"), or by
  * start() when it was opened first. Returns [{ id, name, hud, settings, cfg }] in ORDER for the page; hud is null for
  * an engine that failed, and the other one draws on (an exit here would count as a crash on the car, and a second
- * one uninstalls the app).
+ * one uninstalls the app). The trip recorder is made in the same pass, and never stops the engines when it fails.
  */
 function startEngines(base) {
     if (engines) return engines;
@@ -131,6 +133,27 @@ function startEngines(base) {
         }
         return { id, name: e.name, hud, settings, cfg: Object.assign({ title: base.spec.title }, CFG[id]) };
     });
+    // the trip recorder (shared/recorder.js): made in this same synchronous pass, so its fields join the engines' one
+    // subscription per interface (signal_hub.js: the real watch starts on setImmediate). Required here, not at the
+    // top: a broken recorder module must never stop the engines. Its engine-unit values come through the hooks of
+    // whichever engine polls the unit (hud.js _startDme). Off by default (the setting "recOn"): then it stays idle.
+    try {
+        const TripRecorder = require('./recorder');
+        let Uploader = null;
+        try { Uploader = require('./rec_upload'); } catch (err) { base.log.error('[rec] uploader not loaded: ' + (err && err.stack || err)); }
+        recorder = new TripRecorder({ hub, settings: base.settings, log: tagged(base.log, '[rec]'), dataDir: base.dataDir, spec: base.spec, Uploader });
+        if (recorder.broken) {
+            // its constructor caught and logged why; the page then shows «не запустился»
+            base.log.error('[rec] recorder failed to start');
+            recorder = null;
+        } else {
+            const hooks = recorder.hooks();
+            engines.forEach((en) => { if (en.hud) en.hud.recHooks = hooks; });
+        }
+    } catch (err) {
+        base.log.error('[rec] recorder failed to start: ' + (err && err.stack || err));
+        recorder = null;
+    }
     const cluster = engines[0].hud, hud = engines[1].hud;
     // one engine-unit poller for both: the diagnostic link turns a request away while another is out, so two would
     // keep delaying each other. The cluster's asks for whatever either shows and hands both the values (hud.js _startDme).
@@ -157,6 +180,19 @@ function startEngines(base) {
             if (en.id === 'cluster' && engines[1].hud) engines[1].hud.wocPeer = null;
         }
     });
+    // after the engines: the recorder's timer and store (only while "recOn" is on); its open segment is written
+    // synchronously at the process's exit
+    if (recorder) {
+        try {
+            recorder.start();
+            const rec = recorder;
+            process.on('exit', () => { try { rec.stop(); } catch (err) { /* exiting anyway */ } });
+        } catch (err) {
+            base.log.error('[rec] recorder failed to start: ' + (err && err.stack || err));
+            engines.forEach((en) => { if (en.hud) en.hud.recHooks = null; });
+            recorder = null;
+        }
+    }
     return engines;
 }
 
@@ -169,7 +205,8 @@ mgu.run({
     start(ctx) {
         const list = ctx.background || startEngines(ctx);
         if (!list.some((en) => en.hud)) return;
-        // the page drops an engine that failed: with one left it shows that one without the Cluster / HUD switch
-        new Page(ctx, list).start();
+        // the page drops an engine that failed: with one left it shows that one without the Cluster / HUD switch.
+        // recorder: «Ещё › Самописец» (null when it did not start: the tile then says so)
+        new Page(ctx, list, { recorder }).start();
     },
 });

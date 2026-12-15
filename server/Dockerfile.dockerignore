@@ -1,0 +1,12 @@
+# Only what the receiver runs goes into the build: server/receiver.js, server/lib/ and the shared segment format.
+# (BuildKit reads <Dockerfile>.dockerignore next to the Dockerfile; the build context is the repo root. The classic
+# builder reads only the repo root's .dockerignore, which holds the same list.)
+*
+!server/receiver.js
+!server/lib
+!shared/rec_format.js
+# never the secrets, the data or anything local
+server/.env
+server/.env.*
+server/data
+**/node_modules

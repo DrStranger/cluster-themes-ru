@@ -723,6 +723,7 @@ class HudApp {
         this.needsFuel = false;          // a shown widget uses the fuel level
         this.dmeOff = false;             // another engine of the app asks the engine unit for this one too (_startDme)
         this.dmePeers = [];              // the other engines this one asks it for; both set by main.js before start()
+        this.recHooks = null;            // the trip recorder's { want, put, poll } (shared/recorder.js), set by main.js before start()
         this.demoPeers = [];             // the cluster's: the HUD engine, whose drive demo stops with ours at a real BMW warning (main.js)
         this.boostPeak = null;           // bar, the highest boost since the last 0-60 run started ({{boostPeak}})
         this.runs = new Runs(ctx.dataDir, this.log);   // the 0-60 timer (runs.js)
@@ -1453,12 +1454,28 @@ class HudApp {
      * values and waiting DidPoller.TIMEOUT_MS at most, so they never take the link from boost; nothing in demo, nothing
      * a readout doesn't show (but the engine's allowed maximum every REV_COLD_MS while the oil is cold, a theme shows
      * and the head unit doesn't send it, for the log: does a cold B48 cut off lower?).
+     * The trip recorder (this.recHooks, shared/recorder.js) asks for its own set through the same asks: want(id) gives its
+     * pace in ms (0: not now); a readout row takes it as DidPoller's background want (also): a step goes to the recorder
+     * only when no readout a theme shows is due, so a theme's readouts keep the pace they have with the recorder off
+     * (its wake() at a trip's start tries quiet units as background steps too). Every value read goes to its put(id, v)
+     * too (boost in bar relative, intake C, fuelPct %, baro kPa, the rest in sensors.js units). Nothing else changes:
+     * one request at a time, boost first, nothing in demo, the 400 ms tick.
      */
     _startDme() {
         if (this.dmeOff) return;
         const all = [this].concat(this.dmePeers || []);
         const any = (f) => all.some(f);
         const put = (vals) => all.forEach((e) => Object.assign(e, vals));
+        // the recorder's pace for an id (0 without hooks, on a throw or a non-number), and a value handed to it (silent)
+        const recMs = (id) => {
+            const h = this.recHooks;
+            if (!h || typeof h.want !== 'function') return 0;
+            try { const ms = h.want(id); return isNum(ms) && ms > 0 ? ms : 0; } catch (e) { return 0; }
+        };
+        const tap = (id, v) => {
+            const h = this.recHooks;
+            if (h && typeof h.put === 'function') { try { h.put(id, v); } catch (e) { /* the recorder never stops the readouts */ } }
+        };
         const dme = this.config.dme;
         const hasBoost = !!(dme && Array.isArray(dme.boost) && dme.boost.length);
         const hasIntake = !!(dme && Array.isArray(dme.intake) && dme.intake.length);
@@ -1475,6 +1492,8 @@ class HudApp {
             const poll = this.sensPoll = new DidPoller(new DidReader(link, { ecu: (dme && dme.ecu) || 18 }), this.log,
                 { ready: () => link.ready, baro: () => baro, names: sensors.UNIT_NAMES });
             all.forEach((e) => { e.sensPoll = poll; });
+            // the recorder wakes the poller at each trip's start (units asleep at the app's start are tried again)
+            if (this.recHooks && typeof this.recHooks.poll === 'function') { try { this.recHooks.poll(poll); } catch (e) { /* no recorder */ } }
             Object.keys(sensors.POLL).forEach((id) => {
                 const src = sensors.POLL[id], over = dme && Array.isArray(dme[id]) && dme[id].length ? dme[id] : null;
                 let row = null;
@@ -1485,26 +1504,47 @@ class HudApp {
                     // the cold reads for the log only while a theme shows (none while BMW's own shows, the car switches off...)
                     return any((e) => e.sensNeeds && e.sensNeeds.revLimit) || (any((e) => !!e.shownW) && isNum(oil) && oil < 80 && Date.now() - row.at >= REV_COLD_MS);
                 };
+                const themeWants = id === 'revLimit' ? wantRev : () => any((e) => e.sensNeeds && e.sensNeeds[id]);
                 row = poll.add({
                     key: id, list: over || src.list, everyMs: src.every,
-                    want: id === 'revLimit' ? wantRev : () => any((e) => e.sensNeeds && e.sensNeeds[id]),
+                    // what a theme shows first, at its own pace; the recorder's pace as a background want (DidPoller
+                    // also): asked only on a step no shown readout is due for, so the themes' readouts keep their pace
+                    want: themeWants,
+                    also: () => recMs(id),
                     put: (v) => {
                         if (id === 'revLimit') this._revLimitLog(v);
                         const at = Date.now(), staleMs = Math.max(10000, src.every * 4);
                         all.forEach((e) => { (e.sensVals || (e.sensVals = {}))[id] = { v, at, staleMs }; });
+                        tap(id, v);
                     },
                 });
             });
         } catch (e) { this.log.info('engine unit boost off: ' + (e && e.message || e)); return; }
         const poll = this.sensPoll;
         const baroWanted = () => poll.rows.some((r) => r.cands.some((k) => k.c.baro && !k.gone) && r.at && Date.now() - r.at < 5000);
+        // the link's own counts (readonly-diag.js stats), once a minute when it was used: how the shared link copes
+        let linkAt = Date.now(), linkWas = null;
+        const linkLine = (now) => {
+            if (now - linkAt < 60000) return;
+            linkAt = now;
+            const s = link && link.stats;
+            if (!s || !isNum(s.sent)) return;
+            const was = linkWas || { sent: 0, replies: 0, missed: 0, silent: 0, blocked: 0, ms: 0, timed: 0 };
+            linkWas = Object.assign({}, s);
+            if (s.sent === was.sent) return;
+            const d = (k) => (isNum(s[k]) ? s[k] : 0) - (isNum(was[k]) ? was[k] : 0), timed = d('timed');
+            this.log.info('diag link, last minute: sent ' + d('sent') + ', replies ' + d('replies') + ', avg ' + (timed > 0 ? Math.round(d('ms') / timed) : '-') +
+                ' ms, missed ' + d('missed') + ', silent ' + d('silent') + ', blocked ' + d('blocked'));
+        };
         this.dmeTimer = setInterval(() => this._guard('engine unit boost', () => {
             const now = Date.now();
-            // boost only for an engine whose sport display signal (each has its own Car) has gone quiet
-            const wantBoost = hasBoost && any((e) => e.needsBoost && now - e.boostFesAt >= FRESH_MS);
-            const wantIntake = hasIntake && any((e) => e.needsIntake) && now - intakeAsk >= 2000;   // a temperature: every 2 s is plenty
+            linkLine(now);
+            // boost only for an engine whose sport display signal (each has its own Car) has gone quiet, or the recorder's
+            // (its want('boost') follows its own sport display value the same way)
+            const wantBoost = hasBoost && (any((e) => e.needsBoost && now - e.boostFesAt >= FRESH_MS) || recMs('boost') > 0);
+            const wantIntake = hasIntake && (any((e) => e.needsIntake) || recMs('intake') > 0) && now - intakeAsk >= 2000;   // a temperature: every 2 s is plenty
             const wantHv = any((e) => e.needsHv) && now - hvAsk >= (hvMiss >= 3 ? HV_RETRY_MS : HV_EVERY_MS);
-            const wantFuel = any((e) => e.needsFuel) && now - fuelAsk >= (fuelMiss >= 3 ? FUEL_RETRY_MS : FUEL_EVERY_MS);
+            const wantFuel = (any((e) => e.needsFuel) || recMs('fuelPct') > 0) && now - fuelAsk >= (fuelMiss >= 3 ? FUEL_RETRY_MS : FUEL_EVERY_MS);
             if (busy || this.car.data().demo) return;
             const wantPoll = poll.due(now);
             if (!wantBoost && !wantIntake && !wantHv && !wantFuel && !wantPoll) return;
@@ -1516,6 +1556,7 @@ class HudApp {
                     if (isNum(v)) {
                         if (fuelMiss >= 3 || !isNum(this.fuelObd)) this.log.info('fuel level: ' + v.toFixed(0) + ' % from the engine unit (OBD 2F)');
                         put({ fuelObd: v, fuelObdAt: Date.now() }); fuelMiss = 0;
+                        tap('fuelPct', v);
                     } else if (++fuelMiss === 3) {
                         this.log.info('fuel level: the engine unit gives no OBD 2F (' + ((rd.raws[rd.key(FUEL_OBD)] || {}).why || '?') + '); litres / tank size, asked again every 5 min');
                     }
@@ -1533,17 +1574,17 @@ class HudApp {
                 if (wantIntake) {
                     intakeAsk = now;
                     const t = await rd.value('intake', dme.intake);
-                    if (isNum(t)) put({ intakeDme: t, intakeDmeAt: Date.now() });
+                    if (isNum(t)) { put({ intakeDme: t, intakeDmeAt: Date.now() }); tap('intake', t); }
                 }
                 // the outside air pressure, once a minute, for boost and the readouts made relative (baro: true)
                 if ((wantBoost || baroWanted()) && now - baroAt > 60000 && dme && Array.isArray(dme.baro)) {
                     baroAt = now;
                     const b = await rd.value('baro', dme.baro);
-                    if (isNum(b)) baro = b;
+                    if (isNum(b)) { baro = b; tap('baro', b); }
                 }
                 if (wantBoost) {
                     const m = await rd.value('boost', dme.boost);
-                    if (isNum(m)) put({ boostDme: (m - baro) / 100, boostDmeAt: Date.now() });
+                    if (isNum(m)) { put({ boostDme: (m - baro) / 100, boostDmeAt: Date.now() }); tap('boost', (m - baro) / 100); }
                 }
                 // the readouts after boost, one ask (DidPoller: a TIMEOUT_MS wait at most, a step ends at a silence), so a
                 // silent gearbox or xDrive unit never holds boost from the engine unit past FRESH_MS

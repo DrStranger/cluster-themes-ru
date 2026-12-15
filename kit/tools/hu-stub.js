@@ -99,6 +99,14 @@ function headUnit(stage, o) {
         openSettings() { if (display.openSettings) display.openSettings(); else if (display._click) display._click('BTN_SETTINGS'); },
         onScroll(fn) { display.onScroll = fn; },
         onLayout(fn) { display.onLayout(fn); },
+        // as kit/mgu.js ctx.spell (the HMI's keyboard, kit/runtime/speller.js): the text is BENCH_SPELL's; unset or
+        // empty, the keyboard was left without OK (null); "!fail" it did not open (rejects)
+        spell(title) {
+            const t = process.env.BENCH_SPELL;
+            log.info('keyboard "' + title + '": ' + (t ? 'BENCH_SPELL' : 'left'));
+            if (t === '!fail') return Promise.reject(new Error('BENCH_SPELL: the keyboard did not open'));
+            return Promise.resolve(t ? t : null);
+        },
         controller: { grab(on) { display.grab(on); }, onInput(fn) { display.onCcu = fn; } },
         signals: live ? liveSignals(hu) : { watch: async (iface) => ({ iface, error: 'preview' }), proxy: async () => { throw new Error('preview'); } },
         theme: themeFn,

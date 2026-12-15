@@ -59,6 +59,14 @@ folder) and hud.pack (the HUD's, from its hud/ folder), each with its fonts/ ins
 8. The separate Hybrid and Electric theme slots are an idea from FDX100's KurdBimmer Themes (https://github.com/FDX100/KB,
    MIT), pointed out in issue #31. The code here is our own.
 
+9. The trip recorder's uploader (rec_upload.js) trusts one root certificate, carried in rec_roots.js: ISRG Root X1,
+   the root of Let's Encrypt, by the Internet Security Research Group, unchanged as published at
+   https://letsencrypt.org/certs/isrgrootx1.pem. It is a public certificate (data, not code), included so that the
+   upload checks the owner's server against it whatever certificate store the head unit has.
+
+10. The head unit's keyboard (kit/speller.js) is our own code, written from the protocol alone (the HMI use case and
+   its parameter numbers, as other iDrive 7 apps open it); no code was taken from them.
+
 ----------------------------------------------------------------------------------------------
 Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
 Copyright 2011 The Michroma Project Authors (https://github.com/googlefonts/Michroma-font)

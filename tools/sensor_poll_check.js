@@ -20,6 +20,14 @@
  *      DataPowerTrain2CRC (the engine's allowed maximum, 255 none); every new sensor has a token, a unit and a bar;
  *      the theme switched off asks nothing (not even the cold engine's allowed maximum); boost from the engine unit stays
  *      fresh while a silent gearbox unit is polled; Track's cell bars take the zones of the sensor shown (Dyno's not).
+ *   4. The trip recorder's hooks (0.29.0, hud.recHooks): a row's also() is a background pace; a shown row always goes
+ *      first (S2-1: with the recorder on, each theme's readouts keep their recorder-off pace within one tick, at a trip's
+ *      start too, with a silent unit too); wake() tries a unit that never answered again, as background steps, but
+ *      never a refused candidate; the recorder's set is asked only while its gate is open (the real
+ *      TripRecorder: a trip, the engine running, no switch-off state); boost still first; at most 5.8 asks a second
+ *      with the recorder's set and the sport display's boost stale, 3.2 with it fresh, one at a time; every value read
+ *      reaches put() (boost, intake, fuel %, baro and the readouts) with the right number; the "diag link" minute line;
+ *      hooks that throw change nothing.
  * Node 8 or later; loads shared/ as the car does, data in a temporary folder.
  */
 const fs = require('fs');
@@ -110,6 +118,8 @@ const near = (a, b, e) => typeof a === 'number' && Math.abs(a - b) <= (e || 0.01
 const { DidReader, DidPoller } = require(path.join(KIT, 'dids.js'));
 const sensors = require(path.join(SHARED, 'sensors.js'));
 const HudApp = require(path.join(SHARED, 'hud.js'));
+const TripRecorder = require(path.join(SHARED, 'recorder.js'));
+const F = require(path.join(SHARED, 'rec_format.js'));
 
 /**
  * A stand-in diagnostic link (DidReader only calls physical()): answers(ecu, sid, data) -> the unit's reply bytes,
@@ -344,7 +354,7 @@ async function pollOnce(id, table, opts) {
         item(k) { return this.byKey.get(k); }
         display(k) { return String(this.values[k]); }
     }
-    async function engine(values, table) {
+    async function engine(values, table, pre) {
         const store = new Store(APP_JSON.settings, Object.assign({ c_hudLayout: 'track', c_on: true, demo: 'off' }, values || {}));
         const e = ENGINES.cluster, settings = new SettingsView(store, { prefix: e.prefix, own: e.own, shared: SHARED_KEYS });
         const all = APP_JSON.config || {}, config = {};
@@ -358,6 +368,7 @@ async function pollOnce(id, table, opts) {
         };
         const log = quiet();
         const hud = new HudApp({ log, settings, signals, spec: Object.assign({}, APP_JSON, { id: e.hello, config }), dataDir: fs.mkdtempSync(path.join(TMP, 'data', 'c')) });
+        if (pre) pre(hud, { signals, store, log });
         hud.start();
         await clock.tick(500);
         const link = fakeLink(unitTable(table || {}));
@@ -438,6 +449,271 @@ async function pollOnce(id, table, opts) {
         const bad = sensors.LIST.filter((s) => sensors.POLL[s.id] || s.id === 'awdSplit').filter((s) => !/^-?\d+(\.\d+)?$/.test(hud._token(s.tok)));
         ok(!bad.length, 'demo data: every new readout shows a plausible number', bad.map((s) => s.id + ' ' + hud._token(s.tok)).join(', '));
         hud.stop();
+    }
+
+    /* ---------------- 4. the trip recorder's hooks (0.29.0) ---------------- */
+    async function recorderHooks() {
+        {
+            // also(): the background want's pace (the recorder's): a row no theme shows is asked at it; 0 or a throw is none
+            const count = async (shown, also, ms) => {
+                const link = fakeLink(unitTable({ [D + ':5889']: '1000' }));
+                const p = new DidPoller(new DidReader(link), quiet(), { logIndex: false });
+                p.add({ key: 'lambda', list: sensors.POLL.lambda.list, everyMs: 5000, want: () => shown, also, put: () => {} });
+                for (let t = 0; t <= ms; t += 100) await p.step(1e6 + t);
+                return link.asked.length;
+            };
+            const bg = await count(false, () => 1000, 5000), none = await count(false, () => 0, 5000), thrown = await count(false, () => { throw new Error('also'); }, 5000);
+            const odd = await count(false, () => 'fast', 5000), fg = await count(true, () => 0, 10000), both = await count(true, () => 1000, 5000);
+            ok(bg >= 5 && bg <= 6 && none === 0 && thrown === 0 && odd === 0 && fg >= 2 && fg <= 3 && both >= 5 && both <= 6,
+                'also(): a row no theme shows asked at the background pace (1 s); none for 0, a throw or a non-number; a shown row at everyMs (5 s), and at 1 s with also() too',
+                [bg, none, thrown, odd, fg, both].join(' / ') + ' asks');
+        }
+        {
+            // S2-1: a shown row always goes before the background: rows only the background wants, never asked (at 0: the
+            // most overdue there is), do not take a step from it; they get the steps it leaves
+            const run = async (withBg) => {
+                const link = fakeLink(unitTable({ [D + ':586F']: '0DAC', [D + ':4AB0']: 'E600', [D + ':59D4']: '335C', [D + ':582F']: '240F', [D + ':5853']: '37DC', [D + ':5811']: '6E' }));
+                const p = new DidPoller(new DidReader(link), quiet(), { logIndex: false });
+                const fgAt = [], bgAt = [];
+                p.add({ key: 'oilPressure', list: sensors.POLL.oilPressure.list, everyMs: 1000, want: () => true, put: () => fgAt.push(t) });
+                if (withBg) ['boostTarget', 'chargeAirTemp', 'exhaustTemp', 'batteryVoltage', 'radiatorOutTemp'].forEach((id) => p.add({ key: id, list: sensors.POLL[id].list, everyMs: sensors.POLL[id].every, want: () => false, also: () => 2000, put: () => bgAt.push(t) }));
+                let t = 1e6;
+                for (let i = 0; i < 150; i++) { await p.step(t); t += 400; }
+                const gaps = fgAt.slice(1).map((x, i) => x - fgAt[i]);
+                return { gaps, first: fgAt[0], bg: bgAt.length };
+            };
+            const off = await run(false), on = await run(true);
+            ok(on.first === off.first && on.gaps.join() === off.gaps.join() && Math.max.apply(null, on.gaps) === 1200 && on.bg >= 60,
+                'S2-1 a shown row (1 s, a step each 400 ms tick) with five background rows never asked: asked exactly as without them (every 1.2 s from the first step), the background gets the other steps',
+                'first ' + (on.first - 1e6) + ' / ' + (off.first - 1e6) + ', max gap ' + Math.max.apply(null, on.gaps) + ' / ' + Math.max.apply(null, off.gaps) + ', background reads ' + on.bg);
+        }
+        {
+            // wake(): a unit that never answered (given up) is tried again as background steps; SILENT_AFTER more silences
+            // end the try (as it was: given up); a row its unit refused stays dropped; a unit that answers a try is back
+            const link = fakeLink(unitTable({ [L + ':401D']: null, [D + ':59FA']: 'nrc31', [D + ':F40E']: 'nrc31' })), log = quiet();
+            const p = new DidPoller(new DidReader(link), log, { logIndex: false });
+            p.add({ key: 'rearTorque', list: sensors.POLL.rearTorque.list, everyMs: 500, put: () => {} });
+            p.add({ key: 'ignitionTiming', list: sensors.POLL.ignitionTiming.list, everyMs: 500, put: () => {} });
+            let t = 1e6;
+            for (let i = 0; i < 2000; i++) await p.step(t += 500);
+            const gone = p.unit(L).gone, dropped = p.rows[1].gone && p.rows[1].cands.every((k) => k.gone);
+            const before = link.asked.length;
+            for (let i = 0; i < 20; i++) await p.step(t += 500);
+            const idle = link.asked.length - before;
+            const woke = p.wake();
+            const b2 = link.asked.length;
+            for (let i = 0; i < 20; i++) await p.step(t += 500);
+            const again = link.asked.slice(b2);
+            ok(gone && dropped && idle === 0, 'before wake(): the silent unit given up, the refused ignition timing row dropped, nothing asked',
+                'gone ' + gone + ', dropped ' + dropped + ', ' + idle + ' asks');
+            ok(woke && again.filter((a) => a.ecu === L).length === DidPoller.SILENT_AFTER && !again.some((a) => a.ecu === D) && p.rows[1].gone && p.unit(L).gone && !p.unit(L).probe,
+                'wake(): the unit that never answered is tried ' + DidPoller.SILENT_AFTER + ' times, then given up again; the row its unit refused stays dropped',
+                again.map((a) => a.ecu.toString(16) + ':' + a.data.map((x) => x.toString(16)).join('')).slice(0, 6).join(' '));
+            ok(log.lines.filter((l) => /poll: woken, units tried again: 19\b/.test(l)).length === 1 && p.wake() === true && p.wake() === false,
+                'wake() is logged when it changes something; while its tries go on, it changes nothing', log.lines.filter((l) => /woken/.test(l)).join(' | '));
+            // the unit wakes up: its try is answered, it is back as a unit that answered
+            const p2 = new DidPoller(new DidReader(fakeLink(unitTable({ [L + ':401D']: '01F4' }))), quiet(), { logIndex: false });
+            const u2 = p2.unit(L);
+            let got = null;
+            p2.add({ key: 'rearTorque', list: sensors.POLL.rearTorque.list, everyMs: 500, put: (v) => { got = v; } });
+            u2.gone = true; u2.miss = 9;
+            p2.wake();
+            for (let i = 0; i < 4 && got === null; i++) await p2.step(t += 500);
+            ok(got !== null && !u2.gone && !u2.probe && u2.miss === 0 && u2.answered, 'wake(): a given-up unit that answers its try is back', JSON.stringify({ got, gone: u2.gone, miss: u2.miss }));
+        }
+        // the engine's link with every unit answering (20 ms a reply); the recorder's hooks a stand-in
+        const table = { [D + ':F470']: '0F 00 00 12 C0 00 00 00 00 00', [D + ':F433']: '65', [D + ':F40F']: '4B', [D + ':OBD2F']: '80', [E + ':403D']: '5A', [L + ':4018']: '0CA0',
+            [L + ':401D']: '01F4', [L + ':403A']: '0032', [D + ':5544']: '82', [D + ':586F']: '0DAC', [D + ':59D4']: '335C', [D + ':582F']: '240F', [D + ':5853']: '37DC', [D + ':5811']: '6E',
+            [D + ':5658']: '2710', [D + ':59FA']: 'EC', [D + ':554C']: 'FC', [D + ':4AB0']: 'E600', [D + ':5890']: 'A0', [S + ':DBE5']: '01F4 0000', [D + ':5889']: '1000' };
+        const wire = (X) => {
+            const ln = X.rd0.diag, tab = unitTable(table), W = { out: 0, most: 0, asks: [] };
+            X.hud.sensPoll.rd = X.rd0;
+            ln.physical = (ecu, sid, data, timeoutMs) => new Promise((res) => {
+                W.out++; W.most = Math.max(W.most, W.out);
+                W.asks.push({ t: Date.now(), ecu, sid, did: sid === 0x22 ? ((data[0] << 8) | data[1]) : 0x100 + data[0] });
+                ln.stats.sent++;
+                setTimeout(() => { W.out--; ln.stats.replies++; ln.stats.timed++; ln.stats.ms += 20; res(tab(ecu, sid, data)); }, 20);
+            });
+            return W;
+        };
+        const BOOST_DIDS = [0xF470, 0xF487, 0xF40B, 0x10B];
+        const POLL_DIDS = {};
+        Object.keys(sensors.POLL).forEach((id) => sensors.POLL[id].list.forEach((c) => { if (c.did && BOOST_DIDS.indexOf(parseInt(c.did, 16)) < 0) POLL_DIDS[parseInt(c.did, 16)] = id; }));
+        {
+            const PACE = TripRecorder.PACE, taps = [];
+            let fesFresh = false, polled = null;
+            const hooks = { want: (id) => (id === 'boost' ? (fesFresh ? 0 : 400) : PACE[id] || (id === 'intake' ? 2000 : id === 'fuelPct' ? 10000 : 0)), put: (id, v) => taps.push([id, v]), poll: (p) => { polled = p; } };
+            const X = await engine({}, {}, (hud) => { hud.recHooks = hooks; });
+            const W = wire(X);
+            await clock.tick(10000);
+            const from = Date.now(), n0 = W.asks.length;
+            await clock.tick(60000);
+            const stale = (W.asks.length - n0) / 60;
+            ok(polled === X.hud.sensPoll, 'hooks.poll gets the engine\'s DidPoller');
+            ok(stale <= 5.8 && stale >= 4.5 && W.most === 1, 'the recorder\'s set wanted, the sport display\'s boost stale: ' + stale.toFixed(2) + ' asks a second (at most 5.8), one at a time',
+                'at most ' + W.most + ' out');
+            // boost first: in each round of asks (20 ms apart), the boost read comes before any readout's
+            const rounds = [];
+            W.asks.filter((a) => a.t >= from).forEach((a, i, all) => { if (!i || a.t - all[i - 1].t > 100) rounds.push([]); rounds[rounds.length - 1].push(a); });
+            const late = rounds.filter((r) => { const b = r.findIndex((a) => BOOST_DIDS.indexOf(a.did) >= 0), p = r.findIndex((a) => POLL_DIDS[a.did]); return p >= 0 && (b < 0 || b > p); });
+            ok(rounds.length > 100 && !late.length, 'boost is still asked first: before the readouts in every round (' + rounds.length + ' rounds)', late.length + ' rounds with a readout first');
+            const recIds = Object.keys(PACE).filter((id) => PACE[id] > 0 && sensors.POLL[id]);
+            const askedIds = {};
+            W.asks.forEach((a) => { if (POLL_DIDS[a.did]) askedIds[POLL_DIDS[a.did]] = (askedIds[POLL_DIDS[a.did]] || 0) + 1; });
+            ok(recIds.every((id) => askedIds[id] > 0) && !askedIds.brakePressure && !askedIds.lambda, 'the recorder\'s readouts are asked (brake pressure and lambda, which it never wants and Track does not show, are not)',
+                JSON.stringify(askedIds));
+            const tap = (id) => (taps.filter((x) => x[0] === id).pop() || [])[1];
+            ok(near(tap('boost'), 0.49) && tap('baro') === 101 && tap('intake') === 35 && near(tap('fuelPct'), 50.2, 0.1) && tap('oilPressure') === 3.5 && tap('gearboxOil') === 50 &&
+                near(tap('batteryVoltage'), 14.3) && near(tap('boostTarget'), 1.287, 0.01) && near(tap('exhaustTemp'), 649.96) && tap('oilLevel') === 1.1,
+                'put(): boost (150 - 101 kPa = 0.49 bar), baro, intake, fuel %, and every readout read reach the recorder with their values',
+                ['boost', 'baro', 'intake', 'fuelPct', 'oilPressure', 'gearboxOil', 'batteryVoltage', 'boostTarget'].map((id) => id + ' ' + tap(id)).join(', '));
+            ok(X.log.lines.some((l) => /info diag link, last minute: sent \d+, replies \d+, avg 20 ms, missed 0, silent 0, blocked 0/.test(l)), 'the "diag link, last minute" line',
+                X.log.lines.filter((l) => /diag link/.test(l))[0]);
+            // the sport display's boost fresh: the recorder does not want boost, nor does the theme
+            fesFresh = true;
+            const n1 = W.asks.length, b1 = W.asks.filter((a) => BOOST_DIDS.indexOf(a.did) >= 0).length;
+            for (let i = 0; i < 60; i++) { X.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusSwitchDriveDynamicSport2', { displayBoostPressure: 50 }); await clock.tick(1000); }
+            const fresh = (W.asks.length - n1) / 60, b2 = W.asks.filter((a) => BOOST_DIDS.indexOf(a.did) >= 0).length - b1;
+            ok(fresh <= 3.2 && b2 <= 2 && W.most === 1, 'the sport display\'s boost fresh: ' + fresh.toFixed(2) + ' asks a second (at most 3.2), boost not asked (' + b2 + ')');
+            X.hud.stop();
+        }
+        {
+            // S2-1: with the recorder on, a theme's readouts keep the pace they have with it off, at a trip's start too
+            // (its rows never asked before, or last a trip ago: the most overdue there are) and in a silent gearbox unit's
+            // case (wake() at the trip's start): the engine's own loop (400 ms ticks, 20 ms replies, a silent unit waits
+            // its timeout), the recorder's real paces (TripRecorder.PACE), the sport display's boost fresh
+            const PACE = TripRecorder.PACE;
+            const DID = { oilPressure: 0x586F, boostTarget: 0x4AB0, ignitionTiming: 0x59FA, knockRetard: 0x554C, rearTorque: 0x401D, gearboxOil: 0x403D, rearAxleTemp: 0x4018 };
+            const pace = async (slotsSet, clearOthers, rec, watch, silentEgs) => {
+                let trip = false;
+                const hooks = { want: (id) => (!rec || !trip || id === 'boost' ? 0 : PACE[id] > 0 ? PACE[id] : 0), put: () => {}, poll: (p) => { hooks.p = p; } };
+                const X = await engine({}, {}, (hud) => { hud.recHooks = hooks; });
+                const tab = Object.assign({}, table);
+                if (silentEgs) ['403D', '4451', '4092', 'F150', '4286'].forEach((d) => { tab[E + ':' + d] = null; });
+                const ln = X.rd0.diag, unitOf = unitTable(tab), asks = [];
+                X.hud.sensPoll.rd = X.rd0;
+                ln.physical = (ecu, sid, data, timeoutMs) => new Promise((res) => {
+                    asks.push({ t: Date.now(), did: sid === 0x22 ? ((data[0] << 8) | data[1]) : 0x100 + data[0] });
+                    const a = unitOf(ecu, sid, data);
+                    setTimeout(() => res(a), a === null ? (timeoutMs || 4000) : 20);
+                });
+                const slots = (X.hud.layoutSlots || []).map((s) => s.id);
+                if (clearOthers) slots.forEach((s) => X.hud.setSlot('track', s, null));
+                Object.keys(slotsSet).forEach((s) => X.hud.setSlot('track', s, slotsSet[s]));
+                await clock.tick(20000);                    // the theme alone (ignition on, no trip)
+                const t0 = Date.now();
+                trip = true;
+                if (rec && hooks.p) hooks.p.wake();         // what the recorder does at a trip's start
+                await clock.tick(45000);
+                X.hud.stop();
+                const out = {};
+                watch.forEach((id) => {
+                    const ts = asks.filter((a) => a.did === DID[id]).map((a) => a.t), g = [];
+                    for (let i = 1; i < ts.length; i++) g.push([ts[i - 1] - t0, ts[i] - ts[i - 1]]);
+                    const start = g.filter((x) => x[0] >= -3000 && x[0] < 15000).map((x) => x[1]), steady = g.filter((x) => x[0] >= 20000).map((x) => x[1]).sort((a, b) => a - b);
+                    out[id] = { start: Math.max.apply(null, start), p50: steady[steady.length >> 1], max: steady[steady.length - 1] };
+                });
+                out.rec = asks.filter((a) => a.t >= t0 && a.did === DID.boostTarget).length;
+                return out;
+            };
+            const cases = [['oil pressure alone', { '1': 'oilPressure' }, true, ['oilPressure']],
+                ['boost target, ignition, knock (the link full)', { '1': 'boostTarget', '2': 'ignitionTiming', '3': 'knockRetard' }, true, ['boostTarget', 'ignitionTiming', 'knockRetard']],
+                ['rear torque and oil pressure', { '1': 'rearTorque', '2': 'oilPressure' }, true, ['rearTorque', 'oilPressure']],
+                ['Track as it comes', {}, false, ['gearboxOil', 'rearAxleTemp']],
+                ['oil pressure, the gearbox unit silent (Track shows its oil)', { '1': 'oilPressure' }, true, ['oilPressure', 'rearAxleTemp'], true],
+                ['oil pressure, the gearbox unit silent and asked only for the recorder', { '1': 'oilPressure', '5': 'coolant', '6': 'ambient' }, false, ['oilPressure'], true]];
+            for (const c of cases) {
+                const off = await pace(c[1], c[2], false, c[3], c[4]), on = await pace(c[1], c[2], true, c[3], c[4]);
+                const bad = c[3].filter((id) => !(on[id].start <= off[id].start + 400 && on[id].p50 <= off[id].p50 + 400 && on[id].max <= off[id].max + 400));
+                ok(!bad.length, 'S2-1 recorder on vs off, ' + c[0] + ': each shown readout\'s longest wait in the trip\'s first 15 s and later within one 400 ms tick of the recorder off',
+                    c[3].map((id) => id + ' start ' + off[id].start + '->' + on[id].start + ', p50 ' + off[id].p50 + '->' + on[id].p50 + ', max ' + off[id].max + '->' + on[id].max).join('; ') +
+                    (c[3].indexOf('boostTarget') < 0 ? '; recorder boost target reads ' + on.rec : ''));
+            }
+        }
+        {
+            // the ceiling: the recorder wanting every readout every 500 ms still gets one readout ask a 400 ms tick
+            const all = {};
+            Object.keys(sensors.POLL).forEach((id) => { if (id !== 'brakePressure') all[id] = 500; });
+            const hooks = { want: (id) => (id === 'boost' ? 400 : all[id] || 0), put: () => {}, poll: () => {} };
+            const X = await engine({}, {}, (hud) => { hud.recHooks = hooks; });
+            const W = wire(X);
+            await clock.tick(10000);
+            const n0 = W.asks.length, r0 = W.asks.filter((a) => POLL_DIDS[a.did]).length;
+            await clock.tick(60000);
+            const total = (W.asks.length - n0) / 60, reads = (W.asks.filter((a) => POLL_DIDS[a.did]).length - r0) / 60;
+            ok(reads <= 2.6 && reads >= 2 && total <= 5.8 && W.most === 1, 'every readout wanted every 500 ms: still one readout ask a tick (' + reads.toFixed(2) + ' a second, at most 2.6), ' +
+                total.toFixed(2) + ' asks a second in all (at most 5.8), one at a time');
+            X.hud.stop();
+        }
+        {
+            // no theme shows boost (the theme off): the engine unit's boost is asked for the recorder alone, and only while it wants it
+            let want = 400;
+            const hooks = { want: (id) => (id === 'boost' ? want : 0), put: () => {}, poll: () => {} };
+            const X = await engine({ c_on: false }, {}, (hud) => { hud.recHooks = hooks; });
+            const W = wire(X);
+            const boosts = () => W.asks.filter((a) => BOOST_DIDS.indexOf(a.did) >= 0).length;
+            await clock.tick(10000);
+            const b0 = boosts();
+            await clock.tick(20000);
+            const on = (boosts() - b0) / 20;
+            want = 0;
+            const b1 = boosts();
+            await clock.tick(20000);
+            ok(on >= 2 && on <= 2.6 && boosts() === b1 && !X.hud.needsBoost, 'no theme shows boost: asked for the recorder alone (' + on.toFixed(2) + ' a second), none once it no longer wants it');
+            X.hud.stop();
+        }
+        {
+            // hooks that throw (or answer nonsense): the readouts go on as before
+            const bad = { want: () => { throw new Error('want'); }, put: () => { throw new Error('put'); }, poll: () => { throw new Error('poll'); } };
+            const X = await engine({}, {}, (hud) => { hud.recHooks = bad; });
+            const W = wire(X);
+            await clock.tick(12000);
+            ok(X.hud._token('gearboxOil') === '50' && W.asks.length > 0 && !asked({ asked: W.asks.map((a) => ({ sid: 0x22, data: [a.did >> 8, a.did & 0xFF] })) }, 0x586F) &&
+                !X.log.lines.some((l) => /hud engine unit boost/.test(l)),
+                'hooks that throw: the theme\'s readouts as before, nothing of the recorder\'s asked, no error in the engine\'s timer', X.hud._token('gearboxOil'));
+            const odd = { want: () => 'fast', put: () => {}, poll: () => {} };
+            X.hud.recHooks = odd;
+            const n = W.asks.length;
+            await clock.tick(12000);
+            ok(W.asks.length > n && !W.asks.slice(n).some((a) => a.did === 0x586F), 'a want() that is not a number is no want');
+            X.hud.stop();
+            const Y = await engine({ c_on: false }, {}, (hud) => { hud.recHooks = bad; });
+            wire(Y);
+            await clock.tick(5000);
+            ok(!Y.log.lines.some((l) => /hud engine unit boost|error/.test(l)), 'hooks that throw with no theme on: the engine\'s timer runs clean', Y.log.lines.filter((l) => /error/.test(l))[0]);
+            Y.hud.stop();
+        }
+        {
+            // the real recorder: its set asked only while its gate is open (a trip, the engine turning, no switch-off)
+            let rec = null;
+            const X = await engine({ recOn: true, timeZone: 0 }, {}, (hud, o) => {
+                rec = new TripRecorder({ hub: o.signals, settings: o.store, log: quiet(), dataDir: fs.mkdtempSync(path.join(TMP, 'data', 'r')), spec: { version: '0.29.0' }, Uploader: null });
+                hud.recHooks = rec.hooks();
+            });
+            rec.start();
+            const W = wire(X);
+            const CDS = 'de.bmw.infotainment.vehicle.CDS', VC = 'de.bmw.infrastructure.VehicleCondition';
+            const oilP = () => W.asks.filter((a) => a.did === 0x586F).length;
+            await clock.tick(20000);
+            const idle = oilP();
+            for (let i = 0; i < 300; i++) { X.feed(CDS, 'statusEngineSpeed2', { actualValueRPMEngineCrankshaft: 8000 + i % 40 }); await clock.tick(100); }
+            const running = oilP();
+            const cell = rec.sig.cell[F.INDEX.oil_press_bar];
+            await clock.tick(5000);
+            const r1 = oilP();
+            await clock.tick(20000);
+            const stopped = oilP() - r1;
+            for (let i = 0; i < 50; i++) { X.feed(CDS, 'statusEngineSpeed2', { actualValueRPMEngineCrankshaft: 8000 + i % 40 }); await clock.tick(100); }
+            X.feed(VC, 'VehicleCondition', { statusConditionVehicle: 12 });
+            const r2 = oilP();
+            for (let i = 0; i < 100; i++) { X.feed(CDS, 'statusEngineSpeed2', { actualValueRPMEngineCrankshaft: 8000 + i % 40 }); await clock.tick(100); }
+            const offState = oilP() - r2;
+            ok(idle === 0 && running >= 12 && running <= 17 && cell === '3.50', 'the real recorder: its readouts (oil pressure every 2 s) asked only during a trip with the engine turning, the value in its column',
+                'idle ' + idle + ', running ' + running + ', cell ' + cell);
+            ok(stopped === 0 && offState === 0, 'the rpm no longer coming (2 s), or a switch-off state: nothing of the recorder\'s asked', stopped + ' / ' + offState);
+            rec.stop();
+            X.hud.stop();
+        }
     }
     const CDS = 'de.bmw.infotainment.vehicle.CDS';
     {
@@ -540,6 +816,7 @@ async function pollOnce(id, table, opts) {
         ok(['gearboxOil', 'rearAxleTemp', 'chargeAirTemp', 'exhaustTemp', 'radiatorOutTemp'].every((id) => sensors.get(id).unit.kind === 'temp') &&
             ['oilPressure', 'fuelRail', 'boostTarget', 'brakePressure'].every((id) => sensors.get(id).unit.kind === 'pressure'), 'temperatures and pressures follow their units settings');
     }
+    await recorderHooks();
     ok(!problems.length, 'no exceptions', problems.slice(0, 3).join(' | '));
     console.log('\n' + passed + ' ok, ' + failed + ' failed');
     process.exit(failed ? 1 : 0);

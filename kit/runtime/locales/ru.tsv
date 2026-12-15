@@ -1825,3 +1825,5 @@ G-meter trail	G-метр: след
 4 s	4 с
 Start with the car	Запускать вместе с машиной
 Auto (until the car sends data)	Авто — пока машина не прислала данные
+# 0.29.0: the trip recorder (More > Recorder; app.json "recOn")
+Recorder: record trips	Самописец: записывать поездки

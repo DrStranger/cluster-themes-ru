@@ -318,4 +318,7 @@ Car.SPEED = { SLOPE_MS, STALE_MS, MOVING_KMH, RPM_FRESH_MS };
 Car.GearGuess = GearGuess;
 Car.selectionOf = selectionOf;
 Car.conditionOf = conditionOf;
+// the gearbox status's gear and selector position, names or wire numbers (the trip recorder, shared/rec_signals.js)
+Car.gearOf = gearOf;
+Car.stageOf = stageOf;
 module.exports = Car;

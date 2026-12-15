@@ -137,10 +137,17 @@ class DidReader {
  * The caller owns the link and the timer: it calls step() when nothing else of its own is on the link.
  *
  *   const p = new DidPoller(new DidReader(link), log, { ready: () => link.ready, baro: () => kPa, names: { '0F23A0': 'GSAW02FH' } });
- *   p.add({ key: 'gearboxOil', list: [candidates], everyMs: 5000, want: () => shown, put: (v, c) => ... });
+ *   p.add({ key: 'gearboxOil', list: [candidates], everyMs: 5000, want: () => shown, put: (v, c) => ..., also: () => ms });
  *   p.due(now)          -> true when a row wants asking now
  *   await p.step(now)   -> asks the most overdue row (its candidates in turn, from the one that answered last); true if it asked
+ *   p.wake()            -> the car has just been switched on: units that never answered, or went quiet, are tried again
  *   p.summary()         -> 'gearboxOil 403D 72, rearTorque 401D silent, lambda 5889 -, ...' (a diagnostics line)
+ * Two kinds of want. want() at everyMs is what is shown (a theme): it goes first, as if nothing else asked. also()
+ * (optional) is a background want (the trip recorder's): a finite number over 0 is its pace, anything else (or a throw)
+ * none. A step goes to it only when no shown row (nor its unit's index) is due, and a unit not known to answer (never
+ * asked, gone quiet, woken) is asked for it with its wait cut to the time left before the next shown row comes due
+ * (not at all under BG_MIN_MS): so a background step, even to a silent unit, never keeps a shown row waiting. A theme
+ * that keeps the link busy leaves the background nothing.
  *
  * A candidate is a DidReader one (did | obd, bytes, at, factor, offset, signed, bit, min, max) with an ecu, plus:
  *   byIndex: { '<SGBD index>': { offset, factor } }  scaling by the unit's variant: its 22 F150 is read once first; a unit
@@ -156,7 +163,10 @@ class DidReader {
  *   - a unit that did not answer SILENT_AFTER times in a row is asked once a SLOW_MS (any row of it) until it answers;
  *     one that never answered is given up after GIVE_UP such tries; a step ends at the first silence (one wait at most:
  *     the caller's own reads, boost, come next on the link)
- *   - a unit's SGBD index is asked only while a row of that unit is wanted
+ *   - a unit's SGBD index is asked only while a row of that unit is wanted (first for a shown row, else as a background
+ *     step)
+ *   - wake(): a unit given up, or asked once a minute, is tried again, as background steps only (a shown row of it goes
+ *     on as before meanwhile); its answer brings it back, SILENT_AFTER more silences end the try
  *   - the link failing (not up, a transport refusal) is not the unit's silence: the row just waits for its next turn
  *   - the first answer of each candidate is logged with its raw bytes
  * Never throws: a reply that cannot be read is a refusal.
@@ -165,6 +175,7 @@ class DidReader {
 // security access needed, not in this session
 const REFUSED = { 0x11: true, 0x12: true, 0x31: true, 0x33: true, 0x7E: true, 0x7F: true };
 const REFUSED_MAX = 3, SILENT_AFTER = 3, SLOW_MS = 60000, GIVE_UP = 5, TIMEOUT_MS = 1000;
+const BG_MIN_MS = 150;     // a background step to a unit not known to answer: at least this long before a shown row is due
 
 class DidPoller {
     constructor(reader, log, opts) {
@@ -173,16 +184,19 @@ class DidPoller {
         this.units = {};             // ecu -> { miss, slowTries, answered, gone, askedAt, index, indexTries }
     }
 
-    /** row: { key, list, everyMs, want(), put(v, c) }; returns the row. */
+    /** row: { key, list, everyMs, want(), put(v, c), also() (optional: the background want) }; returns the row. */
     add(row) {
         const r = { key: row.key, everyMs: row.everyMs || 5000, want: row.want || (() => true), put: row.put || (() => {}), at: 0, pick: 0, gone: false,
+            also: typeof row.also === 'function' ? row.also : null,
             cands: (row.list || []).filter((c) => c && (c.did || c.obd)).map((c) => ({ c, refused: 0, gone: false, logged: false, last: '' })) };
         if (!r.cands.length) r.gone = true;
         this.rows.push(r);
         return r;
     }
 
-    unit(ecu) { return this.units[ecu] || (this.units[ecu] = { miss: 0, slowTries: 0, answered: false, gone: false, askedAt: 0, index: undefined, indexTries: 0 }); }
+    unit(ecu) {
+        return this.units[ecu] || (this.units[ecu] = { miss: 0, slowTries: 0, answered: false, gone: false, askedAt: 0, index: undefined, indexTries: 0, probe: false, probeMiss: 0 });
+    }
 
     /** Can this candidate be asked now (not dropped, its unit not given up, a quiet unit only once a SLOW_MS)? */
     _usable(k, now) {
@@ -192,6 +206,20 @@ class DidPoller {
         return u.miss < SILENT_AFTER || now - u.askedAt >= SLOW_MS;
     }
 
+    /**
+     * ... as a background step (a woken unit's try too): 0 not now, else the longest wait for it (Infinity: its own). A
+     * unit known to answer (it answered, no silence since) is asked as usual; any other only with its wait cut to
+     * slackMs() (the time before a shown row comes due), and not at all when that is under BG_MIN_MS.
+     */
+    _bgWait(k, now, slackMs) {
+        if (k.gone) return 0;
+        const u = this.unit(k.c.ecu);
+        if (!u.probe && (u.gone || (u.miss >= SILENT_AFTER && now - u.askedAt < SLOW_MS))) return 0;
+        if (u.answered && u.miss === 0 && !u.probe) return Infinity;
+        const s = slackMs();
+        return s >= BG_MIN_MS ? s : 0;
+    }
+
     _ready() { return !this.opts.ready || !!this.opts.ready(); }
 
     /** The row wants asking (its want() true; a want that throws is a no). */
@@ -199,48 +227,91 @@ class DidPoller {
         try { return !!r.want(); } catch (e) { return false; }
     }
 
-    /** A candidate as it is asked: with the poller's timeout unless it has its own. */
-    _timed(c) { return c.timeoutMs ? c : Object.assign({}, c, { timeoutMs: this.opts.timeoutMs || TIMEOUT_MS }); }
+    /** A candidate as it is asked: with the poller's timeout unless it has its own; cut to cap ms (a background step). */
+    _timed(c, cap) {
+        const ms = c.timeoutMs || this.opts.timeoutMs || TIMEOUT_MS;
+        const t = cap > 0 && cap < ms ? Math.floor(cap) : ms;
+        return t === c.timeoutMs ? c : Object.assign({}, c, { timeoutMs: t });
+    }
 
-    /** The most overdue row that wants asking now, or null. */
-    _next(now) {
-        if (!this._ready()) return null;
-        let best = null, score = 0;
+    /** The row's background pace now (also()): a finite number over 0, else 0 (none, or a throw). */
+    _also(r) {
+        if (!r.also) return 0;
+        try { const ms = r.also(); return typeof ms === 'number' && isFinite(ms) && ms > 0 ? ms : 0; } catch (e) { return 0; }
+    }
+
+    /** ms until the first shown row comes due (0: one is due now; Infinity: none is wanted). */
+    _slack(now) {
+        let t = Infinity;
         this.rows.forEach((r) => {
-            if (r.gone || now - r.at < r.everyMs) return;
-            if (!this._wants(r) || !r.cands.some((k) => this._usable(k, now))) return;
-            const s = r.at ? (now - r.at) / r.everyMs : Infinity;
+            if (r.gone || !this._wants(r) || !r.cands.some((k) => this._usable(k, now))) return;
+            t = Math.min(t, Math.max(0, r.at + r.everyMs - now));
+        });
+        return t;
+    }
+
+    /**
+     * The most overdue row that wants asking now, or null. bg false: a shown row (want() at everyMs); bg true: a row the
+     * background wants at its pace (also()), or a shown row due whose only unit left is being tried again (wake()).
+     */
+    _next(now, bg) {
+        if (!this._ready()) return null;
+        let best = null, score = 0, slack;
+        const slackMs = () => (slack === undefined ? (slack = this._slack(now)) : slack);
+        this.rows.forEach((r) => {
+            if (r.gone) return;
+            const since = now - r.at;
+            let every = 0;
+            if (!bg) {
+                if (since >= r.everyMs && this._wants(r) && r.cands.some((k) => this._usable(k, now))) every = r.everyMs;
+            } else {
+                const ms = this._also(r);
+                if (ms > 0 && since >= ms && r.cands.some((k) => this._bgWait(k, now, slackMs) > 0)) every = ms;
+                else if (since >= r.everyMs && this._wants(r) && r.cands.some((k) => !k.gone && this.unit(k.c.ecu).probe && this._bgWait(k, now, slackMs) > 0)) every = r.everyMs;
+            }
+            if (!every) return;
+            const s = r.at ? since / every : Infinity;
             if (!best || s > score) { best = r; score = s; }
         });
         return best;
     }
 
     /** A unit that answered and whose SGBD index is not known yet (asked as a step of its own), or null; only while a
-     *  row that asks this unit is wanted (nothing shown: nothing asked, not even this). */
-    _indexDue(now) {
+     *  row that asks this unit is wanted (nothing shown: nothing asked, not even this); bg: wanted by also() too. */
+    _indexDue(now, bg) {
         if (this.opts.logIndex === false || !this._ready()) return null;
         const e = Object.keys(this.units).find((x) => {
             const u = this.units[x];
             if (!(u.answered && !u.gone && u.index === undefined && !u.indexAsking && (u.miss < SILENT_AFTER || now - u.askedAt >= SLOW_MS))) return false;
-            return this.rows.some((r) => !r.gone && r.cands.some((k) => !k.gone && String(k.c.ecu) === x) && this._wants(r));
+            return this.rows.some((r) => !r.gone && r.cands.some((k) => !k.gone && String(k.c.ecu) === x) && (this._wants(r) || (bg && this._also(r) > 0)));
         });
         return e === undefined ? null : Number(e);
     }
 
-    due(now) { return this._indexDue(now) !== null || !!this._next(now); }
+    due(now) { return this._indexDue(now, true) !== null || !!this._next(now, false) || !!this._next(now, true); }
 
     async step(now) {
-        // a unit that answered and whose variant is not known yet: its index first (one request, once)
-        const ask = this._indexDue(now);
+        // a unit that answered and whose variant is not known yet: its index first (one request, once); what is shown
+        // first, the background (also(), a woken unit's try) only when nothing shown is due
+        let ask = this._indexDue(now, false), row = null, bg = false;
+        if (ask === null) {
+            row = this._next(now, false);
+            if (!row) {
+                ask = this._indexDue(now, true);
+                if (ask === null) { row = this._next(now, true); bg = true; }
+            }
+        }
         if (ask !== null) { await this._index(ask, now); return true; }
-        const row = this._next(now);
         if (!row) return false;
         row.at = now;
         const n = row.cands.length;
+        let slack;
+        const slackMs = () => (slack === undefined ? (slack = this._slack(now)) : slack);
         for (let i = 0; i < n; i++) {
             const at = (row.pick + i) % n, k = row.cands[at];
-            if (!this._usable(k, now)) continue;
-            const v = await this._read(row, k, now);
+            const cap = bg ? this._bgWait(k, now, slackMs) : Infinity;
+            if (bg ? !cap : !this._usable(k, now)) continue;
+            const v = await this._read(row, k, now, bg && this.unit(k.c.ecu).probe, cap);
             if (v !== null) {
                 row.pick = at;
                 try { row.put(v, k.c); } catch (e) { this.log.warn('poll ' + row.key + ': ' + (e && e.message || e)); }
@@ -258,8 +329,9 @@ class DidPoller {
     /** 'EGS? 18 4092' style label of a candidate for the log. */
     static label(c) { return hex(c.ecu == null ? 0 : c.ecu) + ' ' + (c.obd ? 'OBD ' + String(c.obd).toUpperCase() : String(c.did).toUpperCase()); }
 
-    /** Read one candidate: the finished value, or null (and the bookkeeping of why). */
-    async _read(row, k, now) {
+    /** Read one candidate: the finished value, or null (and the bookkeeping of why); probe: a woken unit's try; cap:
+     *  the longest wait (a background step). */
+    async _read(row, k, now, probe, cap) {
         k.linkDown = false; k.silent = false;
         const u = this.unit(k.c.ecu);
         let c = k.c;
@@ -275,12 +347,17 @@ class DidPoller {
             c = Object.assign({}, c, v);
         }
         u.askedAt = now;
-        let val = await this.rd.read(this._timed(c));
+        let val = await this.rd.read(this._timed(c, cap));
         const r = this.rd.raws[this.rd.key(c)] || {};
         if (val === null) {
             k.last = r.why || '?';
             if (r.err) { k.linkDown = true; return null; }
-            if (r.silent) { this._miss(c.ecu); k.silent = true; return null; }
+            if (r.silent) {
+                // a woken unit's try that goes unanswered does not count against it (its own pace goes on as before)
+                if (probe && u.probe) { if (++u.probeMiss >= SILENT_AFTER) u.probe = false; } else this._miss(c.ecu);
+                k.silent = true;
+                return null;
+            }
             this._heard(c.ecu, now);
             if (r.nrc === undefined && r.why !== 'reply too short') return null;    // out of range: asked again next time
             if (r.nrc !== undefined && !REFUSED[r.nrc]) return null;               // busy, conditions not correct...: later
@@ -302,6 +379,28 @@ class DidPoller {
         return val;
     }
 
+    /**
+     * The car has just been switched on (the trip recorder calls it at a trip's start): a unit given up because it never
+     * answered (asleep at the start, perhaps), or asked once a minute after SILENT_AFTER silences, is tried again: at
+     * each of its rows' turns, as background steps only (never before a shown row due), until it answers (then it is
+     * back, as a unit that answered) or SILENT_AFTER more silences (then as it was: given up, or once a minute). A
+     * candidate or row dropped because the unit refused it stays dropped. Logged when it changed anything.
+     */
+    wake() {
+        const back = [];
+        let quiet = 0;
+        Object.keys(this.units).forEach((ecu) => {
+            const u = this.units[ecu];
+            if (u.probe) return;
+            if (u.gone && !u.answered) back.push(hex(Number(ecu)));
+            else if (u.miss >= SILENT_AFTER) quiet++;
+            else return;
+            u.probe = true; u.probeMiss = 0;
+        });
+        if (back.length || quiet) this.log.info('poll: woken' + (back.length ? ', units tried again: ' + back.join(' ') : '') + (quiet ? ', ' + quiet + ' quiet unit(s) asked again' : ''));
+        return back.length > 0 || quiet > 0;
+    }
+
     _miss(ecu) {
         const u = this.unit(ecu);
         u.miss++;
@@ -314,8 +413,9 @@ class DidPoller {
 
     _heard(ecu, now) {
         const u = this.unit(ecu);
-        if (u.miss >= SILENT_AFTER) this.log.info('poll: unit ' + hex(ecu) + ' answers again');
+        if (u.miss >= SILENT_AFTER || u.gone) this.log.info('poll: unit ' + hex(ecu) + ' answers again');
         u.miss = 0; u.slowTries = 0;
+        u.gone = false; u.probe = false;   // a unit given up answers only to a try after wake()
         u.answered = true;          // step() asks its SGBD index next (once), for the log: some scalings depend on it
     }
 
@@ -362,6 +462,6 @@ class DidPoller {
 }
 
 DidPoller.REFUSED_MAX = REFUSED_MAX; DidPoller.SILENT_AFTER = SILENT_AFTER; DidPoller.SLOW_MS = SLOW_MS; DidPoller.GIVE_UP = GIVE_UP;
-DidPoller.TIMEOUT_MS = TIMEOUT_MS;
+DidPoller.TIMEOUT_MS = TIMEOUT_MS; DidPoller.BG_MIN_MS = BG_MIN_MS;
 
 module.exports = { DidReader, DidPoller };

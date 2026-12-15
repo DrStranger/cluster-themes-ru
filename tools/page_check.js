@@ -25,7 +25,7 @@
  *      developer details.
  *   4. Nothing cut: no text past the page's edges or wider than its button, no "…" cut.
  *   5. Targets inside the view, at least 52 px high (56 but chips), at most 30 on a view, keys unique; the main screen
- *      10 (11 with a task), "More" 12.
+ *      10 (11 with a task), "More" 13 (12 tiles since 0.29.0), the recorder 5.
  *   6. Every view but the main one has "‹ Back" as its first target, and onBack() returns to its parent; on the main
  *      screen onBack() is false.
  *   7. ‹ › write lookKey() and go round without off and the calibrations; the switches write c_on / h_on; a pick in the
@@ -48,7 +48,12 @@
  * away; the tasks T1-T4 open their views; the page language switches on the fly; looking through every view changes no
  * setting and no readout cell; every text is drawn literal; no library call newer than Node 8 in the page's files; the
  * kit's settings list (app.json labels and options) has Russian for everything; app.json has c_on, h_on, uiLanguage,
- * only BTN_SETTINGS and lists the new files. Each view is drawn in its key states too (en and ru, GPU and software
+ * only BTN_SETTINGS and lists the new files. 0.29.0, More > Recorder (page_recorder.js, on a stand-in recorder whose
+ * view() is design 5.6's, deep-frozen): the tile's line in each case, every state and upload line, the pairing code,
+ * "Отправить сейчас" / "Подключить заново", "Стереть всё" and "Отключить от сервера" asked first, parked only for the
+ * server's address, each answer of the head unit's keyboard (a scripted ctx.spell), rec.pageOpen as the view opens,
+ * leaves, hides and shows, nothing written on open or leave, never the key or a position drawn or logged, and a
+ * page_recorder.js that does not load (its tile says so; the page goes on). Each view is drawn in its key states too (en and ru, GPU and software
  * path, 800x480 and 480x240): on / off, by drive mode, an engine missing, cluster-render missing or connecting, the
  * screen or the HUD taken, the car off, a fault, the demo and BMW's warnings demo (playing, its step, each reason it
  * can't start, stopped by a real warning; one demo at a time through the two buttons), the tasks, every map code, the PHEV modes, every sensor
@@ -370,7 +375,9 @@ let worldSeq = 0;
  *      path 'gpu'|'soft', values {store key: value}, files {data-relative path: content}, dir (reuse a data folder),
  *      noRender (cluster-render never answers), uiLanguage (follow the setting as the kit does), lever (the car's own
  *      selector, 'P' by default as a parked car says it: alerts_demo.js starts only in P; null: never said),
- *      pageEngines (the ids the page is given, e.g. ['hud']: an app without a cluster engine) }
+ *      pageEngines (the ids the page is given, e.g. ['hud']: an app without a cluster engine),
+ *      recorder (null: none, as when it failed to start; else a stand-in, fakeRecorder), rec (fn(view): that stand-in's
+ *      view set up, design 5.6) }
  */
 async function makeWorld(o) {
     o = o || {};
@@ -379,6 +386,7 @@ async function makeWorld(o) {
         name: o.name || ('world ' + (++worldSeq)), lang: o.lang || 'en', hudSize: o.hud || '800x480', probe: o.probe, path: o.path || 'gpu',
         noRender: !!o.noRender, clients: [], sent: [], probeOps: [], logLines: [], kicks: 0, layoutFns: [], visFns: [], clicks: {},
         hidden: [], sheets: [], openSettings: 0, uiText: [], backFn: null, loopFn: null, last: null, statusText: '',
+        spells: [], spellAnswer: null,
     };
     CURRENT = w;
     w.dir = o.dir || fs.mkdtempSync(path.join(TMP, 'data', 'w'));
@@ -439,7 +447,8 @@ async function makeWorld(o) {
     if (o.uiLanguage) hmiLanguage.followUiLanguage(w.store, w.ctx.ui, logger(w, 'kit'));
     const Page = pageClass();
     try {
-        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines);
+        w.rec = o.recorder === null ? null : o.recorder || fakeRecorder(o.rec);
+        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec });
         await Promise.resolve(w.page.start());
     } catch (e) { problem('page start [' + w.name + ']', e && e.stack || e); w.page = null; }
     await flush();
@@ -499,6 +508,13 @@ function fakeCtx(w, o) {
         openSettings: () => { w.openSettings++; },
         hideButton: (id) => { w.hidden.push(id); },
         sheet: (sh) => { w.sheets.push(sh); return gpu(); },
+        // the head unit's keyboard (kit/runtime/mgu.js ctx.spell): w.spellAnswer is its text, null (left without OK), or
+        // an Error (it did not open)
+        spell: (title) => {
+            w.spells.push(title);
+            const a = w.spellAnswer;
+            return a instanceof Error ? Promise.reject(a) : Promise.resolve(a);
+        },
     };
     // what the page asks of the kit that this stand-in has not got (reported: the kit may not have it either)
     const watch = (obj, label) => new Proxy(obj, { get(t, k) {
@@ -509,6 +525,54 @@ function fakeCtx(w, o) {
     ctx.display = watch(display, 'ctx.display');
     return watch(ctx, 'ctx');
 }
+
+/* ---------------- a stand-in trip recorder (shared/recorder.js, design 5.6) ---------------- */
+
+// canaries: the car's key and a position must never be drawn or logged by the page, even when a view carries them
+const REC_KEY = 'cK9vQ2xW7mZ4pL8sR3tY6uB1nD5fG0hJ2aE7iO9wX4k';
+const REC_LAT = 55.7539123, REC_LON = 37.6208456;
+const REC_HOST = 'rec.example.ru';
+const MIB = 1048576;
+function deepFreeze(o) { Object.keys(o).forEach((k) => { if (o[k] && typeof o[k] === 'object') deepFreeze(o[k]); }); return Object.freeze(o); }
+/**
+ * The recorder as the page sees it: view() (a fresh deep-frozen copy each time: the page must never change it), the
+ * calls it gets (r.calls, without view), onChange. set(v): the view set up for a test. Its setHost is a small stand-in
+ * for the uploader's (design 6.6: latin, https, format), a found address then pairs.
+ */
+function fakeRecorder(set) {
+    const r = {
+        calls: [], views: 0, listeners: [], carId: 'car-3f9a2c', key: REC_KEY,
+        v: {
+            started: true, on: false, autoStart: true, rec: 'off', why: null, full: false, trip: null, gps: 'ok',
+            store: { bytes: 4404019, cap: 32 * MIB, trips: 3, segs: 9, unsentSegs: 2, unsentBytes: 61440, lostSegs: 0, lastSentAt: Date.now() - 26 * 3600000 },
+            up: { state: 'sending', host: REC_HOST, code: null, sent: 1, total: 3, http: 201, lastAt: Date.now() - 26 * 3600000, nextMs: null, paired: true },
+            // what a careless view might carry: never drawn
+            pos: { lat: REC_LAT, lon: REC_LON }, key: REC_KEY,
+        },
+        view() { r.views++; return deepFreeze(JSON.parse(JSON.stringify(r.v))); },
+        setHost(text) {
+            r.calls.push(['setHost', text]);
+            const t = String(text).trim();
+            if (/[^\x20-\x7e]/.test(t)) return Promise.resolve({ ok: false, why: 'latin' });
+            let h = t.toLowerCase();
+            if (/^http:\/\//.test(h)) return Promise.resolve({ ok: false, why: 'https' });
+            h = h.replace(/^https:\/\//, '').replace(/\/$/, '');
+            if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(h)) return Promise.resolve({ ok: false, why: 'format' });
+            Object.assign(r.v.up, { host: h, state: 'pairing', code: null, paired: false });
+            return Promise.resolve({ ok: true });
+        },
+        forget() { r.calls.push(['forget']); Object.assign(r.v.up, { host: null, state: 'noserver', code: null, paired: false }); },
+        sendNow() { r.calls.push(['sendNow']); },
+        reconnect() { r.calls.push(['reconnect']); Object.assign(r.v.up, { state: 'pairing', code: null, paired: false }); return Promise.resolve(); },
+        wipe() { r.calls.push(['wipe']); Object.assign(r.v.store, { bytes: 0, trips: 0, segs: 0, unsentSegs: 0, unsentBytes: 0, lostSegs: 0 }); return Promise.resolve({ ok: true, error: null }); },
+        pageOpen(on) { r.calls.push(['pageOpen', on]); },
+        onChange(fn) { r.listeners.push(fn); return () => { r.listeners = r.listeners.filter((x) => x !== fn); }; },
+    };
+    if (set) set(r.v, r);
+    return r;
+}
+/** The calls a recorder got, as text ("pageOpen true, sendNow"). */
+function recCalls(w, from) { return w.rec ? w.rec.calls.slice(from || 0).map((c) => c.join(' ')).join(', ') : '(no recorder)'; }
 
 /* ---------------- drawing a frame, reading it ---------------- */
 
@@ -721,6 +785,9 @@ const THEME_NAMES = optionLabels('c_hudLayout').concat(optionLabels('h_hudLayout
 const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
     'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'Apple', 'Google', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
     'COMFORT', 'SPORT PLUS', 'SPORT+', 'SPORT', 'ECO PRO', 'HYBRID', 'ELECTRIC', 'HUD', 'BMW', 'ALPINA', 'PHEV', 'English', 'DEMO',
+    // the recorder (0.29.0): its server's address as typed (the test's), the phone's hotspot path, GPS, https
+    // (and the example in «Проверьте адрес: только имя сайта, например rec.example.com»)
+    'GPS', 'Wi-Fi', 'https', 'rec.example.ru', 'rec.example.ru:8443/cc', 'rec.example.com',
     'M135i', 'F40', 'M8', 'M3', 'M5', 'M235i', 'X3 M40i', 'B48', 'B58', 'xDrive', 'Retro 80s', '80s', 'UTC', 'psi', 'dpi', 'mph', 'lb-ft', 'hp', 'g', 'X', 'Z', 'i', 'M', 'P', 'D', 'S',
 ]).sort((a, b) => b.length - a.length);
 /** The Latin left in s once the allowed names, units (°C, °F) and hex numbers (0x351) are taken out; '' when none. */
@@ -746,6 +813,7 @@ function wholePhrase(s) { return FULL.has(s) || FULL.has(s.replace(/\.\.\.$/, '�
 const TILES = [
     ['p1', /Темы по режимам/], ['p2', /Датчики в темах/], ['p3', /Вид приборов/], ['p4', /Вид HUD/], ['p5', /HUD: положение/],
     ['p6', /Предупреждения и лампы/], ['p7', /G-метр/], ['p8', /Машина и единицы/], ['p9', /(^| )Демо( |$)/], ['p10', /Проверки/],
+    ['p11', /Самописец/],
 ];
 const VIEWS = [
     { name: 'gallery_cluster', parent: 'main', by: 'pic:c' },
@@ -759,6 +827,9 @@ const VIEWS = [
     { name: 'pick_speed', parent: 'p8', by: /Скорость/, overlay: true },
     { name: 'pick_colours', parent: 'p4', by: /Цвета/, overlay: true },
     { name: 'confirm_reset', parent: 'p2', by: /Вернуть как было/, overlay: true },
+    // the recorder (0.29.0): "Стереть всё" asks first; the server row with an address set gives a list
+    { name: 'confirm_wipe', parent: 'p11', by: /Стереть всё/, overlay: true },
+    { name: 'pick_server', parent: 'p11', by: /Сервер/, overlay: true },
 ]);
 const VIEW = {};
 VIEWS.forEach((v) => { VIEW[v.name] = v; });
@@ -861,8 +932,8 @@ async function traverse(lang, hud) {
     // "All settings as a list": the kit's settings (ctx.openSettings, K5)
     try {
         const more = await open(w, 'more');
-        const i = lang === 'ru' ? find(more, /Все настройки списком/) : more.keys.indexOf(NAVKEY.p11);
-        if (lang === 'ru' && i >= 0) NAVKEY.p11 = more.keys[i];
+        const i = lang === 'ru' ? find(more, /Все настройки списком/) : more.keys.indexOf(NAVKEY.allSettings);
+        if (lang === 'ru' && i >= 0) NAVKEY.allSettings = more.keys[i];
         const n = w.openSettings;
         if (i < 0) issue('views', lang + ' ' + hud, 'no "Все настройки списком" in More');
         else { await pressAt(w, more, i); ok(w.openSettings === n + 1, lang + ' ' + hud + ': "Все настройки списком" opens the kit\'s settings (ctx.openSettings)', 'openSettings calls ' + (w.openSettings - n)); }
@@ -926,7 +997,7 @@ function mainChecks(w, s, state) {
 
 /** What the spec says a view shows (Russian words, checked on the Russian run). */
 const EXPECT = {
-    more: [/Темы по режимам/, /Датчики в темах/, /Вид приборов/, /Вид HUD/, /HUD: положение/, /Предупреждения и лампы/, /G-метр/, /Машина и единицы/, /(^| )Демо( |$)/, /Проверки/, /Все настройки списком/],
+    more: [/Темы по режимам/, /Датчики в темах/, /Вид приборов/, /Вид HUD/, /HUD: положение/, /Предупреждения и лампы/, /G-метр/, /Машина и единицы/, /(^| )Демо( |$)/, /Самописец/, /Проверки/, /Все настройки списком/],
     p1: [/Менять тему с режимом езды/, /COMFORT/, /SPORT/, /ECO PRO/],
     p3: [/Шильдик/, /Карта в теме/, /Ночью темнее/, /Показывать наддув/, /Предупреждения BMW внутри темы/, /Не закрывать нижнюю полосу BMW/, /Праздничное оформление/],
     // 0.28.0: the directions' note names both sources (BMW's guidance, else Maps on cluster's own turn)
@@ -937,17 +1008,23 @@ const EXPECT = {
     p8: [/МАШИНА/i, /Бак/, /Запускать вместе с машиной/, /Язык страницы/, /Скорость/, /Температура/, /Давление/, /Мощность/, /Часы/, /Часовой пояс/],
     p9: [/ПОЕЗДКА/, /Показать демо/, /УВЕДОМЛЕНИЯ BMW/, /Показать уведомления BMW/, /Демо-данные/],
     p10: [/ЗЕРКАЛО КАРТЫ CARPLAY/i, /МЕСТО НА HUD НАД СКОРОСТЬЮ/i, /Калибровка/, /Подробности для разработчика/],
+    p11: [/ЗАПИСЬ/, /ОТПРАВКА/, /Записывать поездки/, /Сервер/, /Отправить сейчас/, /Стереть всё/, /На флеше: 4,2 из 32,0 МБ · 3 поездки/,
+        /Наберите один раз латиницей — только имя сайта, без паролей\./, /Пишет датчики и GPS каждой поездки/],
+    confirm_wipe: [/^Стереть все поездки на флеше\?$/, /4,2 МБ, 3 поездки\. Что уже на сервере, там и останется\./, /^Стереть$/, /^Отмена$/],
+    pick_server: [/^Другой адрес$/, /^Отключить от сервера$/],
     calibration: [/Сетка на приборах/, /Окно карты на приборах/, /Сетка на HUD/, /Окно HUD/, /Убрать калибровку/],
     badge: [/СЕРИЯ/i, /МОДЕЛЬ/i, /Буквы BMW перед моделью/, /Без шильдика/],
     gallery_cluster: [/ТЕМА ПРИБОРОВ/],
     gallery_hud: [/РАСКЛАДКА HUD/],
     gallery_mode: [/Штатные BMW/],
-    details: [/UI language/, /px on the 480 x 240 HUD|px on the 800 x 480 HUD/, /Cat Clusters \d+\.\d+\.\d+/],
+    details: [/UI language/, /px on the 480 x 240 HUD|px on the 800 x 480 HUD/, /Cat Clusters \d+\.\d+\.\d+/, /^Recorder: car-3f9a2c · off · rec off · up sending · q 2 sent - bad 7 lost 0 · 4\.2 of 32\.0 MiB · HTTP 201 · GPS ok$/],
 };
 function viewChecks(w, s, name) {
     const where = w.lang + ' ' + name + ' [' + w.path + ' ' + w.hudSize + ']';
     if (w.lang === 'ru') (EXPECT[name] || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re); });
-    if (name === 'more' && s.targets.length !== 12) issue('main', where, s.targets.length + ' targets (11 tiles and Back: 12)');
+    if (name === 'more' && s.targets.length !== 13) issue('main', where, s.targets.length + ' targets (12 tiles and Back: 13)');
+    // the recorder: Back and four places (design 8.3: the switch, the server, "Отправить сейчас", "Стереть всё")
+    if (name === 'p11' && s.targets.length !== 5) issue('main', where, s.targets.length + ' targets (Back and 4): ' + s.keys.join(' '));
     if (name === 'gallery_cluster' && s.targets.length !== 14) issue('main', where, s.targets.length + ' targets (13 themes and Back: 14)');
     if (name === 'gallery_hud' && s.targets.length !== 13) issue('main', where, s.targets.length + ' targets (12 layouts and Back: 13)');
     if (name === 'p3' && w.lang === 'ru') {
@@ -1043,7 +1120,7 @@ async function viewStates(lang) {
         { view: 'badge', state: 'series X', press: [/^X$/], keys: ['series:X'] },
         { view: 'badge', state: 'M135i set', o: { values: { c_badge: 'M135i' } } },
         { view: 'details', state: 'byMode, F-series', o: { hud: '480x240', probe: 1 }, dev: true },
-    ]);
+    ], recStates(L));
     for (const st of S) {
         let w;
         try {
@@ -1084,6 +1161,56 @@ async function viewStates(lang) {
         } catch (e) { issue('views', lang + ' ' + st.view + ' [' + st.state + ']', e.message.split('\n')[0]); }
         if (st.after) st.after(w);
     }
+}
+
+/**
+ * More > Recorder in each state (design 8.3, R6), for viewStates: the generic checks on each, and its Russian words.
+ * up: the upload's states, each with its line; amber where the design says so (checked in recorderPage).
+ */
+const REC_UP = [
+    ['none', /^Отправка недоступна$/], ['noserver', /^Сервер не задан — поездки ждут на флеше$/], ['offline', /^Нет интернета — отправлю, когда появится$/],
+    ['hotspot', /^Хотспот не найден: Store › Wi-Fi › Поиск$/], ['notrouted', /^Интернет есть, но не для Cat Clusters — обновите его в Store$/],
+    ['clock', /^Жду точное время$/], ['dns', /^Не нахожу rec\.example\.ru$/], ['tls', /^Сертификат сервера не подошёл$/],
+    ['refused', /^Сервер не принял машину$/], ['full', /^На сервере нет места$/], ['pairing', /^Ждёт подтверждения на сервере$/],
+    ['sending', /^Отправляю… 1 из 3$/], ['retry', /^Ошибка сервера 502 — повторю позже$/], ['idle', /^Всё отправлено · (сегодня|вчера) в \d\d:\d\d$|^Всё отправлено · \d\d\.\d\d в \d\d:\d\d$/],
+];
+function recStates(L) {
+    const on = { recOn: true };
+    const st = (state, rec, values, expect, extra) => Object.assign({ view: 'p11', state: 'recorder ' + state, o: { values: values || on, rec }, expect: L && expect }, extra);
+    return [
+        st('off', null, {}, [/^Не пишет$/]),
+        st('waiting for the car', (v) => { v.rec = 'wait'; }, on, [/^Ждёт машину$/]),
+        st('recording', (v) => { v.rec = 'rec'; v.trip = { id: '20261215-083012-3f9a', startUtc: Date.now() - 754000, secs: 754 }; }, on, [/^Пишет · 12:34$/]),
+        st('recording an hour', (v) => { v.rec = 'rec'; v.trip = { id: 't0123456789ab', startUtc: null, secs: 3729 }; }, on, [/^Пишет · 1:02:09$/]),
+        st('no space', (v) => { v.rec = 'error'; v.why = 'no_space'; }, on, [/^Не могу записать: нет места$/]),
+        st('flash error', (v) => { v.rec = 'error'; v.why = 'write'; }, on, [/^Не могу записать: ошибка флеша$/]),
+        st('the ring full', (v) => { v.rec = 'rec'; v.full = true; v.trip = { id: 't0123456789ab', secs: 5 }; }, on, [/^Флеш заполнен — стираю старые неотправленные поездки$/]),
+        st('autoStart off', (v) => { v.rec = 'wait'; v.autoStart = false; }, { recOn: true, autoStart: false }, [/Пишет, только пока Cat Clusters открыт: включите «Запускать вместе с машиной»/]),
+        st('no GPS', (v) => { v.rec = 'wait'; v.gps = 'none'; }, on, [/^GPS от машины не приходит — пишу без него$/]),
+        st('everything at once', (v) => { v.rec = 'rec'; v.full = true; v.gps = 'none'; v.autoStart = false; v.trip = { id: 't0123456789ab', secs: 61 }; Object.assign(v.store, { trips: 1, segs: 1 }); Object.assign(v.up, { state: 'pairing', code: '482193', paired: false }); },
+            { recOn: true, autoStart: false }, [/^Пишет · 1:01$/, /Флеш заполнен/, /Пишет, только пока Cat Clusters открыт/, /GPS от машины не приходит/, /^482 193$/, /· 1 поездка$/]),
+        st('the flash empty', (v) => { Object.assign(v.store, { bytes: 0, trips: 0, segs: 0, unsentSegs: 0, lastSentAt: null }); v.up.state = 'idle'; v.up.lastAt = null; }, on, [/На флеше: 0,0 из 32,0 МБ · 0 поездок/, /^Нечего отправлять$/]),
+        st('pairing, the code', (v) => { Object.assign(v.up, { state: 'pairing', code: '482193', paired: false }); }, on,
+            [/^КОД ДЛЯ СЕРВЕРА$/, /^482 193$/, /Откройте rec\.example\.ru на телефоне и нажмите «Принять» рядом с этим кодом/]),
+        st('pairing, no code yet', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false }); }, on, [/Откройте rec\.example\.ru на телефоне и нажмите «Открыть сопряжение» — код появится здесь/]),
+        st('pairing, the window closed, a path', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false, why: 'closed', url: 'rec.example.ru:8443/cc' }); }, on,
+            [/Откройте rec\.example\.ru:8443\/cc на телефоне и нажмите «Открыть сопряжение» — код появится здесь/]),
+        st('pairing off on the server', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false, why: 'off' }); }, on, [/^Сервер не принимает новые машины$/]),
+        st('pairing, the server errs', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false, why: 'error', http: 404 }); }, on,
+            [/^Ошибка сервера 404 — повторю позже$/, /Проверьте адрес: только имя сайта, например rec\.example\.com/]),
+        st('pairing, no answer', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false, why: 'error', http: null }); }, on, [/^Сервер не отвечает — повторю позже$/, /Проверьте адрес/]),
+        st('pairing, too many waiting', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false, why: 'busy', http: 429 }); }, on,
+            [/^На сервере слишком много запросов$/, /Отклоните лишние на странице «Машины и сопряжение»/]),
+        st('offline, not paired', (v) => { Object.assign(v.up, { state: 'offline', paired: false }); }, on, [/Код появится, когда у iDrive будет интернет/]),
+        st('retry, no answer', (v) => { Object.assign(v.up, { state: 'retry', http: null }); }, on, [/^Сервер не отвечает — повторю позже$/]),
+        st('refused: connect again', (v) => { v.up.state = 'refused'; v.up.http = 401; }, on, [/^Сервер не принял машину$/, /^Подключить заново$/]),
+        st('no recorder', null, on, [/^Самописец не запустился$/, /^Отправка недоступна$/], { o: { values: on, recorder: null } }),
+    ].concat(REC_UP.map((u) => st('up ' + u[0], (v) => {
+        v.up.state = u[0];
+        if (u[0] === 'noserver') { v.up.host = null; v.up.paired = false; }
+        if (u[0] === 'retry') v.up.http = 502;
+        if (u[0] === 'idle') v.store.unsentSegs = 0;
+    }, on, [u[1]])));
 }
 
 /* ---------------- check 7: ‹ ›, the switches, the gallery ---------------- */
@@ -1531,20 +1658,31 @@ function atlasBoxes(PT) {
  * the calls Node 8 lacks, in the page's files (comments and strings left out, roughly).
  */
 function node8Apis() {
-    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|hud_probe|settings_view|waze|cluster_render_client|alerts_demo|bmw_alerts)\.js$/.test(f));
+    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|hud_probe|settings_view|waze|cluster_render_client|alerts_demo|bmw_alerts)\.js$/.test(f)).map((f) => path.join(SHARED, f))
+        .concat([path.join(KIT, 'speller.js')].filter((f) => fs.existsSync(f)));
     const NEW = [[/\.flat(Map)?\(/, 'Array flat / flatMap (Node 11)'], [/Object\.fromEntries/, 'Object.fromEntries (Node 12)'], [/\.finally\(/, 'Promise finally (Node 10)'],
         [/\.trim(Start|End)\(/, 'trimStart / trimEnd (Node 10)'], [/\.matchAll\(/, 'matchAll (Node 12)'], [/\.replaceAll\(/, 'replaceAll (Node 15)'],
         [/\bglobalThis\b/, 'globalThis (Node 12)'], [/Promise\.(allSettled|any)\b/, 'Promise.allSettled / any (Node 12.9 / 15)'], [/\.at\(-?\d/, 'Array / String at() (Node 16.6)'],
         [/recursive\s*:\s*true/, 'recursive mkdir / rm (Node 10.12)'], [/fs\.promises|require\(['"]fs\/promises/, 'fs.promises (Node 10)'], [/\bstructuredClone\(/, 'structuredClone (Node 17)'],
-        [/\bIntl\.(PluralRules|ListFormat|RelativeTimeFormat)/, 'Intl.PluralRules and newer (not on the car)'], [/\bString\.prototype\.at\b|\bObject\.hasOwn\(/, 'Object.hasOwn (Node 16.9)']];
+        [/\bIntl\./, 'Intl (the car\'s Node 8: no time zones, no full ICU)'], [/\bString\.prototype\.at\b|\bObject\.hasOwn\(/, 'Object.hasOwn (Node 16.9)'],
+        // 0.29.0 (the recorder's review, R2.6): more of what Node 8.16.2 lacks
+        [/\.toLocale(Date|Time)?String\(\s*[^)\s]/, 'toLocale*String with locales or a time zone (no ICU on the car: tz.js and getUTC*)'],
+        [/\bnew URL\(|\bURLSearchParams\b/, 'URL / URLSearchParams as globals (Node 10: require(\'url\'))'], [/\\p\{/, 'RegExp \\p{...} (Node 10)'],
+        [/process\.hrtime\.bigint/, 'process.hrtime.bigint (Node 10.7)'], [/\bfs\.rm(Sync)?\(/, 'fs.rm / rmSync (Node 14.14)'], [/withFileTypes/, 'readdir withFileTypes (Node 10.10)'],
+        [/\bdns\.promises\b/, 'dns.promises (Node 10.6)'], [/\bstream\.pipeline\b/, 'stream.pipeline (Node 10)'], [/\bevents\.once\(|\bEventEmitter\.once\(/, 'events.once (Node 11.13)'],
+        [/\bhttps?\.(request|get)\(\s*(''|`)/, 'http.request(url, ...) (Node 10.9)'], [/\brandomUUID\(/, 'crypto.randomUUID (Node 14.17)'], [/\bAbortController\b/, 'AbortController (Node 15)'],
+        [/\bnew Text(En|De)coder\b/, 'TextEncoder / TextDecoder as globals (Node 11)'], [/\bqueueMicrotask\(/, 'queueMicrotask (Node 11)'], [/\bSymbol\b[^;\n]*\.description\b/, 'Symbol description (Node 11)']];
+    // in the strings themselves
+    const RAW = [[/require\(\s*['"]node:/, 'require(\'node:...\') (Node 14.18)'], [/['"]base64url['"]/, '\'base64url\' (Node 15.7: base64 and two replaces)']];
     const bad = [];
-    files.forEach((f) => {
-        const src = fs.readFileSync(path.join(SHARED, f), 'utf8')
-            .replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:\\])\/\/.*$/gm, '$1')
-            .replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g, "''");
+    files.forEach((file) => {
+        const f = path.relative(ROOT, file);
+        const raw = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+        const src = raw.replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g, "''");
         src.split('\n').forEach((ln, i) => NEW.forEach((n) => { if (n[0].test(ln)) bad.push(f + ':' + (i + 1) + ' ' + n[1]); }));
+        raw.split('\n').forEach((ln, i) => RAW.forEach((n) => { if (n[0].test(ln)) bad.push(f + ':' + (i + 1) + ' ' + n[1]); }));
     });
-    ok(!bad.length, 'Node 8 (the car): no library calls newer than Node 8 in ' + files.length + ' page files', bad.join(', '));
+    ok(!bad.length, 'Node 8 (the car): no library calls newer than Node 8 in ' + files.length + ' page and keyboard files', bad.join(', '));
 }
 
 /** app.json (spec 3.0, 3.8, 5.1 PAGE). */
@@ -1556,11 +1694,25 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.28.0', 'app.json: version 0.28.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.29.0', 'app.json: version 0.29.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
-    const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
+    const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js', 'page_recorder.js',
+        'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
     const notListed = want.filter((f) => shared.indexOf(f) < 0);
-    ok(!notListed.length, 'app.json "shared" lists the page\'s new files (else the build leaves them out)', notListed.join(', '));
+    ok(!notListed.length, 'app.json "shared" lists the page\'s and the recorder\'s new files (else the build leaves them out)', notListed.join(', '));
+    // 0.29.0, the trip recorder «Самописец»: off by default (GPS privacy), its folder, the upload, the two GPS interfaces
+    const ro = by('recOn');
+    ok(ro && ro.type === 'bool' && ro.default === false && ro.label === 'Recorder: record trips', 'app.json: recOn (bool, off by default: GPS privacy), "Recorder: record trips"', JSON.stringify(ro));
+    ok(APP_JSON.internet === true && APP_JSON.maxDiskUsage === 67108864, 'app.json: "internet": true (mguInternet) and maxDiskUsage 64 MiB (the 32 MiB ring fits)',
+        JSON.stringify([APP_JSON.internet, APP_JSON.maxDiskUsage]));
+    const rc = (APP_JSON.config || {}).recorder || {};
+    ok(rc.capBytes === 33554432 && rc.segmentMs === 60000 && rc.idleEndMs === 120000 && rc.upBytesPerMin === 8388608 && rc.upBurstBytes === 8388608 && rc.publicDns === true,
+        'app.json: config.recorder (ring 32 MiB, 60 s segments, 120 s idle end, 8 MiB/min upload with an 8 MiB burst, public DNS fallback on)', JSON.stringify(rc));
+    const sig = APP_JSON.signals || {};
+    const pos = sig['de.bmw.infotainment.navigation.positioning.Positioning'], gps = sig['de.bmw.infotainment.GPSData'];
+    ok(pos && pos._optional && pos._instances === 'Main_Instance' && pos.currentLocation === 'rs' && gps && gps._optional && gps.GPSPositionCAN === 'rs' &&
+        gps.GPSPositionExtendedCAN === 'rs' && !Object.keys(sig).some((k) => /AcceleratorPedal/.test(k)),
+        'app.json: Positioning (Main_Instance) and GPSData, both _optional; no AcceleratorPedal in 0.29.0', JSON.stringify([pos, gps]));
     const keysBefore = ['c_hudLayout', 'c_byMode', 'h_hudLayout', 'h_hudX', 'tankLitres', 'timeZone', 'redline', 'demo'];
     const lost = keysBefore.filter((k) => !by(k));
     ok(!lost.length, 'app.json: the saved keys are all still there', lost.join(', '));
@@ -2033,6 +2185,374 @@ async function noRemind() {
     }
 }
 
+/* ---------------- More > Recorder (0.29.0, page_recorder.js; design 8, R3, R4, R6) ---------------- */
+
+const AMBER = '#f0a830';
+/** The drawn text that is exactly t (or matches re), or null. */
+function textOf(s, re) { return s.texts.find((t) => !t.frame && !t.under && (typeof re === 'string' ? t.s === re : re.test(t.s))) || null; }
+/** Every file under dir with its size and time (what "nothing written" compares). */
+function treeOf(dir) {
+    const out = [];
+    (function walk(d) {
+        let names = [];
+        try { names = fs.readdirSync(d).sort(); } catch (e) { return; }
+        names.forEach((n) => {
+            const f = path.join(d, n), st = fs.statSync(f);
+            if (st.isDirectory()) walk(f); else out.push(path.relative(dir, f) + ' ' + st.size + ' ' + st.mtimeMs);
+        });
+    })(dir);
+    return out.join('\n');
+}
+/** The tile's value line in More: { text, warn } (null: no tile). */
+async function recTile(w) {
+    const s = await open(w, 'more'), i = s.keys.indexOf('tile:rec');
+    if (i < 0) return null;
+    const value = s.inTarget[i].filter((t) => t.size === 22);
+    return { text: value.map((t) => t.s).join(' '), warn: value.length > 0 && value.every((t) => t.color === AMBER), s };
+}
+
+async function recorderPage() {
+    const T = 'Самописец';
+    // the wall clock at 2026-12-15 11:30 UTC (14:30 in Moscow, the default zone): "today", "yesterday", "12.12"
+    const NOW = Date.UTC(2026, 11, 15, 11, 30);
+    const setNow = () => clock.setWall(NOW - clock.now());
+    const at = (d, h, m) => Date.UTC(2026, 11, d, h, m);
+    const on = { recOn: true };
+    const mk = async (name, rec, o) => { setNow(); const w = await makeWorld(Object.assign({ name: 'recorder ' + name, lang: 'ru', values: on, rec }, o)); await clock.tick(50); return w; };
+    try {
+        // ---- the tile (design 8.2: the first case that applies; amber where it says so) ----
+        const tileCases = [
+            ['no recorder', null, {}, 'не запустился', true, { recorder: null }],
+            ['the recorder broken', (v) => { v.started = false; }, on, 'не запустился', true],
+            ['off', null, {}, 'выкл.', false],
+            ['cannot write', (v) => { v.rec = 'error'; v.why = 'write'; Object.assign(v.up, { state: 'refused' }); }, on, 'не может писать', true],
+            ['refused', (v) => { v.rec = 'rec'; v.up.state = 'refused'; }, on, 'сервер · проблема · 4,2 МБ', true],
+            ['tls', (v) => { v.up.state = 'tls'; }, on, 'сервер · проблема · 4,2 МБ', true],
+            ['full', (v) => { v.up.state = 'full'; }, on, 'сервер · проблема · 4,2 МБ', true],
+            ['recording', (v) => { v.rec = 'rec'; v.up.state = 'noserver'; }, on, 'пишет · 4,2 МБ', false],
+            ['no server', (v) => { v.rec = 'wait'; v.up.state = 'noserver'; v.up.host = null; }, on, 'нет сервера · 4,2 МБ', false],
+            ['all sent today', (v) => { v.rec = 'wait'; v.store.unsentSegs = 0; v.store.lastSentAt = at(15, 11, 5); v.up.state = 'idle'; }, on, 'отправлено · сегодня в 14:05', false],
+            ['all sent yesterday', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(14, 11, 5); v.up.state = 'idle'; }, on, 'отправлено · вчера в 14:05', false],
+            ['all sent before', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(12, 11, 5); v.up.state = 'idle'; }, on, 'отправлено · 12.12 в 14:05', false],
+            ['all sent, UTC+12 the next day', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(15, 11, 5); v.up.state = 'idle'; }, { recOn: true, timeZone: 10024 }, 'отправлено · сегодня в 23:05', false],
+            ['waiting', (v) => { v.rec = 'wait'; v.up.state = 'offline'; }, on, 'ждёт машину · 4,2 МБ', false],
+        ];
+        for (const c of tileCases) {
+            const w = await mk('tile ' + c[0], c[1], Object.assign({ values: c[2] }, c[5]));
+            const t = await recTile(w);
+            ok(t && t.text === c[3] && t.warn === c[4], T + ' tile (' + c[0] + '): «' + c[3] + '»' + (c[4] ? ', amber' : ''), t ? J({ text: t.text, warn: t.warn }) : 'no tile:rec');
+            if (t) checkFrame(t.s, { view: 'more', state: 'recorder tile ' + c[0] });
+        }
+        {
+            const w = await mk('tile en', (v) => { v.rec = 'rec'; }, { lang: 'en' });
+            const t = await recTile(w);
+            ok(t && t.text === 'recording · 4.2 MB', T + ' tile in English: "recording · 4.2 MB"', t && t.text);
+            const w2 = await mk('tile en sent', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(12, 11, 5); v.up.state = 'idle'; }, { lang: 'en' });
+            const t2 = await recTile(w2);
+            ok(t2 && t2.text === 'sent · Dec 12 at 14:05', T + ' tile in English: "sent · Dec 12 at 14:05"', t2 && t2.text);
+        }
+        // ---- the view's lines and their colours ----
+        const lineCases = [
+            ['the trip time', (v) => { v.rec = 'rec'; v.trip = { id: 'x', secs: 754 }; }, on, 'Пишет · 12:34', false],
+            ['no space', (v) => { v.rec = 'error'; v.why = 'no_space'; }, on, 'Не могу записать: нет места', true],
+            ['flash error', (v) => { v.rec = 'error'; v.why = 'write'; }, on, 'Не могу записать: ошибка флеша', true],
+            ['off', (v) => { v.rec = 'wait'; }, {}, 'Не пишет', false],
+            ['one trip', (v) => { v.store.trips = 1; }, on, 'На флеше: 4,2 из 32,0 МБ · 1 поездка', false],
+            ['five trips', (v) => { v.store.trips = 5; }, on, 'На флеше: 4,2 из 32,0 МБ · 5 поездок', false],
+            ['the ring full', (v) => { v.full = true; }, on, 'Флеш заполнен — стираю старые неотправленные поездки', true],
+            ['autoStart off', null, { recOn: true, autoStart: false }, /^Пишет, только пока Cat Clusters открыт:/, true],
+            ['autoStart off, recording off', null, { autoStart: false }, null, false, /Пишет, только пока/],
+            ['no GPS', (v) => { v.gps = 'none'; }, on, 'GPS от машины не приходит — пишу без него', false],
+            ['GPS unknown', (v) => { v.gps = 'unknown'; }, on, null, false, /GPS от машины/],
+        ].concat(REC_UP.map((u) => ['up ' + u[0], (v) => { v.up.state = u[0]; if (u[0] === 'retry') v.up.http = 502; if (u[0] === 'noserver') v.up.host = null; if (u[0] === 'idle') v.store.lastSentAt = at(15, 11, 5); },
+            on, u[1], ['hotspot', 'notrouted', 'dns', 'tls', 'refused', 'full', 'retry'].indexOf(u[0]) >= 0]), [
+            ['idle, never sent', (v) => { v.up.state = 'idle'; v.up.lastAt = null; v.store.lastSentAt = null; v.store.unsentSegs = 0; }, on, 'Нечего отправлять', false],
+            ['idle, today', (v) => { v.up.state = 'idle'; v.store.lastSentAt = at(15, 11, 5); }, on, 'Всё отправлено · сегодня в 14:05', false],
+            ['retry without a status', (v) => { v.up.state = 'retry'; v.up.http = null; }, on, 'Сервер не отвечает — повторю позже', true],
+            ['pairing off on the server', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'off' }); }, on, 'Сервер не принимает новые машины', true],
+            // UI1: /pair failed (a wrong address, the server down): the reason, never "open pairing"
+            ['pairing, the server errs', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'error', http: 404 }); }, on, 'Ошибка сервера 404 — повторю позже', true, /Открыть сопряжение|Ждёт подтверждения/],
+            ['pairing, the server errs: the address', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'error', http: 502 }); }, on,
+                'Проверьте адрес: только имя сайта, например rec.example.com', false, /Открыть сопряжение/],
+            ['pairing, no answer', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'error', http: null }); }, on, 'Сервер не отвечает — повторю позже', true, /Открыть сопряжение/],
+            ['pairing, too many waiting', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'busy', http: 429 }); }, on,
+                'На сервере слишком много запросов', true, /Открыть сопряжение|Проверьте адрес/],
+            ['pairing, too many waiting: what to do', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'busy', http: 429 }); }, on,
+                'Отклоните лишние на странице «Машины и сопряжение»', false, /Ждёт подтверждения/],
+            ['pairing, the window closed', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'closed', http: 403 }); }, on, 'Ждёт подтверждения на сервере', false, /Проверьте адрес|повторю/],
+            ['offline, never paired', (v) => { Object.assign(v.up, { state: 'offline', paired: false }); }, on, 'Код появится, когда у iDrive будет интернет', false],
+            ['offline, paired', (v) => { Object.assign(v.up, { state: 'offline', paired: true }); }, on, null, false, /Код появится/],
+        ]);
+        for (const c of lineCases) {
+            const w = await mk('line ' + c[0], c[1], { values: c[2] });
+            const s = await open(w, 'p11');
+            checkFrame(s, { view: 'p11', state: 'line ' + c[0] });
+            if (c[3]) {
+                const t = textOf(s, c[3]);
+                ok(t && (t.color === AMBER) === c[4], T + ' (' + c[0] + '): «' + String(c[3]).replace(/^\/\^?|\$?\/$/g, '') + '»' + (c[4] ? ' amber' : ''), t ? t.color : 'not drawn: ' + clip(s.all.join(' / '), 300));
+            }
+            if (c[5]) ok(!s.has(c[5]), T + ' (' + c[0] + '): no ' + c[5], clip(s.all.join(' / '), 200));
+        }
+        // ---- the pairing code ----
+        {
+            const w = await mk('pairing', (v) => { Object.assign(v.up, { state: 'pairing', code: '482193', paired: false }); });
+            const s = await open(w, 'p11');
+            const code = textOf(s, '482 193');
+            ok(code && code.size >= 44 && s.has(/^КОД ДЛЯ СЕРВЕРА$/) && s.has(/Откройте rec\.example\.ru на телефоне и нажмите «Принять» рядом с этим кодом/),
+                T + ': pairing: «КОД ДЛЯ СЕРВЕРА», the code large as «482 193», «Откройте rec.example.ru на телефоне…»', code ? code.size + ' px' : clip(s.all.join(' / '), 300));
+            ok(s.keys.indexOf('rec:send') < 0, T + ': pairing: «Отправить сейчас» can\'t be pressed', s.keys.join(' '));
+        }
+        // ---- «Отправить сейчас» ----
+        {
+            const w = await mk('send', (v) => { v.up.state = 'sending'; });
+            let s = await open(w, 'p11');
+            const n = w.rec.calls.length;
+            s = await pressKey(w, s, 'rec:send');
+            ok(recCalls(w, n) === 'sendNow', T + ': «Отправить сейчас» calls rec.sendNow()', recCalls(w, n));
+            const off = [];
+            for (const st of ['none', 'noserver', 'offline', 'hotspot', 'notrouted', 'clock', 'pairing']) {
+                const w2 = await mk('send ' + st, (v) => { v.up.state = st; });
+                const s2 = await open(w2, 'p11');
+                if (s2.keys.indexOf('rec:send') >= 0 || !s2.has(/^Отправить сейчас$/)) off.push(st);
+            }
+            ok(!off.length, T + ': «Отправить сейчас» drawn but not pressable while none, noserver, offline, hotspot, notrouted, clock, pairing', off.join(', '));
+            const w3 = await mk('send nothing', (v) => { v.up.state = 'retry'; v.store.unsentSegs = 0; v.trip = null; });
+            const s3 = await open(w3, 'p11');
+            const w4 = await mk('send a trip', (v) => { v.up.state = 'idle'; v.store.unsentSegs = 0; v.rec = 'rec'; v.trip = { id: 'x', secs: 5 }; });
+            const s4 = await open(w4, 'p11');
+            ok(s3.keys.indexOf('rec:send') < 0 && s4.keys.indexOf('rec:send') >= 0, T + ': nothing unsent and no trip: not pressable; a trip open: pressable', s3.keys.join(' ') + ' / ' + s4.keys.join(' '));
+        }
+        // ---- refused: «Подключить заново» (R6: a new key, the same server, no typing) ----
+        {
+            const w = await mk('refused', (v) => { v.up.state = 'refused'; v.up.http = 401; });
+            let s = await open(w, 'p11');
+            const i = s.keys.indexOf('rec:send'), n = w.rec.calls.length;
+            ok(i >= 0 && s.label(i) === 'Подключить заново' && !s.has(/задайте сервер заново/), T + ': refused: «Подключить заново» in its place, never «задайте сервер заново»', i >= 0 ? s.label(i) : s.keys.join(' '));
+            if (i >= 0) s = await pressAt(w, s, i);
+            ok(recCalls(w, n) === 'reconnect' && w.spells.length === 0, T + ': «Подключить заново» calls rec.reconnect(), no keyboard', recCalls(w, n));
+        }
+        // ---- «Стереть всё», asked first ----
+        {
+            const w = await mk('wipe');
+            let s = await open(w, 'p11');
+            const n = w.rec.calls.length;
+            s = await pressKey(w, s, 'rec:wipe');
+            ok(s.has(/^Стереть все поездки на флеше\?$/) && s.has(/^4,2 МБ, 3 поездки\. Что уже на сервере, там и останется\.$/) && s.keys.indexOf('confirm:yes') >= 0,
+                T + ': «Стереть всё» asks «Стереть все поездки на флеше?» with «4,2 МБ, 3 поездки…»', clip(s.all.join(' / '), 300));
+            s = await pressKey(w, s, 'confirm:no');
+            ok(recCalls(w, n) === '', T + ': «Отмена» erases nothing', recCalls(w, n));
+            s = await pressKey(w, s, 'rec:wipe');
+            s = await pressKey(w, s, 'confirm:yes');
+            await flush();
+            s = await frame(w);
+            ok(recCalls(w, n) === 'wipe' && s.keys.indexOf('rec:wipe') < 0 && s.has(/На флеше: 0,0 из 32,0 МБ · 0 поездок/), T + ': «Стереть» calls rec.wipe() once; then nothing to erase', recCalls(w, n));
+        }
+        // ---- the server: «Другой адрес», «Отключить от сервера» asked first ----
+        {
+            const w = await mk('forget', (v) => { v.up.state = 'idle'; });
+            let s = await open(w, 'p11');
+            const n = w.rec.calls.length;
+            s = await pressKey(w, s, 'rec:server');
+            ok(w.page.picker && s.has(/^Другой адрес$/) && s.has(/^Отключить от сервера$/) && w.spells.length === 0, T + ': the server row with an address: a list «Другой адрес», «Отключить от сервера»', clip(s.all.join(' / '), 200));
+            s = await pressKey(w, s, 'pick:forget');
+            ok(s.has(/^Отключить от сервера rec\.example\.ru\?$/) && s.has(/Поездки останутся на флеше\. Чтобы снова отправлять, задайте сервер и подтвердите код\./) && s.has(/^Отключить$/),
+                T + ': «Отключить от сервера» asks «Отключить от сервера rec.example.ru?»', clip(s.all.slice(-8).join(' / '), 300));
+            s = await pressKey(w, s, 'confirm:no');
+            ok(recCalls(w, n) === '', T + ': «Отмена» keeps the server', recCalls(w, n));
+            s = await pressKey(w, s, 'rec:server');
+            s = await pressKey(w, s, 'pick:forget');
+            s = await pressKey(w, s, 'confirm:yes');
+            await flush();
+            s = await frame(w);
+            ok(recCalls(w, n) === 'forget' && s.has(/^не задан$/) && s.has(/^Сервер не задан — поездки ждут на флеше$/), T + ': «Отключить» calls rec.forget(); the row says «не задан»', recCalls(w, n));
+            // «Другой адрес»: the keyboard, then setHost
+            w.spellAnswer = 'other.example.ru';
+            s = await pressKey(w, s, 'rec:server');
+            await flush(); s = await frame(w);
+            ok(w.spells.length === 1 && recCalls(w, n) === 'forget, setHost other.example.ru', T + ': with no server the row opens the keyboard at once; its text goes to rec.setHost()', recCalls(w, n));
+            const w2 = await mk('another', (v) => { v.up.state = 'idle'; });
+            w2.spellAnswer = 'third.example.ru';
+            let s2 = await open(w2, 'p11');
+            const n2 = w2.rec.calls.length;
+            s2 = await pressKey(w2, s2, 'rec:server');
+            s2 = await pressKey(w2, s2, 'pick:other');
+            await flush(); s2 = await frame(w2);
+            ok(w2.spells.length === 1 && recCalls(w2, n2) === 'setHost third.example.ru', T + ': «Другой адрес» opens the keyboard; its text goes to rec.setHost()', recCalls(w2, n2));
+        }
+        // ---- the keyboard's answers (design 8.3; ctx.spell scripted) ----
+        const spellCases = [
+            ['OK', 'Rec.Example.RU', 'setHost Rec.Example.RU', null, (s) => s.has(/^rec\.example\.ru$/) && s.has(/^Ждёт подтверждения на сервере$/)],
+            ['left without typing', null, '', null],
+            ['only spaces', '   ', '', null],
+            ['the keyboard failed', new Error('the keyboard failed'), '', 'Клавиатура iDrive не открылась'],
+            ['no keyboard in the kit', 'nokit', '', 'Клавиатура iDrive не открылась'],
+            ['Cyrillic', 'сервер.рф', 'setHost сервер.рф', 'Наберите адрес латиницей'],
+            ['not an address', 'my server', 'setHost my server', 'Это не похоже на адрес сайта'],
+            ['plain http', 'http://rec.example.ru', 'setHost http://rec.example.ru', 'Нужен адрес с https'],
+            ['setHost throws', 'throws', 'setHost throws', 'Отправка недоступна'],
+            ['an unknown refusal', 'odd', 'setHost odd', 'Это не похоже на адрес сайта'],
+        ];
+        for (const c of spellCases) {
+            const w = await mk('keyboard ' + c[0], (v) => { v.up.state = 'noserver'; v.up.host = null; });
+            if (c[1] === 'nokit') { delete w.ctx.spell; w.missing.delete('ctx.spell'); }
+            else w.spellAnswer = c[1];
+            if (c[1] === 'throws') w.rec.setHost = (t) => { w.rec.calls.push(['setHost', t]); throw new Error('setHost broke'); };
+            if (c[1] === 'odd') w.rec.setHost = (t) => { w.rec.calls.push(['setHost', t]); return Promise.resolve({ ok: false, why: 'constructor' }); };
+            let s = await open(w, 'p11');
+            const n = w.rec.calls.length;
+            s = await pressKey(w, s, 'rec:server');
+            await flush(); await clock.tick(10);
+            s = await frame(w);
+            const msg = c[3] ? textOf(s, c[3]) : null;
+            const okMsg = c[3] ? !!msg && msg.color === AMBER && !s.has(/Наберите один раз латиницей/) : s.has(/^Наберите один раз латиницей — только имя сайта, без паролей\.$/);
+            ok(recCalls(w, n) === c[2] && okMsg && (!c[4] || c[4](s)) && (c[1] === 'nokit' || w.spells[0] === 'Адрес сервера'),
+                T + ': keyboard ' + c[0] + ': ' + (c[2] || 'no setHost') + (c[3] ? ', «' + c[3] + '» amber' : ', no message'), recCalls(w, n) + ' | ' + J(w.spells) + ' | ' + clip(s.all.join(' / '), 200));
+            checkFrame(s, { view: 'p11', state: 'keyboard ' + c[0] });
+        }
+        // ---- parked only: moving, the row opens nothing ----
+        {
+            const w = await mk('moving', (v) => { v.up.state = 'idle'; });
+            eng(w, 'cluster')._moving = () => true;
+            let s = await open(w, 'p11');
+            const t = textOf(s, 'Только на стоянке');
+            const n = w.rec.calls.length;
+            s = await pressKey(w, s, 'rec:server');
+            await flush(); s = await frame(w);
+            ok(t && t.color === AMBER && !w.page.picker && !w.page.confirm && w.spells.length === 0 && recCalls(w, n) === '', T + ': moving: «Только на стоянке»; the server row opens nothing (no list, no keyboard)',
+                (t ? t.color : 'no line') + ' | ' + J(w.spells) + ' | ' + recCalls(w, n));
+            const w2 = await mk('moving, no server', (v) => { v.up.state = 'noserver'; v.up.host = null; });
+            eng(w2, 'hud')._moving = () => true;
+            let s2 = await open(w2, 'p11');
+            s2 = await pressKey(w2, s2, 'rec:server');
+            ok(w2.spells.length === 0, T + ': moving (the HUD engine\'s speed), no server: no keyboard', J(w2.spells));
+            // the list open, then the car moves: «Другой адрес» opens nothing
+            const w3 = await mk('moving later', (v) => { v.up.state = 'idle'; });
+            let s3 = await open(w3, 'p11');
+            s3 = await pressKey(w3, s3, 'rec:server');
+            eng(w3, 'cluster')._moving = () => true;
+            s3 = await pressKey(w3, s3, 'pick:other');
+            ok(w3.spells.length === 0, T + ': the list open, then moving: «Другой адрес» opens no keyboard', J(w3.spells));
+        }
+        // ---- the switch ----
+        {
+            const w = await mk('switch', null, { values: {} });
+            let s = await open(w, 'p11');
+            s = await pressKey(w, s, 'set:recOn');
+            const a = w.store.get('recOn');
+            s = await pressKey(w, s, 'set:recOn');
+            ok(a === true && w.store.get('recOn') === false, T + ': «Записывать поездки» writes recOn (the kit store) on and off', a + ' -> ' + w.store.get('recOn'));
+        }
+        // ---- rec.pageOpen; nothing written on open or leave ----
+        {
+            const w = await mk('page open');
+            await goMain(w);
+            const tree0 = treeOf(w.dir), writes0 = w.store.writes.length, n = w.rec.calls.length;
+            let s = await open(w, 'p11');
+            const opened = recCalls(w, n);
+            s = await pressAt(w, s, 0);                     // ‹ Back
+            const closed = recCalls(w, n);
+            await open(w, 'p11');
+            await back(w);                                  // the controller pushed left
+            const tree1 = treeOf(w.dir);
+            ok(opened === 'pageOpen true' && closed === 'pageOpen true, pageOpen false' && recCalls(w, n) === 'pageOpen true, pageOpen false, pageOpen true, pageOpen false',
+                T + ': opening the view calls rec.pageOpen(true), Back and the controller rec.pageOpen(false), nothing else', recCalls(w, n));
+            ok(tree0 === tree1 && w.store.writes.length === writes0, T + ': opening and leaving the view writes nothing (data folder, settings)', w.store.writes.slice(writes0).map((x) => x[0]).join(', ') || 'files changed');
+            // a list over it is no leaving; the screen hidden and shown again with it on top: pageOpen(false / true)
+            s = await open(w, 'p11');
+            const n2 = w.rec.calls.length;
+            s = await pressKey(w, s, 'rec:wipe');
+            s = await pressKey(w, s, 'confirm:no');
+            w.visFns.forEach((fn) => fn('MAIN', false));
+            w.visFns.forEach((fn) => fn('MAIN', true));
+            ok(recCalls(w, n2) === 'pageOpen false, pageOpen true', T + ': a question over it is no leaving; the screen hidden / shown: pageOpen(false) / pageOpen(true)', recCalls(w, n2));
+            await goMain(w);
+            const n3 = w.rec.calls.length;
+            w.visFns.forEach((fn) => fn('MAIN', false));
+            ok(recCalls(w, n3) === '', T + ': the screen hidden on another view: no pageOpen', recCalls(w, n3));
+            // the recorder's onChange redraws
+            const k0 = w.kicks;
+            w.rec.listeners.forEach((fn) => fn());
+            ok(w.rec.listeners.length === 1 && w.kicks > k0, T + ': the page listens to rec.onChange() once and redraws', w.rec.listeners.length + ' listeners, kicks ' + (w.kicks - k0));
+        }
+        // ---- never the key or a position: drawn (every state, the developer details) or logged ----
+        {
+            const leaks = [];
+            const look = (s, where) => s.all.forEach((x) => { if (x.indexOf(REC_KEY.slice(0, 12)) >= 0 || /55[.,]75|37[.,]62/.test(x)) leaks.push(where + ': "' + clip(x) + '"'); });
+            for (const st of ['idle', 'pairing', 'refused', 'retry', 'dns']) {
+                const w = await mk('canary ' + st, (v) => { v.up.state = st; v.up.code = st === 'pairing' ? '482193' : null; v.rec = 'rec'; v.trip = { id: 'x', secs: 9 }; });
+                look(await open(w, 'p11'), st);
+                look(await open(w, 'details'), st + ' details');
+                look(await open(w, 'more'), st + ' more');
+                w.logLines.forEach((x) => { if (x.indexOf(REC_KEY.slice(0, 12)) >= 0 || /55\.75|37\.62/.test(x)) leaks.push(st + ' log: ' + clip(x)); });
+            }
+            ok(!leaks.length, T + ': the key and the position a view carries are never drawn (view, More, developer details) nor logged', leaks.slice(0, 5).join('; '));
+            const w = await mk('details');
+            const d = await open(w, 'details');
+            ok(d.has(/^Recorder: car-3f9a2c · on · rec off · up sending · q 2 sent - bad 7 lost 0 · 4\.2 of 32\.0 MiB · HTTP 201 · GPS ok$/) && !d.has(/rec\.example\.ru/),
+                T + ': developer details: the recorder\'s line (car id, states, queue, cap, HTTP, GPS), not the server', clip(d.all.filter((x) => /Recorder/.test(x)).join(' / ')));
+            const wt = await mk('details tls', (v) => { v.up.state = 'tls'; v.up.why = 'date'; v.up.http = null; });
+            const dt = await open(wt, 'details');
+            ok(dt.has(/ · up tls \(date\) · .* · HTTP - · /), T + ': developer details: the upload\'s why (tls date), no HTTP status as "-"', clip(dt.all.filter((x) => /Recorder/.test(x)).join(' / ')));
+            // CAR1: the GPS watch breaker's state, for P1 (an init that never settled holds the one native queue)
+            const wh = await mk('details hung', (v) => { v.watch = 'hung'; v.gps = 'unknown'; });
+            const dh = await open(wh, 'details');
+            const ws = await mk('details skipped', (v) => { v.watch = 'skipped'; v.gps = 'none'; });
+            const ds = await open(ws, 'details');
+            ok(dh.has(/ · GPS unknown · GPS watch hung: engine units, nav, warnings wait until a restart$/) && ds.has(/ · GPS none · GPS watch hung last run: not watched$/) && !d.has(/watch hung/),
+                T + ': developer details: the GPS watch hung now, or last run (skipped); nothing when it settled', clip(dh.all.concat(ds.all).filter((x) => /Recorder/.test(x)).join(' / ')));
+            const w0 = await mk('details, no recorder', null, { recorder: null });
+            const d0 = await open(w0, 'details');
+            ok(d0.has(/^Recorder: did not start \(see the log\)$/), T + ': developer details without a recorder: "did not start"', clip(d0.all.filter((x) => /Recorder/.test(x)).join(' / ')));
+        }
+        // ---- a recorder that throws: the page goes on (warned once, never an error) ----
+        {
+            const w = await mk('throws');
+            w.rec.view = () => { throw new Error('view broke'); };
+            w.rec.pageOpen = () => { throw new Error('pageOpen broke'); };
+            const t = await recTile(w);
+            const s = await open(w, 'p11');
+            await back(w);
+            const warns = w.logLines.filter((x) => /recorder (view|pageOpen): .* broke/.test(x));
+            ok(t && t.text === 'не запустился' && t.warn && s.has(/^Самописец не запустился$/) && warns.length === 2 && warns.every((x) => /^W /.test(x)),
+                T + ': view() and pageOpen() throwing: «не запустился», the page goes on, each warned once', J(t && t.text) + ' | ' + warns.join(' / '));
+        }
+        // ---- R3: page_recorder.js that does not load: the tile says so, the page goes on ----
+        {
+            const file = path.join(SHARED, 'page_recorder.js');
+            const load0 = Module._load;
+            Module._load = function (req, parent) {
+                if (/page_recorder$/.test(req) && parent && parent.filename && path.dirname(parent.filename) === SHARED) throw new SyntaxError('Unexpected token (a broken page_recorder.js)');
+                return load0.apply(this, arguments);
+            };
+            // page.js loaded afresh too: a page.js that required page_recorder.js at its top would fail to load here
+            const pageFile = path.join(SHARED, 'page.js');
+            const cached = require.cache[file], cachedPage = require.cache[pageFile];
+            delete require.cache[file];
+            delete require.cache[pageFile];
+            let w = null;
+            try {
+                const np = problems.length;
+                w = await mk('broken file');
+                const t = await recTile(w);
+                const d = await open(w, 'details');
+                const logged = problems.splice(np).filter((x) => /page_recorder\.js did not load/.test(x));
+                ok(t && t.text === 'не запустился' && t.warn && w.page && logged.length === 1 && d.has(/^Recorder: page_recorder\.js did not load/),
+                    T + ': page_recorder.js that does not load: the tile «не запустился», the page and Checks go on, one error logged', J(t && { text: t.text, warn: t.warn }) + ' | ' + logged.length);
+                if (t) {
+                    const more = await open(w, 'more');
+                    const s = await pressKey(w, more, 'tile:rec');
+                    ok(s.sig === more.sig, T + ': that tile opens nothing (More stays)', s.keys.slice(0, 3).join(' '));
+                }
+            } finally {
+                Module._load = load0;
+                if (cached) require.cache[file] = cached;
+                if (cachedPage) require.cache[pageFile] = cachedPage;
+            }
+        }
+    } catch (e) { fail(T, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    clock.setWall(0);
+}
+
 /* ---------------- More > Demo: one demo at a time (the drive, demo_script.js; BMW's warnings, alerts_demo.js) ---------------- */
 
 async function demoButtons() {
@@ -2075,9 +2595,35 @@ const J = (x) => JSON.stringify(x);
 
 /* ---------------- the run ---------------- */
 
+/** UI6: what the docs say of the recorder's page is what the page draws (its tile's place, the flash line, pairing). */
+async function recorderDocs() {
+    const rd = (f) => { try { return fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch (e) { return ''; } };
+    const ch = rd('CHANGELOG.md'), readme = rd('README.md'), app = rd('apps/cat_clusters/README.md'), pr = rd(path.join('shared', 'page_recorder.js'));
+    const w = await makeWorld({ name: 'docs', lang: 'ru', values: { recOn: true } });
+    const s = await open(w, 'more');
+    const tiles = s.keys.filter((k) => /^tile:/.test(k));
+    const n = tiles.indexOf('tile:rec') + 1, prev = tiles[n - 2];
+    const nth = n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
+    ok(n > 0 && prev === 'tile:demo' && ch.indexOf('a new tile after «Демо» (the ' + nth + '; the grid is now full at ' + tiles.length + ')') > 0 &&
+        pr.indexOf("More's " + nth + ' tile, after Demo') > 0 && !/\b12th tile\b|More's 12th/.test(ch + pr),
+        'docs: «Самописец» is the ' + nth + ' of ' + tiles.length + ' tiles in More, after «Демо», as the CHANGELOG and page_recorder.js say (UI6)', tiles.join(' '));
+    const bullet = (/\*\*«ОТПРАВКА»\*\*[^\n]*/.exec(app) || [''])[0];
+    const iOpen = bullet.indexOf('«Открыть сопряжение»'), iCode = bullet.indexOf('6-digit code'), iOk = bullet.indexOf('«Принять»');
+    ok(/«На флеше: \d+,\d из 32,0 МБ · \d+ поезд/.test(app) && !/из 32 МБ/.test(app) && iOpen > 0 && iOpen < iCode && iCode < iOk,
+        'docs: the app README quotes the flash line as the page draws it (32,0 МБ) and pairing in its order: open pairing, then the code, then «Принять» (UI6)', [iOpen, iCode, iOk].join(' '));
+    const recPart = readme.slice(readme.indexOf('## Trip recorder'), readme.indexOf('## Install'));
+    ok(/public DNS/.test(recPart) && /publicDns/.test(recPart) && !/Nothing is sent anywhere else/.test(recPart),
+        'docs: README names the one other thing that leaves the car (the server\'s name to public DNS, publicDns) (UI6)');
+    const unchecked = (/\*\*Not yet checked on a car:\*\*[\s\S]*?\n {2}- \*\*/.exec(ch) || [''])[0];
+    ok(/machine id when the app can read it/.test(ch) && /\/etc\/machine-id/.test(unchecked), 'docs: the car id survives a wipe only if the app can read the machine id; the CHANGELOG lists that as not checked yet (UI6)');
+    const shots = (readme + '\n' + app).split('\n').filter((l) => /page-more\.png/.test(l));
+    ok(shots.length === 2 && shots.every((l) => /0\.28\.0/.test(l)), 'docs: the More screenshot (11 tiles, no «Самописец») is captioned as 0.28.0\'s until it is retaken (UI6)', shots.join(' | '));
+    dispose(w);
+}
+
 async function main() {
     const t0 = REAL.hrtime();
-    const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js'];
+    const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js', 'page_recorder.js'];
     info('shared/', files.map((f) => f + (fs.existsSync(path.join(SHARED, f)) ? '' : ' (missing)')).join(', '));
     if (!ENGINES || !SHARED_KEYS) { fail('apps/cat_clusters/main.js', 'ENGINES / SHARED not readable'); return finish(t0); }
     const PT = PAGE_TEXT = optional('page_text.js');
@@ -2106,6 +2652,8 @@ async function main() {
     try { await mirrorButton(); } catch (e) { fail('mirror test', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await noRemind(); } catch (e) { fail('Не напоминать', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await demoButtons(); } catch (e) { fail('Демо', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await recorderPage(); } catch (e) { fail('Самописец', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await recorderDocs(); } catch (e) { fail('Самописец docs', e.stack.split('\n').slice(0, 3).join(' | ')); }
     return finish(t0);
 }
 
@@ -2124,7 +2672,7 @@ function finish(t0) {
     report('latin', 'check 3: Russian page: no Latin but the allowed names');
     report('cut', 'check 4: nothing cut or past its button');
     report('target', 'check 5: targets inside the view, high enough, unique, at most 30', counts.targets + ' targets');
-    report('main', 'check 5: the main screen 10 targets (11 with a task) in the spec\'s order, "More" 12, galleries 14 / 13');
+    report('main', 'check 5: the main screen 10 targets (11 with a task) in the spec\'s order, "More" 13, galleries 14 / 13, the recorder 5');
     report('back', 'check 6: "‹ Назад" first on every view, onBack() back to its parent');
     report('cyrillic', 'check 8: English page: no Cyrillic');
     report('chips', 'header: no tabs, only the DEMO chips');

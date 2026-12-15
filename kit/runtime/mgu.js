@@ -512,6 +512,34 @@ function wireSettings(ctx) {
     return refresh();
 }
 
+/* ---------------- the head unit's keyboard ---------------- */
+/**
+ * ctx.spell(title): the HMI's full-screen keyboard (kit/runtime/speller.js) -> a promise of the text confirmed with OK,
+ * or null when left without it; rejected when it could not open. speller.js is loaded at the first call, inside the
+ * promise: a file that does not load rejects, and never stops the app. While the keyboard is up the app's screens that
+ * show give way to it as to an HMI popup (their focus, as the 'focus' events in runInner set it: the display hides its
+ * drawn layer, else it would cover the keyboard); they get it back when the keyboard is gone. names: the screens; load:
+ * tests only (() => the speller module).
+ */
+function spellOn(app, ui, log, names, load) {
+    let seq = 0;
+    return (title) => new Promise((resolve, reject) => {
+        let sp;
+        try { sp = load ? load() : require('./speller'); } catch (e) {
+            log.error('speller did not load: ' + (e && e.stack || e));
+            reject(e);
+            return;
+        }
+        const mine = ++seq, covered = (names || []).filter((n) => ui.isVisible(n));
+        covered.forEach((n) => ui._setFocus(n, false));
+        // the latest keyboard's end gives the screens back (one opened since keeps them hidden)
+        const back = () => { if (mine === seq) covered.forEach((n) => { if (ui.isVisible(n)) ui._setFocus(n, true); }); };
+        let asked;
+        try { asked = Promise.resolve(sp.spell(app, title, { log })); } catch (e) { asked = Promise.reject(e); }
+        asked.then((text) => { back(); resolve(text === undefined ? null : text); }, (e) => { back(); reject(e); });
+    });
+}
+
 // widget text cells: ASCII only, as before the Chinese text support. A widget has its own string
 // bundle, without the app's SID_CN_DYNAMIC slots, so non-ASCII text can't go through StringIds there.
 function widgetText(s) {
@@ -610,6 +638,11 @@ async function runInner(impl) {
         onBack(fn) { display.onBack = fn; },
         /** openSettings(): the settings, as the Settings tab or button opens them (over the page, else the HMI's screen). */
         openSettings() { display.openSettings(); },
+        /**
+         * spell(title): the HMI's own keyboard for a line of text (speller.js) -> Promise of the text, or null when left
+         * without OK; rejects when it could not open. Ask only while parked (the app's own rule).
+         */
+        spell: spellOn(app, ui, log, (SPEC.screens || []).map((s) => s.name)),
         /**
          * onScroll(fn): fn(dy) scrolls a page drawn with cv.scroll = true by dy px (+ = further down), from a
          * finger dragged on it or the controller turned while on it; returns false when already at that end.

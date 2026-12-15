@@ -1,0 +1,35 @@
+# The receiver alone, for a host that already runs a reverse proxy (nginx, Traefik, Caddy) with HTTPS.
+# It listens on 127.0.0.1:8080 only; point the proxy there (server/README.md, "Behind your own proxy").
+#
+#   docker compose -f compose.proxy.yaml up -d --build
+name: catrec
+
+services:
+  receiver:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      RECV_DATA: /data
+      PORT: "8080"
+      RECV_TRUST_PROXY: "1"
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -4,6 +4,80 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 15 2026
 
+- **Cat Clusters 0.29.0: «Самописец», a trip recorder (off by default), and the receiver for your own server.** The
+  car's sensors and position for every drive, kept on the flash and sent to a server the owner runs:
+  - **What it records** (`shared/recorder.js`, `shared/rec_signals.js`): about ten rows a second while a trip is open,
+    62 columns (`shared/rec_format.js`): speed, rpm, G, boost from the sport display and from the engine unit in two
+    columns, torque, gear, lever, gearbox program, drive mode, the vehicle state, temperatures, fuel, range, the
+    odometer, gearbox oil, the xDrive split, the tyres, the engine unit's values (oil pressure, boost target, intake,
+    charge air, exhaust, battery, ...) and the car's position from Positioning and GPSData. Each cell holds the last
+    valid value; a `fresh` mask says which arrived since the row before. The rows come from a 100 ms beat planned by
+    the monotonic clock, so a loop kept busy by the displays (Node 8 re-arms a `setInterval` from its late firing)
+    still gives ten a second. The engine unit is asked only through the one poller the displays already use (one
+    request at a time, boost first), only while the engine runs, and only on the steps a theme's readouts leave: what
+    a theme shows keeps the pace it has with the recorder off, at a trip's start too (a theme that keeps the link busy
+    leaves the recorder's engine-unit columns empty). The two
+    GPS interfaces are new optional ones in app.json, watched only while the recorder is on and only after the
+    displays' own subscriptions have settled, so a GPS that never answers cannot hold up their subscriptions; it would
+    still hold the native steps queued after it (the engine-unit requests, nav, the warnings watch) until the app
+    restarts, so the developer details say so after 30 s and the next start leaves the GPS out (`data/rec/.newwatch`;
+    switching recording off and on, or a new version, tries it again).
+  - **Trips and files:** a trip opens with the vehicle state or a fresh rpm or speed, and ends at a switch-off state,
+    after 120 s with the car off (10 min while the lever stays in D, R, N or M: an auto start/stop halt keeps one trip),
+    a few seconds after the dashboard's interfaces go at a switch-off, at a sleep, when the recorder is turned off or
+    the app exits (written at once). Turned on again, nothing held from before is trusted: the values with a getter
+    are read again, and those the car only notifies on change (gear, lever, gearbox program, allowed revs, outside
+    temperature, vehicle state) come back as last notified when that was since the last sleep and their interface is
+    there (kept even while recording is off); after a sleep the getters are read again too.
+    One gzip CSV a minute in `data/rec`, written atomically; a 32 MiB ring (the oldest unsent minutes go first and are
+    counted; after a moment of a full flash the ring shrinks, and grows back 10 minutes later), app.json `maxDiskUsage`
+    64 MiB. Times are UTC once the head unit's clock is set; a sleep is told from a clock set by `/proc/uptime`. The
+    car id comes from the head unit's machine id when the app can read it, so it then stays the same after a wipe.
+  - **Upload** (`shared/rec_upload.js`): app.json `"internet": true` becomes `mguInternet` in the package (build.py),
+    so the Store lets the app out through mgu-uplink. HTTPS only, checked against ISRG Root X1 (`shared/rec_roots.js`,
+    Let's Encrypt; the name checked so that Let's Encrypt's certificates without a subject pass Node 8 too), only once
+    the clock is set; one file per request, deleted after the server took it; 8 MiB a
+    minute at most; after an error 5 s doubling to 5 min, a server's Retry-After lengthening that wait, never
+    shortening it; a small `/healthz` request at least every minute during a trip so a phone's hotspot keeps the car;
+    after a trip, at most every 6 hours, the app's log (with the key taken out). The page shows the state in Russian
+    (no internet, hotspot not found, not routed, waiting for the clock, the server's errors...).
+  - **Pairing:** the server's address is typed once, parked, in iDrive's own keyboard (`kit/runtime/speller.js`,
+    `ctx.spell`, our own code from the protocol; a keyboard that opens only after the 10 s wait is closed again). The car makes a key and shows a 6-digit code; the owner opens
+    pairing on the server's `/cars` page and presses «Принять» next to the same code. «Подключить заново» gets a new
+    code after the server refused the car.
+  - **The page:** «Ещё › Самописец», a new tile after «Демо» (the 10th; the grid is now full at 12): left ЗАПИСЬ (the
+    switch «Записывать поездки», the state, what is on the flash, warnings), right ОТПРАВКА (the server, the upload's
+    state, the pairing code or why there is none yet, «Отправить сейчас» / «Подключить заново»), «Стереть всё». The
+    developer details get one line about it.
+  - **The receiver** (`server/`, Node 24 in Docker, no npm packages): `compose.yaml` with Caddy and Let's Encrypt, or
+    `compose.proxy.yaml` behind a proxy you already have. A Russian page with no scripts: the trips, each with its
+    numbers, charts and the GPS track, CSV (also for Excel) and GPX downloads; pairing and keys on `/cars` (one waiting
+    pairing per address). Keys are kept hashed; the log keeps only listed fields; HSTS on every answer; the image holds
+    only what runs; with `RECV_ON_FULL=prune`, a trip folder it cannot delete gives a 500 and never leaves the car
+    locked out (429) after it. `server/README.md` has a quick start in Russian.
+  - **Privacy:** off by default, and nothing leaves the car until a server is set. No position, place name, key or
+    server address goes into the app's log (which also goes to BMW's DLT), the page or the upload's log lines.
+  - **Not yet checked on a car:** whether the Store installs it with 64 MiB and the internet flag (else 0.28.0 stays);
+    whether the F40 gives the app Positioning and GPSData at all, and their members; the vehicle state's values; the
+    engine unit's identifiers and scalings; the sport display's boost on a car set to psi; the iDrive keyboard; whether
+    the app can read mgu-uplink's lease; whether the app can read `/etc/machine-id` (else a wipe gives a new car id);
+    the car's Node 8.16.2 (OpenSSL 1.0.2) against Caddy (run the one-line check in server/README.md on the server
+    first); whether the monotonic clock stops in a sleep; the CPU cost. The car-side code has not run on the car yet;
+    rec_check, upload_check and es2017_check also pass under node:8.16.2 (OpenSSL 1.0.2s) in Docker, and its TLS
+    was tried there against Let's Encrypt's own test sites (the chain to ISRG Root X1 through Root YR, a leaf with
+    no subject); the log's shape, rate, `diag link` and `rec cpu` lines are there for the first drive.
+  - **Elsewhere:** `shared/hud.js` lets the recorder ask the engine-unit poller (`recHooks`) and logs the diagnostic
+    link once a minute; `kit/runtime/dids.js` takes a background want per row (`also`: asked only on a step no shown
+    row is due for) and can try units that never answered again, as background steps (`wake`);
+    `kit/runtime/car.js` exports `gearOf` and `stageOf`.
+  - **Checks:** `tools/rec_check.js` (the format, decoders, trips, the store, the view), `tools/upload_check.js` (the
+    upload against a local HTTPS receiver with test certificates, `tools/lib/test_pki.js`), `tools/receiver_check.js`
+    (the server, a 3-hour trip under a memory bound), `tools/rec_e2e_check.js` (new: a 3-minute drive from frozen
+    SOME/IP structs through the real recorder, store and upload to the real receiver, and the server's CSV and GPX
+    against the car's rows), `tools/es2017_check.js` (new: every file the car runs, ES2017 syntax and no library call
+    newer than Node 8, with a tokenizer of its own); `tools/page_check.js`, `tools/sensor_poll_check.js` and
+    `kit/tools/test_kit_hooks.js` cover the page, the poller and the keyboard.
+
 - **Cat Clusters 0.28.0: the turn sign in Track's map window, the phone's map with its car whole, the HUD experiment
   fixed.** What the F40's drive with Google Maps over CarPlay showed (no turn sign anywhere but inside the copy of the
   centre screen, the phone's map in Track cut at the car, steps 8 and 10 of the HUD experiment refused for nothing):

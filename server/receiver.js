@@ -1,0 +1,231 @@
+'use strict';
+/**
+ * receiver.js - the trip recorder's receiver (Cat Clusters 0.29.0 «Самописец»): takes the car's segments over HTTPS
+ * (behind Caddy or another proxy), keeps them on disk, and shows the trips to the owner on a Russian web page.
+ * Node 24 in Docker (server/Dockerfile), only core modules; the segment format is shared/rec_format.js, the file the
+ * car runs. The API is server/API.md; setup is server/README.md.
+ *
+ *   node server/receiver.js                   settings from the environment (server/.env.example)
+ *   const R = require('./server/receiver');   tests: const srv = await R.start({ env, over, sink }); ... await srv.close();
+ *
+ * Never crashes on a request: any throw in a route answers 500 and the server goes on. SIGTERM: no new connections,
+ * the requests in progress get up to 10 s, then it exits.
+ */
+const http = require('http');
+const Config = require('./lib/config');
+const Log = require('./lib/log');
+const H = require('./lib/http');
+const A = require('./lib/auth');
+const F = require('./lib/format');
+const { Store } = require('./lib/store');
+const { Keys } = require('./lib/keys');
+const { Limits } = require('./lib/limits');
+const Ingest = require('./lib/ingest');
+const Pages = require('./lib/pages');
+
+const VERSION = '0.29.0';
+const TRIP_PATH = /^\/t\/([a-z0-9][a-z0-9-]{0,31})\/([A-Za-z0-9][A-Za-z0-9-]{5,63})(\.csv|\.gpx)?$/;
+const LOG_PATH = /^\/cars\/([a-z0-9][a-z0-9-]{0,31})\/logs\/([A-Za-z0-9._-]{1,100})$/;
+const API = {
+    '/api/v1/segments': 'POST',
+    '/api/v1/logs': 'POST',
+    '/api/v1/pair': 'POST',
+    '/api/v1/ping': 'GET'
+};
+const ACTIONS = new Set(['open', 'close', 'approve', 'reject', 'revoke']);
+
+function listen(server, port, host) {
+    return new Promise((resolve, reject) => {
+        const onErr = (e) => reject(e);
+        server.once('error', onErr);
+        server.listen(port, host, () => { server.removeListener('error', onErr); resolve(); });
+    });
+}
+
+/**
+ * start({ env, over, sink }) -> Promise of { server, port, cfg, store, keys, log, close() }. Rejects with .code 'config'
+ * when the settings are wrong or RECV_DATA cannot be written.
+ */
+async function start(opts) {
+    const o = opts || {};
+    const log = Log.make(o.sink);
+    const cfg = Config.load(o.env || process.env, o.over);
+    const store = new Store(cfg, log);
+    const opened = await store.open();
+    const keys = await new Keys(cfg, store, log).load();
+    const limiter = new A.Limiter(cfg);
+    const limits = new Limits(cfg);
+    const ctx = { cfg, log, store, keys, limiter, limits };
+    const api = Ingest.make(ctx);
+    const ui = Pages.make(ctx);
+    let inFlight = 0, closing = false;
+
+    function internal(req, res, e) {
+        log.error('internal', { route: String(req.method) + ' ' + String(req.url || '').split('?')[0].slice(0, 100), msg: String(e && (e.code || e.message) || e) });
+        try {
+            if (res.headersSent) { res.destroy(); return; }
+            if (String(req.url || '').indexOf('/api/') === 0) H.apiError(res, 500, 'internal', 'backoff', 30);
+            else H.sendHtml(res, 500, ui.page('Ошибка', '<h1>Ошибка на сервере</h1><p>Попробуйте ещё раз чуть позже.</p>'));
+        } catch (e2) { try { res.destroy(); } catch (e3) { /* gone */ } }
+    }
+
+    /** The owner's Basic login for the web page. -> true, or answered (401, 429). */
+    function uiAuth(req, res, ip) {
+        const blocked = limiter.blocked('basic', ip);
+        if (blocked) {
+            H.sendHtml(res, 429, ui.page('Подождите', '<h1>Слишком много неверных паролей</h1><p>Попробуйте через 15 минут.</p>'), { 'retry-after': String(blocked) });
+            return false;
+        }
+        const cred = A.basic(req);
+        if (cred && A.basicOk(cred, cfg)) return true;
+        if (cred !== null) {
+            if (limiter.fail('basic', ip, cred ? cred.user + ':' + cred.pass : String(req.headers.authorization))) log.warn('blocked', { ip, kind: 'basic' });
+            log.warn('auth_failed', { ip, kind: 'basic' });
+        }
+        H.sendHtml(res, 401, ui.page('Вход', '<h1>Нужен вход</h1><p>Логин и пароль — из RECV_UI_USER и RECV_UI_PASS в файле .env на сервере.</p>'),
+            { 'www-authenticate': 'Basic realm="Cat Clusters", charset="UTF-8"' });
+        return false;
+    }
+
+    async function route(req, res) {
+        if (cfg.hooks && cfg.hooks.beforeRoute) await cfg.hooks.beforeRoute(req);
+        const ip = H.clientIp(req, cfg.trustProxy);
+        let url;
+        try { url = new URL(req.url, 'http://receiver'); } catch (e) { return H.apiError(res, 400, 'bad_request', 'never', 0); }
+        const p = url.pathname;
+        const m = req.method;
+        if (closing) return H.apiError(res, 503, 'shutting_down', 'backoff', 5, null, H.closeAfter(req, res));
+
+        if (p === '/healthz') {
+            if (m !== 'GET' && m !== 'HEAD') return api.early(req, res, 405, 'method_not_allowed', 'later', 3600);
+            return api.healthz(req, res);
+        }
+        if (p.indexOf('/api/') === 0) {
+            const want = API[p];
+            if (!want) return api.early(req, res, 404, 'not_found', 'later', 3600);
+            if (m !== want) {
+                res.setHeader('allow', want);
+                return api.early(req, res, 405, 'method_not_allowed', 'later', 3600);
+            }
+            if (p === '/api/v1/segments') return api.segments(req, res, ip);
+            if (p === '/api/v1/logs') return api.logs(req, res, ip);
+            if (p === '/api/v1/pair') return api.pair(req, res, ip);
+            return api.ping(req, res, ip);
+        }
+
+        // the web page
+        if (!uiAuth(req, res, ip)) return;
+        if (m === 'POST' && p.indexOf('/cars/') === 0 && ACTIONS.has(p.slice(6))) {
+            if (!H.sameOrigin(req, cfg.domain)) {
+                await H.drain(req, cfg.formBodyMax);
+                return H.sendHtml(res, 403, ui.page('Отклонено', '<h1>Запрос отклонён</h1><p>Кнопки работают только на этой странице. <a href="/cars">Назад</a></p>'));
+            }
+            const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+            const b = await H.readBody(req, cfg.formBodyMax, null);
+            if (!b.buf) {
+                if (b.over) H.sendHtml(res, 413, ui.page('Слишком много', '<h1>Слишком большой запрос</h1>'), H.closeAfter(req, res));
+                return;
+            }
+            if (ct !== 'application/x-www-form-urlencoded' && !(ct === '' && b.buf.length === 0)) {
+                return H.sendHtml(res, 415, ui.page('Отклонено', '<h1>Запрос отклонён</h1>'));
+            }
+            return ui.action(req, res, p.slice(6), new URLSearchParams(b.buf.toString('utf8')));
+        }
+        if (m !== 'GET' && m !== 'HEAD') {
+            await H.drain(req, cfg.formBodyMax);
+            return H.sendHtml(res, 405, ui.page('Нельзя', '<h1>Так нельзя</h1>'), { allow: 'GET' });
+        }
+        if (p === '/') return ui.list(req, res, url);
+        if (p === '/cars') return ui.cars(req, res, url);
+        let r = TRIP_PATH.exec(p);
+        if (r && F.CAR_RE.test(r[1]) && F.TRIP_RE.test(r[2])) {
+            if (r[3] === '.csv') return ui.csv(req, res, r[1], r[2], url);
+            if (r[3] === '.gpx') return ui.gpx(req, res, r[1], r[2]);
+            return ui.trip(req, res, r[1], r[2]);
+        }
+        r = LOG_PATH.exec(p);
+        if (r) return ui.logFile(req, res, r[1], r[2]);
+        return ui.notFound(res);
+    }
+
+    const server = http.createServer();
+    server.headersTimeout = 20000;
+    server.requestTimeout = 120000;
+    server.keepAliveTimeout = 65000;
+    server.on('request', (req, res) => {
+        inFlight++;
+        let finished = false;
+        const fin = () => { if (!finished) { finished = true; inFlight--; } };
+        res.on('finish', fin);
+        res.on('close', fin);
+        req.on('error', () => {});
+        res.on('error', () => {});
+        let pr;
+        try { pr = route(req, res); } catch (e) { pr = Promise.reject(e); }
+        Promise.resolve(pr).catch((e) => internal(req, res, e));
+    });
+    server.on('clientError', (err, socket) => {
+        try {
+            if (socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+            else socket.destroy();
+        } catch (e) { /* gone */ }
+    });
+    server.on('error', (e) => log.error('server', { code: e.code || 'error' }));
+    await listen(server, cfg.port, cfg.host);
+    const port = server.address().port;
+    log.info('start', Object.assign(Config.describe(cfg), {
+        version: VERSION, node: process.version, port, trips: opened.trips, rebuilt: opened.rebuilt, removed: opened.removed, used: opened.used,
+        keys: Object.keys(keys.data.cars).length
+    }));
+    const timer = setInterval(() => {
+        keys.maybeSaveUse().catch(() => {});
+        store.checkHealth(false).catch(() => {});
+    }, 60000);
+    if (timer.unref) timer.unref();
+
+    let closed = null;
+    /** Stops: no new connections, the requests in progress get up to 10 s. */
+    function close() {
+        if (closed) return closed;
+        closing = true;
+        clearInterval(timer);
+        closed = new Promise((resolve) => {
+            server.close(() => {});
+            if (server.closeIdleConnections) server.closeIdleConnections();
+            const t0 = Date.now();
+            const wait = () => {
+                if (inFlight <= 0 || Date.now() - t0 >= 10000) {
+                    if (server.closeAllConnections) server.closeAllConnections();
+                    const saveUse = keys.dirtyUse ? keys.save().catch(() => {}) : Promise.resolve();
+                    saveUse.then(() => { log.info('stopped', { n: inFlight }); resolve(); });
+                    return;
+                }
+                if (server.closeIdleConnections) server.closeIdleConnections();
+                setTimeout(wait, 50);
+            };
+            wait();
+        });
+        return closed;
+    }
+
+    return { server, port, cfg, store, keys, log, close, inFlight: () => inFlight };
+}
+
+module.exports = { start, VERSION };
+
+if (require.main === module) {
+    const log = Log.make();
+    process.on('uncaughtException', (e) => log.error('uncaught', { msg: String(e && (e.code || e.message) || e) }));
+    process.on('unhandledRejection', (e) => log.error('unhandled', { msg: String(e && (e.code || e.message) || e) }));
+    start({}).then((srv) => {
+        const stop = (sig) => {
+            srv.log.info('stop', { reason: sig });
+            srv.close().then(() => process.exit(0));
+        };
+        process.on('SIGTERM', () => stop('SIGTERM'));
+        process.on('SIGINT', () => stop('SIGINT'));
+    }, (e) => {
+        process.stderr.write('receiver: ' + (e && e.code === 'config' ? e.message : 'failed to start: ' + (e && (e.code || e.message) || e)) + '\n');
+        process.exit(1);
+    });
+}

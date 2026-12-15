@@ -14,12 +14,16 @@ kit/              cauliflowermossgrape's MGU App Kit (MIT, kit/LICENSE): runtime
                   the page hooks hideButton('BTN_SETTINGS'), onBack, openSettings; Cyrillic in the label and
                   bold atlases (kit/tools/add_glyphs.py); the ru catalog's lines for Cat Clusters
 bench/            Mac test bench (fake cluster-render + the kit's stub head unit), see bench/README.md
+server/           the trip recorder's receiver for the owner's own server (Node 24 in Docker, core modules only;
+                  server/README.md, server/API.md). It requires ../shared/rec_format.js, the car's segment format;
+                  nothing else of it ships to the car (the Store fetches only the app and mgu-repo.json's paths)
 tools/            bake_fonts.py re-bakes each target's fonts from tools/fonts-src (needs Pillow),
                   previews.py shoots the centre screen's layout pictures on the bench,
                   shader_budget.js checks every built-in layout's effect shaders,
                   hud_fit_check.js checks the HUD layouts at 800x480 and 480x240 (docs/F_SERIES_HUD.md),
                   page_check.js checks the centre-screen page in English and Russian (below),
-                  alerts_check.js BMW's warnings in the cluster themes and the «Показать уведомления BMW» demo
+                  alerts_check.js BMW's warnings in the cluster themes and the «Показать уведомления BMW» demo,
+                  the trip recorder's checks (below) and es2017_check.js (every file the car runs: ES2017, Node 8)
 scripts/          deploy.sh pushes layout files to the car over SSH
 docs/images/      the screenshots and GIFs in the READMEs, taken from the bench
 mgu-repo.json     tells the Store how to build the apps
@@ -103,6 +107,31 @@ at `HUD_CLUSTER_SOCKET` (the bench's, or a stand-in), else the page says cluster
 HUD slot probe with `BENCH_HUD_PROBE=1` (bench/README.md; gear 0 and speed 0 in its signals are P, standing), else
 «Проверки» says «Нужно обновить Cluster renderer». Note that
 `emu.js` and the bench both build into `dist/`: don't run them on the same checkout at once.
+
+## The trip recorder («Самописец», 0.29.0)
+
+On the car: `shared/recorder.js` (TripRecorder: trips, segments, the view; made in `apps/cat_clusters/main.js` in the
+engines' pass, on the same SignalHub), `shared/rec_signals.js` (the SOME/IP fields and their decoders; the engine
+unit's values come through `hud.js` `recHooks`), `shared/rec_format.js` (the segment format, shared with the
+receiver), `shared/rec_store.js` (`data/rec` on the flash), `shared/rec_upload.js` + `shared/rec_roots.js` (HTTPS to
+the owner's server), `shared/page_recorder.js` (the page) and `kit/runtime/speller.js` (the iDrive keyboard). It is
+off by default (the setting `recOn`); off, it runs no timer and watches nothing new. The car runs Node 8.16.2:
+ES2017 syntax and Node 8's library only, and every callback guarded (an uncaught exception wipes the app's data on
+the car, a second one uninstalls it).
+
+```sh
+node tools/rec_check.js          # format, decoders, holds, trips and segments, the store, hooks, the view, privacy
+node tools/upload_check.js       # the uploader against a local HTTPS receiver (test CA made with openssl at run time)
+node tools/receiver_check.js     # the receiver (Node 20+), a 3-hour trip under a memory bound, docker compose config
+node tools/rec_e2e_check.js      # a 3-minute drive from the car's signals to the receiver's CSV and GPX, and the page
+node tools/es2017_check.js       # every file the car runs: compiles, ES2017 syntax only, no call newer than Node 8
+```
+
+The car-side checks (rec_check, upload_check, rec_e2e_check, test_pki) are themselves ES2017 and Node 8, meant to run
+under `node:8.16.2` too: without openssl there, make the certificates elsewhere with `node tools/lib/test_pki.js --out
+DIR` and set `TEST_PKI_DIR=DIR`; rec_e2e_check then runs the receiver in a child process of `RECV_NODE` (a Node 20+
+binary). The receiver itself is `node server/receiver.js` with the settings of `server/.env.example`; `server/.env`
+and `server/data/` are gitignored.
 
 ## Layouts
 

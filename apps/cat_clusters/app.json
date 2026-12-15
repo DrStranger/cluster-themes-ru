@@ -2,7 +2,7 @@
   "id": "cat_clusters",
   "title": "Cat Clusters",
   "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter and a 0-60 timer. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "requires": {
     "cluster-render": "0.8.2",
     "cat-clusters-mirror": "0.2.0"
@@ -10,6 +10,8 @@
   "vendor": "custom",
   "loggingId": "OACC",
   "autostart": true,
+  "internet": true,
+  "maxDiskUsage": 67108864,
   "iconGlyph": "CAT",
   "shared": [
     "hud.js",
@@ -52,7 +54,14 @@
     "nav.js",
     "hud_nav.js",
     "settings_view.js",
-    "signal_hub.js"
+    "signal_hub.js",
+    "rec_format.js",
+    "rec_store.js",
+    "rec_signals.js",
+    "recorder.js",
+    "rec_upload.js",
+    "rec_roots.js",
+    "page_recorder.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -165,6 +174,16 @@
     "de.bmw.infrastructure.VehicleCondition": {
       "VehicleCondition": "s",
       "_optional": "the car switching off: no new layer while it does (cluster-render's switch-off guard)"
+    },
+    "de.bmw.infotainment.navigation.positioning.Positioning": {
+      "_optional": "the car's position for the trip recorder (watched only while it is on)",
+      "_instances": "Main_Instance",
+      "currentLocation": "rs"
+    },
+    "de.bmw.infotainment.GPSData": {
+      "_optional": "the GNSS position and fix quality for the trip recorder (watched only while it is on)",
+      "GPSPositionCAN": "rs",
+      "GPSPositionExtendedCAN": "rs"
     }
   },
   "screens": [
@@ -2063,6 +2082,12 @@
       "default": true
     },
     {
+      "key": "recOn",
+      "label": "Recorder: record trips",
+      "type": "bool",
+      "default": false
+    },
+    {
       "key": "uiLanguage",
       "label": "Page language",
       "type": "choice",
@@ -2210,6 +2235,15 @@
           "note": "OBD service 01 PID 0x0F (same as F40F)"
         }
       ]
+    },
+    "recorder": {
+      "comment": "The trip recorder (shared/recorder.js), on with the setting recOn (off by default). capBytes: its ring on the flash (data/rec; app.json maxDiskUsage leaves room for it), segmentMs: one file per this much driving, idleEndMs: a trip ends after this long with the car off. Upload (shared/rec_upload.js): upBytesPerMin and upBurstBytes, a token bucket; publicDns: false never asks 1.1.1.1 / 9.9.9.9 for the server's address when the hotspot's DNS does not answer.",
+      "capBytes": 33554432,
+      "segmentMs": 60000,
+      "idleEndMs": 120000,
+      "upBytesPerMin": 8388608,
+      "upBurstBytes": 8388608,
+      "publicDns": true
     },
     "_comment": "Two engines in one process (main.js): each gets these shared fields with its own block, cluster or hud, laid over them. socketPath: cluster-render's documented default. utcOffsetMinutes: leave null to use the head unit's own time zone; set it (e.g. -300 for EST) only if the clock shows the wrong hour on the car. tankLitres: the fuel gauge's full mark (the car sends litres, not the tank size; a G01 X3 holds 65). engine: the peak crank torque (Nm) and power (kW) the {{torquePct}} and {{powerPct}} tokens count from (an M40i: 500 Nm, 285 kW / 382 hp) when the settings engineNm / engineKw (0.27.0, the page's Car and units › Engine; the F40 question sets 450 / 225) are not there. dme: asked by the cluster's engine for both (the diagnostic link takes one request at a time); by the HUD's only when the cluster's did not start. cluster: target panel, the whole 1920x720 instrument cluster drawn over BMW's gauges; waze only here (one map host, on the panel). hud: target hud, the windshield HUD: 800x480 on G-series cars, 480x240 on F-series cars with the HUD Mid 1.5 (the F40; the size comes from cluster-render's hello, docs/F_SERIES_HUD.md).",
     "cluster": {

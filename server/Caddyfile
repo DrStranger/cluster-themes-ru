@@ -1,0 +1,23 @@
+# Caddy in front of the receiver (compose.yaml): HTTPS with a Let's Encrypt certificate for RECV_DOMAIN.
+# The car runs Node 8.16.2 (OpenSSL 1.0.2: TLS 1.2 only, trusts ISRG Root X1), so:
+#  - an RSA key (its chain to X1 is the short one);
+#  - Let's Encrypt only ("issuer acme" with no other issuer: no fallback to another CA the car may not trust);
+#  - the chain that ends at ISRG Root X1;
+#  - Caddy's default protocols (TLS 1.2 and 1.3). Never "protocols tls1.3" and never "preferred_chains smallest".
+{$RECV_DOMAIN} {
+	tls {
+		key_type rsa2048
+		issuer acme {
+			preferred_chains {
+				root_common_name "ISRG Root X1"
+			}
+		}
+	}
+	request_body {
+		max_size 2MB
+	}
+	encode gzip
+	# HSTS (the receiver sends it too): a browser never asks the Basic-auth page over http again
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy receiver:8080
+}

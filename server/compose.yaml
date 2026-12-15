@@ -1,0 +1,62 @@
+# The receiver with Caddy in front (HTTPS from Let's Encrypt). Variant B, behind a proxy you already run:
+# compose.proxy.yaml. Setup: server/README.md («Быстрый старт»).
+#
+#   cd server && cp .env.example .env    # then set RECV_DOMAIN and RECV_UI_PASS
+#   mkdir -p data && sudo chown 1000:1000 data
+#   docker compose up -d --build
+name: catrec
+
+services:
+  receiver:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      RECV_DATA: /data
+      PORT: "8080"
+      RECV_TRUST_PROXY: "1"
+    volumes:
+      - ./data:/data
+    expose:
+      - "8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - receiver
+    ports:
+      - "80:80"
+      - "443:443"
+    # only the domain: never env_file .env here (Caddy needs neither the password nor the tokens)
+    environment:
+      RECV_DOMAIN: ${RECV_DOMAIN:?set RECV_DOMAIN in server/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -6,11 +6,12 @@
  *   new Page(ctx, [
  *       { id: 'cluster', name: 'Cluster', hud, settings, cfg },   // hud: its HudApp (null: it failed to start)
  *       { id: 'hud', name: 'HUD', hud, settings, cfg },           // settings: its SettingsView (settings_view.js)
- *   ]).start();
+ *   ], { recorder }).start();                                       // the trip recorder (shared/recorder.js) or null
  *
  * The main screen: a line of state (page_status.js), a card per display (its picture, the arrows change the theme at
  * once, the picture opens the gallery, an on / off switch), the map in the theme, and More. More's tiles open the
- * sub-pages (page_views.js) and Checks (page_checks.js); the last one opens the kit's own settings list.
+ * sub-pages (page_views.js), the Recorder (page_recorder.js, loaded with care) and Checks (page_checks.js); the last
+ * one opens the kit's own settings list.
  *
  * Views are a stack here: main > gallery | More > sub-page > (gallery | badge | calibration | details); a list of
  * choices (picker) or a question (confirm) goes over any view. "‹ Back" is each view's first place (the HMI's own
@@ -61,10 +62,31 @@ Object.assign(themes.THEMES.m_tricolour, { sel: C.blue, selText: '#ffffff', acce
 
 const VIEWS = Object.assign({}, views.VIEWS, checks.VIEWS);
 
+/**
+ * The trip recorder's tile and view (page_recorder.js), loaded here with care: a file that does not load must never stop
+ * the page (an uncaught throw ends the app, and the car then wipes its data). null when it did not load; its tile then
+ * says so. require() keeps a module that loaded, and tries again one that did not.
+ */
+function recorderPage(log) {
+    try {
+        const m = require('./page_recorder');
+        if (m && m.VIEWS) Object.keys(m.VIEWS).forEach((k) => { VIEWS[k] = m.VIEWS[k]; });
+        return m && typeof m.tiles === 'function' ? m : null;
+    } catch (e) {
+        try { log.error('page: page_recorder.js did not load: ' + (e && e.stack || e)); } catch (x) { /* no log */ }
+        return null;
+    }
+}
+
 class Page {
-    /** engines: the cluster's, then the HUD's (see the top). One whose hud is null failed: its card says so. */
-    constructor(ctx, engines) {
+    /**
+     * engines: the cluster's, then the HUD's (see the top). One whose hud is null failed: its card says so.
+     * opts: { recorder } the trip recorder (shared/recorder.js), null when it failed to start (its tile says so).
+     */
+    constructor(ctx, engines, opts) {
         this.ctx = ctx;
+        this.rec = (opts && opts.recorder) || null;
+        this.recPage = recorderPage(ctx.log);
         this.E = {};
         (engines || []).filter(Boolean).forEach((e) => {
             const id = e.id === 'cluster' ? 'cluster' : 'hud';
@@ -96,12 +118,22 @@ class Page {
         // the frame moved, or the language changed (display.refreshLanguage calls it too): drawn again
         if (ctx.onLayout) ctx.onLayout(() => this.kick());
         this.live.forEach((e) => { if (e.hud.onStatus) e.hud.onStatus(() => this.kick()); });
+        // the recorder says when its view changed (at most once a second)
+        if (this.rec && typeof this.rec.onChange === 'function') {
+            try { this.rec.onChange(() => this.kick()); } catch (e) { ctx.log.warn('page: recorder onChange: ' + e); }
+        }
         // the settings are More's last tile here: no Settings tab of the kit's where it runs the screen (the HMI's
         // bar keeps its "All settings" button on the picture path)
         if (ctx.hideButton) ctx.hideButton('BTN_SETTINGS');
         if (ctx.onBack) ctx.onBack(() => this.back());
         // the screen closed (the app left, another screen over it): a HUD probe step never runs on unseen
-        if (ctx.ui && ctx.ui.onVisible) ctx.ui.onVisible((name, v) => { if (name === 'MAIN' && !v && this.probe) this.probe.stop(); });
+        // (and the view on top hears it: the recorder's polls the server faster only while its view is seen)
+        if (ctx.ui && ctx.ui.onVisible) ctx.ui.onVisible((name, v) => {
+            if (name !== 'MAIN') return;
+            if (!v && this.probe) this.probe.stop();
+            const top = this.top(), def = VIEWS[top.v];
+            if (def && def.shown) { try { def.shown(this, top, !!v); } catch (e) { this.ctx.log.warn('page shown ' + top.v + ': ' + e); } }
+        });
         this.status.start();
         this.render();
     }
@@ -501,11 +533,11 @@ class Page {
         });
     }
 
-    /* ---------- More (ui_spec 3.4): 11 tiles ---------- */
+    /* ---------- More (ui_spec 3.4): 12 tiles, the 4 x 3 grid full ---------- */
     moreView(cv, v, bottom) {
         this.backBtn(cv, 16, 50, 200, 52);
         this.tx(cv, L('More'), 240, 90, 32, '#ffffff', { font: 'bold', maxW: 800 });
-        const tiles = views.tiles(this).concat(checks.tiles(this));
+        const tiles = views.tiles(this).concat(this.recTiles(), checks.tiles(this));
         tiles.forEach((t, i) => {
             const x = 16 + (i % 4) * 396, y = [110, 244, 378][Math.floor(i / 4)] || 378, w = 380, h = 120;
             glass(cv, x, y, w, h, false);
@@ -515,6 +547,14 @@ class Page {
             lines.forEach((s, k) => this.tx(cv, s, x + 22, y + 78 + k * 27, SZ.note, t.warn ? C.amber : C.dim, { maxW: w - 44 }));
             cv.target(x, y, w, h, () => t.run(), 'tile:' + t.id, 16);
         });
+    }
+
+    /** The recorder's tile (after Demo); "did not start" when page_recorder.js did not load or its tile threw. */
+    recTiles() {
+        if (this.recPage) {
+            try { return this.recPage.tiles(this); } catch (e) { this.ctx.log.warn('page: recorder tile: ' + e); }
+        }
+        return [{ id: 'rec', icon: 'rec', title: L('Recorder'), value: L('did not start'), warn: true, run: () => this.kick() }];
     }
 
     /** A sub-page's left column: "‹ Back", the title, a hint in grey. */
@@ -775,6 +815,10 @@ function icon(cv, name, x, y, c) {
         cv.line(x - 7, y, x - 2, y + 6, lw + 0.6, c); cv.line(x - 2, y + 6, x + 8, y - 6, lw + 0.6, c);
     } else if (name === 'list') {
         [-9, 0, 9].forEach((d) => cv.line(x - 14, y + d, x + 14, y + d, lw, c));
+    } else if (name === 'rec') {
+        // the recorder: a filled dot inside a ring
+        cv.arc(x, y, 12.5, 14.9, 0, 360, c);
+        cv.circle(x, y, 7, c);
     } else if (name === 'cog') {
         cv.arc(x, y, 7, 9.6, 0, 360, c);
         for (let i = 0; i < 8; i++) {

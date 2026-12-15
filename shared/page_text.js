@@ -427,6 +427,84 @@ const RU = {
     'Remove calibration': 'Убрать калибровку',
     'Developer details': 'Подробности для разработчика',
 
+    /* ---- the trip recorder (0.29.0: More > Recorder, page_recorder.js) ---- */
+    'Recorder': 'Самописец',
+    // the tile's line
+    'did not start': 'не запустился',
+    'cannot write': 'не может писать',
+    'server · problem · {0} MB': 'сервер · проблема · {0} МБ',
+    'recording · {0} MB': 'пишет · {0} МБ',
+    'no server · {0} MB': 'нет сервера · {0} МБ',
+    'sent · {0}': 'отправлено · {0}',
+    'waiting for the car · {0} MB': 'ждёт машину · {0} МБ',
+    'today at {0}': 'сегодня в {0}',
+    'yesterday at {0}': 'вчера в {0}',
+    '{0} at {1}': '{0} в {1}',
+    // the view: recording (left)
+    'Records the sensors and GPS of every drive and sends them to your server when iDrive has internet.': 'Пишет датчики и GPS каждой поездки и отправляет на ваш сервер, когда у iDrive есть интернет.',
+    'RECORDING': 'ЗАПИСЬ',
+    'Record trips': 'Записывать поездки',
+    'The recorder did not start': 'Самописец не запустился',
+    'Not recording': 'Не пишет',
+    'Waiting for the car': 'Ждёт машину',
+    'Recording · {0}': 'Пишет · {0}',
+    'Cannot record: no space': 'Не могу записать: нет места',
+    'Cannot record: flash error': 'Не могу записать: ошибка флеша',
+    'On the flash: {0} of {1} MB · {2}': 'На флеше: {0} из {1} МБ · {2}',
+    'The flash is full: erasing the oldest unsent trips': 'Флеш заполнен — стираю старые неотправленные поездки',
+    'Records only while Cat Clusters is open: turn on "Start with the car"': 'Пишет, только пока Cat Clusters открыт: включите «Запускать вместе с машиной»',
+    'No GPS from the car: recording without it': 'GPS от машины не приходит — пишу без него',
+    // the view: sending (right)
+    'SENDING': 'ОТПРАВКА',
+    'Server': 'Сервер',
+    'not set': 'не задан',
+    'Parked only': 'Только на стоянке',
+    'Type it once in Latin letters: only the site name, no passwords.': 'Наберите один раз латиницей — только имя сайта, без паролей.',
+    // the title of the head unit's keyboard (22 characters show)
+    'Server address': 'Адрес сервера',
+    'Another address': 'Другой адрес',
+    'Disconnect from the server': 'Отключить от сервера',
+    'Disconnect from the server {0}?': 'Отключить от сервера {0}?',
+    'The trips stay on the flash. To send again, set the server and confirm the code.': 'Поездки останутся на флеше. Чтобы снова отправлять, задайте сервер и подтвердите код.',
+    'Disconnect': 'Отключить',
+    'The iDrive keyboard did not open': 'Клавиатура iDrive не открылась',
+    'Type the address in Latin letters': 'Наберите адрес латиницей',
+    'This does not look like a site address': 'Это не похоже на адрес сайта',
+    'The address needs https': 'Нужен адрес с https',
+    // the upload's state (the uploader's up.state)
+    'Sending is not available': 'Отправка недоступна',
+    'No server set: the trips wait on the flash': 'Сервер не задан — поездки ждут на флеше',
+    'No internet: sending when it comes': 'Нет интернета — отправлю, когда появится',
+    'Hotspot not found: Store › Wi-Fi › Search': 'Хотспот не найден: Store › Wi-Fi › Поиск',
+    'Internet is there, but not for Cat Clusters: update it in the Store': 'Интернет есть, но не для Cat Clusters — обновите его в Store',
+    'Waiting for the exact time': 'Жду точное время',
+    'Cannot find {0}': 'Не нахожу {0}',
+    'The server\'s certificate did not fit': 'Сертификат сервера не подошёл',
+    'The server did not accept the car': 'Сервер не принял машину',
+    'No space on the server': 'На сервере нет места',
+    'Waiting for approval on the server': 'Ждёт подтверждения на сервере',
+    'Too many pairing requests on the server': 'На сервере слишком много запросов',
+    'Sending… {0} of {1}': 'Отправляю… {0} из {1}',
+    'Server error {0}: trying again later': 'Ошибка сервера {0} — повторю позже',
+    'The server does not answer: trying again later': 'Сервер не отвечает — повторю позже',
+    'All sent · {0}': 'Всё отправлено · {0}',
+    'Nothing to send': 'Нечего отправлять',
+    // pairing: the code the owner accepts on the server's page
+    'CODE FOR THE SERVER': 'КОД ДЛЯ СЕРВЕРА',
+    'Open {0} on your phone and press "Accept" next to this code': 'Откройте {0} на телефоне и нажмите «Принять» рядом с этим кодом',
+    'Open {0} on your phone and press "Open pairing": the code shows here': 'Откройте {0} на телефоне и нажмите «Открыть сопряжение» — код появится здесь',
+    'The code shows when iDrive has internet': 'Код появится, когда у iDrive будет интернет',
+    'The server takes no new cars': 'Сервер не принимает новые машины',
+    'Check the address: only the site name, e.g. rec.example.com': 'Проверьте адрес: только имя сайта, например rec.example.com',
+    'Reject the extra ones on the server\'s "Cars and pairing" page': 'Отклоните лишние на странице «Машины и сопряжение»',
+    // the buttons and the question
+    'Send now': 'Отправить сейчас',
+    'Connect again': 'Подключить заново',
+    'Erase all': 'Стереть всё',
+    'Erase all trips on the flash?': 'Стереть все поездки на флеше?',
+    '{0} MB, {1}. What is already on the server stays there.': '{0} МБ, {1}. Что уже на сервере, там и останется.',
+    'Erase': 'Стереть',
+
     /* ---- questions (3.6) ---- */
     'HUD is on': 'HUD включён',
     'On this version of Cluster renderer the cluster and HUD do not show together. Turn the HUD off to show {0}?': 'На этой версии Cluster renderer приборы и HUD не показываются вместе. Выключить HUD, чтобы показать {0}?',
@@ -527,6 +605,7 @@ const RU = {
 // counts: 'one|other' (the English forms, with {0}) -> the Russian one|few|many
 const RU_PLURAL = {
     '{0} cell|{0} cells': '{0} ячейка|{0} ячейки|{0} ячеек',
+    '{0} trip|{0} trips': '{0} поездка|{0} поездки|{0} поездок',
 };
 
 /* ------------------------------------------------------------------------------------------------------------ */

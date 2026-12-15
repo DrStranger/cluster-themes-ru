@@ -18,6 +18,9 @@ process, and one simple page on the center screen shows both displays (in Russia
 - BMW's Check Control messages and collision warnings as the theme's own notifications in every built-in cluster theme
   (since 0.27.0; Track only before; an own `my_*` layout made before 0.27.0 has none), in Russian; «Ещё › Демо ›
   Показать уведомления BMW» shows each kind in a minute, parked with the lever in P. Not yet checked on a car;
+- «Самописец», a trip recorder (since 0.29.0, off by default): the car's sensors and GPS about ten times a second
+  for every drive, sent to **your own server** when iDrive has internet; the server is in `server/` (Docker), with a
+  Russian page of trips, charts, the track, CSV and GPX ([below](#trip-recorder-самописец)). Not yet checked on a car;
 - song titles keep Russian, Ukrainian and Belarusian letters (`shared/hud.js` `mediaText`, fonts `ru_title` / `ru_artist`
   baked from Roboto Condensed, SIL OFL 1.1, `tools/bake_fonts.py`);
 - defaults: Track on the cluster in every drive mode, Daily on the HUD, km/h, °C, bar, 24-hour clock, Moscow time
@@ -124,7 +127,18 @@ The app has one page on the center screen, opened from the apps menu. Its main s
 
 <p align="center"><img src="docs/images/page-main.png" width="900" alt="The page's main screen"></p>
 <p align="center"><img src="docs/images/page-main-ru.png" width="900" alt="The main screen on a Russian iDrive"></p>
-<p align="center"><img src="docs/images/page-more.png" width="900" alt="More: everything else, each setting once"></p>
+<p align="center"><img src="docs/images/page-more.png" width="900" alt="More: everything else, each setting once (0.28.0)"><br><sub>Taken with 0.28.0: since 0.29.0 «Самописец» is the 10th tile, after «Демо».</sub></p>
+
+## Trip recorder («Самописец»)
+
+Off until you switch it on in **More › «Самописец»**. Then every drive is written on the head unit (one file a
+minute, at most 32 MiB; the oldest unsent go first when it is full) and, once a server is set, sent to it whenever
+iDrive has internet (the Store's Wi-Fi, for example the phone's hotspot). The server is yours: `server/` in this repo
+runs on any small VPS with Docker and a domain ([server/README.md](server/README.md), quick start in Russian). Set it
+up once, parked: «Сервер» → type the site's name in iDrive's keyboard → open pairing on the server's `/cars` page →
+«Принять» next to the code the car shows. Nothing else leaves the car, except the server's name asked from public DNS
+(1.1.1.1 / 9.9.9.9) when the hotspot's DNS does not answer (app.json `config.recorder.publicDns` false turns that
+off); the position and the server's key never go into the app's log. [More in the app's page](apps/cat_clusters/README.md#trip-recorder-самописец)
 
 ## Install
 
