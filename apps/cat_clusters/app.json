@@ -2,7 +2,7 @@
   "id": "cat_clusters",
   "title": "Cat Clusters",
   "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter and a 0-60 timer. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "requires": {
     "cluster-render": "0.8.2",
     "cat-clusters-mirror": "0.2.0"

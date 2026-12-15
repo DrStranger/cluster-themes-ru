@@ -405,7 +405,8 @@ const hudLook = {
             y = p.pickRow(cv, X, y, 980, L('Turn directions'), o ? o[1] : String(d), () => p.pick({
                 title: L('Turn directions'), options: list, value: d, set: (x) => p.set(e, 'navDirections', x),
             }), 'set:navDirections');
-            p.note(cv, X, y + 22, L('CarPlay with Apple Maps only: Waze sends no turns.'), BW);
+            // 0.28.0: BMW's event list first (proven with Apple Maps over CarPlay), else Maps on cluster's own turn
+            p.note(cv, X, y + 22, L('BMW\'s guidance first, else Maps on cluster\'s own turn (Google Maps). Waze sends no turns.'), BW);
         }
     },
 };

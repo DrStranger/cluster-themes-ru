@@ -243,6 +243,35 @@ function drawStockCluster(ctx, W, H) {
 function drawBackdrop(ctx, target, W, H, night) {
   if (target === 'panel') drawStockCluster(ctx, W, H); else drawRoad(ctx, night, W, H);
 }
+/**
+ * A stand-in for the phone's map (Google Maps over CarPlay on an F40, Dec 2026 photos: blue, white streets, a cyan route,
+ * the phone's own arrow at about 535,350 of its 1088x480 frame), where cluster-render hosts it: the scene's bmw.map
+ * (server.js phoneMap), the frame's part stretched over the rect as on the car. Under every layer. Bench only.
+ */
+let phoneCanvas = null;
+function phoneFrame() {
+  if (phoneCanvas) return phoneCanvas;
+  const c = document.createElement('canvas'); c.width = 1088; c.height = 480;
+  const g = c.getContext('2d');
+  g.fillStyle = '#1b8fc0'; g.fillRect(0, 0, 1088, 480);
+  g.fillStyle = '#2aa5d4'; g.beginPath(); g.moveTo(560, 0); g.lineTo(1088, 0); g.lineTo(1088, 300); g.lineTo(700, 140); g.closePath(); g.fill();
+  g.strokeStyle = 'rgba(235,245,255,.85)'; g.lineCap = 'round';
+  [[[-40, 120], [1120, 420]], [[0, 300], [1088, 40]], [[200, 0], [420, 480]], [[760, 0], [640, 480]], [[0, 40], [560, 200]], [[860, 480], [1088, 330]]].forEach((l, i) => {
+    g.lineWidth = i < 2 ? 10 : 5; g.beginPath(); g.moveTo(l[0][0], l[0][1]); g.lineTo(l[1][0], l[1][1]); g.stroke();
+  });
+  g.strokeStyle = '#33e6ff'; g.lineWidth = 14; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(535, 480); g.lineTo(535, 350); g.lineTo(548, 230); g.lineTo(700, 140); g.lineTo(900, 60); g.stroke();
+  g.fillStyle = 'rgba(255,255,255,.7)'; g.font = '20px sans-serif'; g.fillText('телефон · 1088x480', 820, 460);
+  g.fillStyle = '#ffffff'; g.beginPath(); g.arc(535, 350, 26, 0, 7); g.fill();
+  g.fillStyle = '#1a73e8'; g.beginPath(); g.moveTo(535, 328); g.lineTo(552, 366); g.lineTo(535, 356); g.lineTo(518, 366); g.closePath(); g.fill();
+  phoneCanvas = c;
+  return c;
+}
+function drawPhoneMap(ctx, target) {
+  const m = bench.bmw && bench.bmw.map;
+  if (!m || target !== 'panel' || m.into !== 'panel') return;
+  ctx.drawImage(phoneFrame(), m.src_x, m.src_y, m.src_w, m.src_h, m.x, m.y, m.w, m.h);
+}
 
 /** The layers of one target in the order cluster-render draws them (a layer over the cap, state waiting, never). */
 export function layersOf(target) {
@@ -262,6 +291,7 @@ export function drawView(ctx, target, W, H, t, opt) {
   const backdrop = o.backdrop !== false, car = o.car !== false;
   ctx.clearRect(0, 0, W, H);
   if (backdrop) drawBackdrop(ctx, target, W, H, o.night);
+  drawPhoneMap(ctx, target);
   layersOf(target).forEach((l) => {
     ctx.globalAlpha = l.opacity === undefined ? 1 : l.opacity;
     // cluster-render's scale and rotation about the layer's pivot (px, py from its top-left; default its centre)

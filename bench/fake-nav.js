@@ -6,11 +6,17 @@
  * format, says CarPlay is guiding (CarPlayManager.projectedGuidanceActive) and feeds the phone's lanes
  * (ProjectedModeGuiding.currentLaneGuiding), the way Redline's 2026-11-09 CarPlay drive showed them.
  *
- *   POST /nav { "scenario": "turn" | "roundabout" | "lanes" | "then" | "uturn" | "off" }   (bench/server.js)
+ *   POST /nav { "scenario": "turn" | "roundabout" | "lanes" | "then" | "uturn" | "woc" | "woc_roundabout" | "off" }
+ *   (bench/server.js)
  *
  * The distance counts down 10 m a second from the scenario's start, so the redraw of only the changed digits shows.
- * Street names are made up. Bench only; never on the car.
+ * Street names are made up. "woc" / "woc_roundabout" (0.28.0): CarPlay guides and BMW's event list stays empty (as
+ * Google Maps over CarPlay may leave it on an F40), and the fake Maps on cluster has the turn instead: written to
+ * <its folder>/turn.json (WAZE_STATUS's folder), which bench/fake-waze.js puts into its status file as the real one's
+ * "turn" fields. Bench only; never on the car.
  */
+const fs = require('fs');
+const path = require('path');
 
 const EVENT_LIST = 'de.bmw.infotainment.navigation.guiding.GuidanceEventList';
 const CARPLAY = 'de.bmw.infotainment.a4a.carplay.CarPlayManager';
@@ -39,7 +45,19 @@ const SCENARIOS = {
         ],
     },
     uturn: { from: 200, events: (m) => [{ intersection: { uid: 7, direction: 'UTURN_LEFT', formattedDistance: dist(m), description: road('') } }] },
+    // BMW's list empty, the turn only in Maps on cluster's status file (fake-waze.js)
+    woc: { from: 450, events: () => [], woc: { turn: 'right', exit_deg: 0 } },
+    woc_roundabout: { from: 300, events: () => [], woc: { turn: 'roundabout', exit_deg: -90 } },
 };
+/** The fake Maps on cluster's turn file (next to WAZE_STATUS), or null without one. */
+const TURN_FILE = process.env.WAZE_STATUS ? path.join(path.dirname(process.env.WAZE_STATUS), 'turn.json') : null;
+function wocTurn(sc, since) {
+    if (!TURN_FILE) return;
+    try {
+        if (sc && sc.woc) fs.writeFileSync(TURN_FILE, JSON.stringify({ turn: sc.woc.turn, exit_deg: sc.woc.exit_deg, from: sc.from, since: since, src: 'carplay' }));
+        else fs.unlinkSync(TURN_FILE);
+    } catch (e) { /* no folder, or none to remove */ }
+}
 
 /** install(hu, log): patches the stub's ctx.signals; returns { set(scenario) }. */
 function install(hu, log) {
@@ -60,6 +78,7 @@ function install(hu, log) {
         set(name) {
             sc = SCENARIOS[name] || null;
             since = Date.now();
+            wocTurn(sc, since);
             if (!timer) timer = setInterval(feed, 1000);
             feed();
             log.info('bench: fake directions ' + (sc ? name : 'off (no route)'));

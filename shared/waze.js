@@ -26,7 +26,8 @@
  *    IGNORED_RETRY_MS.
  * Either way the status file (/run/waze-on-cluster/status.json, 0644, rewritten about once a second:
  * { state: idle|starting|showing|frozen|error|off|unsupported, target, hosted (1 only while hosted), ... }) is read
- * every second.
+ * every second. Since Maps on cluster's 2026-12-15 render it also carries its own next turn ("turn", "turn_exit_deg",
+ * "turn_dist", "turn_src", "turn_age_ms"): kept for the nav widget (turnNow(), nav.js fromWoc), whether wanted or not.
  * Never sent: "cluster" (would turn the map off), "guide" (saved by the tool). Never touched: patch.sock (root).
  * Facts from the waze-on-cluster 0.9.3 source (main.cpp, control.cpp, map_feed.cpp, the .socket unit), read
  * Nov 7 2026, and 0.14.12 with cluster-render 0.8.11 (PROTOCOL.md, map_feed.cpp, main.cpp), read Nov 24 2026.
@@ -74,6 +75,7 @@ class Waze {
         try { this.moved = JSON.parse(fs.readFileSync(this.memo, 'utf8')).moved === true; } catch (e) { /* first run */ }
         this.lastText = null;
         this.changePending = false;
+        this.turn = null;            // Maps on cluster's next turn from its status file (turnNow), null: none
     }
 
     start() {
@@ -167,13 +169,27 @@ class Waze {
 
     _poll() {
         fs.stat(this.statusPath, (err, st) => {
-            if (err || Date.now() - st.mtime.getTime() > STALE_MS) return this._update(null);
+            if (err || Date.now() - st.mtime.getTime() > STALE_MS) { this.turn = null; return this._update(null); }
             fs.readFile(this.statusPath, 'utf8', (e, txt) => {
                 let s = null;
-                try { if (!e) { const j = JSON.parse(txt); s = { state: String(j.state || ''), target: j.target == null ? null : String(j.target), hosted: j.hosted === 1 }; } } catch (x) { s = null; }
+                try { if (!e) { const j = JSON.parse(txt); s = { state: String(j.state || ''), target: j.target == null ? null : String(j.target), hosted: j.hosted === 1 }; this.turn = Waze._turnOf(j, st.mtime.getTime()); } } catch (x) { s = null; }
+                if (!s) this.turn = null;
                 this._update(s);
             });
         });
+    }
+
+    /**
+     * Maps on cluster's own next turn (0.28.0's status fields "turn", "turn_exit_deg", "turn_dist", "turn_src",
+     * "turn_age_ms"; no street names), as the file said it, with at: when the file was written (its mtime, ms), or null
+     * (an older Maps on cluster without them, no file). nav.js fromWoc() makes the nav widget's turn of it, fresh only.
+     */
+    turnNow() { return this.turn || null; }
+    static _turnOf(j, at) {
+        if (!j || typeof j.turn !== 'string') return null;
+        const num = (v) => (typeof v === 'number' ? v : NaN);
+        return { turn: j.turn.slice(0, 32), turn_exit_deg: num(j.turn_exit_deg), turn_dist: typeof j.turn_dist === 'string' ? j.turn_dist.slice(0, 24) : '',
+            turn_src: typeof j.turn_src === 'string' ? j.turn_src.slice(0, 12) : '', turn_age_ms: num(j.turn_age_ms), at: at };
     }
 
     _update(s) {

@@ -175,12 +175,20 @@
  *             "left": from its left edge, beside something on its right). Redrawn only when what it
  *             shows changes (the distance counting down sends only the changed rect), see-through while there is no
  *             fresh turn. The setting "navDirections": route (while a route runs), near (under 1 km, or lanes), off (no
- *             layer: the layouts toggle it with "!navDirections=off"). Redline's safety rules hold: no turn older than
+ *             layer: the layouts toggle it with "!navDirections=off"); the HUD's own (main.js), so a cluster layout's nav
+ *             (Track) has no such toggle and shows while a route runs. Redline's safety rules hold: no turn older than
  *             3 s, a reply asked before a route change is dropped, no arrow while two phones claim a route, a direction
  *             the car's catalog doesn't name is a dot (never a guessed arrow), BMW's event list is asked once a second
  *             only while a route runs and a nav widget is up with the directions on, with a back-off after failures.
  *             nav.js and hud_nav.js are loaded only when a layout has a nav widget (Cluster Themes never does).
  *             Proven by Redline with CarPlay / Apple Maps only; Waze over CarPlay sends the car no turns.
+ *             While BMW's event list has no turn, Maps on cluster's own (its status file, waze.js turnNow, nav.js
+ *             fromWoc: CarPlay's or Android Auto's guidance as the phone sends it) shows, only under 3 s old (0.28.0);
+ *             the cluster engine reads that file, the HUD engine asks it (wocPeer, main.js).
+ *             "showWhen" "mapUp" (Track's map window): the layer hidden and nothing asked while the window is shut.
+ *             "plate": true: a dark rounded plate (role "bg", 85 %) under what it draws, for a turn over a map.
+ *             "brief": true: the arrow and the distance alone (a roundabout's exit kept), never the street, the lanes
+ *             or "then", from either source: a small plate in a small window (Track's map window).
  *             Any text or badge with "navHide": true is drawn empty while the nav widget shows a turn (a layout with no
  *             free corner puts the directions over something less needed then); an effect widget with "navHide": true
  *             (a gauge under the nav on the F-series 480x240 HUD) has its layer hidden then, without a rebuild.
@@ -211,7 +219,8 @@
  * "holeInset", where cluster-render hosts the map (PROTOCOL.md "Hosting from layers", 0.8.2 and newer) on that
  * widget's connection, drawn just under that connection's lowest layer over the window; so every layer of it there is
  * see-through in the window while mapUp. With an older service (Waze on Cluster's "start panel") the map is a content
- * z 0 layer at MAP_SLOT instead, so a frame meant to sit over it is content z 1 or more.
+ * z 0 layer at MAP_SLOT instead, so a frame meant to sit over it is content z 1 or more. Which part of the phone's
+ * map shows in the window: _mapHostRect (a low window, Track's, shows more of it, scaled, the car whole; 0.28.0).
  * "themes": [...] shows it only in those themes. Text "color2": a second role, the colour at the bottom
  * of the box (a top-to-bottom gradient, the chrome look). Text: "hotWhen": "now" turns it the shift red
  * at the shift point; "coldWhen": "cold" turns it blue while the cold guard lowers the shift point.
@@ -345,6 +354,12 @@ const MAX_CONN = 4;              // connections a layout may ask for ("conn"): 4
 // The map (Waze on Cluster, 1088x480) where "start panel" put it on the panel, BMW's own map view (the calibration
 // theme's window): the themes' windows were drawn around it, so a hosted map shows that same part, 1:1 where it fits.
 const MAP_SLOT = [416, 120, 1088, 480];
+// A low window (Track's 678x288: 1:1 it cut the car, the phone's arrow at about y 322..375 of the frame, Dec 2026 photo
+// of an F40 with Google Maps over CarPlay) shows the frame's lower part at MAP_SMALL_K instead: as wide as the window's
+// shape needs, centred across the frame, the car at MAP_CAR_AT of its height. Track: 864x367 at 112,75 (0.28.0).
+const MAP_SMALL_K = 0.785;       // window px per frame px (labels 21 % smaller, 27 % more road each way)
+const MAP_CAR_Y = 350;           // the phone's own arrow (the car) in the 1088x480 frame: y (x is about the middle, 535)
+const MAP_CAR_AT = 0.75;         // ... at this much of the part's height
 const PIXEL_BYTES = 16 * 1024 * 1024;   // cluster-render's pixel memory for every app's images together (CompositorLimits.pixel_bytes)
 const SHEET_AREA_FRAC = 4;       // the first sheet size limit: 1/4 of the target area (see the header)
 const TICK_MS = 50;              // 20 Hz: shift bar and gauges
@@ -1379,6 +1394,10 @@ class HudApp {
      * Where the layout's map window hosts the map: the first widget with holeWhen "mapUp" and a hole, the hole inset
      * by holeInset (what shows through), on that widget's connection. The map's part: MAP_SLOT's pixels under the
      * window, 1:1, or scaled down to fit the map where the window is bigger, centred where it was. Null under 64x32.
+     * A low window (its height at MAP_SMALL_K fits the frame: Track, M) shows a part of the window's shape instead,
+     * MAP_SMALL_K (or as much as fits the frame's width) to the window, centred across the frame, the car at MAP_CAR_AT
+     * of its height: 1:1 it cut the car (0.28.0). The others (GT3, M view, Sport, Vector) are as before. The copy of the
+     * centre screen ignores the part (Maps on cluster fits its whole crop into the window).
      */
     _mapHostRect(layout) {
         const w = layout.widgets.find((x) => x.holeWhen === 'mapUp' && Array.isArray(x.hole) && x.hole.length === 4 && x.hole.every(isNum));
@@ -1387,10 +1406,18 @@ class HudApp {
         const r = { conn: this._connOf(w), x: Math.round(w.hole[0] + inset), y: Math.round(w.hole[1] + inset),
             w: Math.round(w.hole[2] - 2 * inset), h: Math.round(w.hole[3] - 2 * inset) };
         if (r.w < 64 || r.h < 32) return null;
+        const clamp = (v, hi) => Math.max(0, Math.min(hi, Math.round(v)));
+        if (r.h / MAP_SMALL_K <= MAP_SLOT[3]) {
+            const k = Math.max(MAP_SMALL_K, r.w / MAP_SLOT[2]);
+            r.src_w = Math.min(MAP_SLOT[2], Math.round(r.w / k));
+            r.src_h = Math.min(MAP_SLOT[3], Math.round(r.h / k));
+            r.src_x = clamp(MAP_SLOT[2] / 2 - r.src_w / 2, MAP_SLOT[2] - r.src_w);
+            r.src_y = clamp(MAP_CAR_Y - MAP_CAR_AT * r.src_h, MAP_SLOT[3] - r.src_h);
+            return r;
+        }
         const k = Math.max(1, r.w / MAP_SLOT[2], r.h / MAP_SLOT[3]);
         r.src_w = Math.min(MAP_SLOT[2], Math.round(r.w / k));
         r.src_h = Math.min(MAP_SLOT[3], Math.round(r.h / k));
-        const clamp = (v, hi) => Math.max(0, Math.min(hi, Math.round(v)));
         r.src_x = clamp(r.x + r.w / 2 - MAP_SLOT[0] - r.src_w / 2, MAP_SLOT[2] - r.src_w);
         r.src_y = clamp(r.y + r.h / 2 - MAP_SLOT[1] - r.src_h / 2, MAP_SLOT[3] - r.src_h);
         return r;
@@ -3938,13 +3965,25 @@ class HudApp {
         if (!this.navMods) this.navMods = { Nav: require('./nav'), Pic: require('./hud_nav'), Canvas: require('./kit/canvas').Canvas };
         return this.navMods;
     }
-    /** The directions' source (subscriptions, the event list), started with the first nav widget, kept until stop(). */
+    /**
+     * The directions' source (subscriptions, the event list), started with the first nav widget, kept until stop(). The
+     * event list is asked only while a nav widget is up: a "showWhen" one (Track's, in the map window) while it shows.
+     */
     _navSource() {
         if (!this.directions) {
-            const shown = () => { let on = false; this.widgets.forEach((x) => { if (x.w.type === 'nav') on = true; }); return on; };
+            const shown = () => { let on = false; this.widgets.forEach((x) => { if (x.w.type === 'nav' && this._shownNow(x.w)) on = true; }); return on; };
             this.directions = this._navMods().Nav.start(this.ctx, this.log, { wanted: () => this._navMode() !== 'off' && shown() });
         }
         return this.directions;
+    }
+    /**
+     * Maps on cluster's own next turn (nav.js fromWoc of waze.js turnNow: its status file, the cluster engine's, which
+     * the HUD engine asks through wocPeer), or null: none, too old, no Maps on cluster.
+     */
+    _wocTurn(now) {
+        const wz = this.waze || (this.wocPeer && this.wocPeer.waze) || null;
+        const t = wz && typeof wz.turnNow === 'function' ? wz.turnNow() : null;
+        return t ? this._navMods().Nav.fromWoc(t, now, t.at) : null;
     }
     /** "navDirections": 'route' (the default), 'near' or 'off'. */
     _navMode() { const m = this.setting('navDirections'); return m === 'off' || m === 'near' ? m : 'route'; }
@@ -3958,20 +3997,34 @@ class HudApp {
         x.cv = new M.Canvas(M.Pic.NW, M.Pic.NH);
         this._navSource();
     }
-    /** At most every TEXT_MS: what to show now; the picture redrawn only when that changed, only the changed rect sent. */
+    /**
+     * At most every TEXT_MS: what to show now; the picture redrawn only when that changed, only the changed rect sent.
+     * BMW's turn first (nav.js view), else Maps on cluster's (fromWoc, fresh only: nav.js pick); nothing while a
+     * "showWhen" widget is hidden (Track's map window shut), so no old arrow flashes when it opens.
+     */
     _navUpdate(x, now, force) {
         if (!force && now - x.lastPaint < TEXT_MS) return;
         x.lastPaint = now;
         // "nearOnly": a nav laid over other parts (the F-series 480x240 HUD) shows a turn only where the 'near' setting
         // would (under 1 km, or lanes), also when the setting is 'route': what it covers ("navHide") goes only then
-        const mode = this._navMode();
-        const M = this._navMods(), v = this._navSource().view(mode === 'route' && x.w.nearOnly === true ? 'near' : mode), m = v && v.show;
-        const opts = { color: color(this.theme, x.w.color || 'fg'), align: x.w.align === 'left' ? 'left' : 'right' };
+        const mode = this._navMode(), ask = mode === 'route' && x.w.nearOnly === true ? 'near' : mode;
+        const M = this._navMods(), up = !x.w.showWhen || this._shownNow(x.w);
+        const v = up ? this._navSource().view(ask) : null;
+        const p = up ? M.Nav.pick(v, this._wocTurn(Date.now()), ask) : { show: null, from: '' }, m = p.show;
+        if (p.from !== (this.navFrom || '')) {
+            // which source the arrow comes from, once per change (nav.js logs BMW's own turns itself)
+            if (p.from === 'woc' || this.navFrom === 'woc') this.log.info('directions: ' + (p.from === 'woc' ? 'BMW\'s guidance lists no turn, Maps on cluster\'s own (' + (m.via || '?') + '): ' + M.Nav.describe(m).replace(/ [\d.,]+ (km|m|mi|yd|ft)\b/, '') : p.from === 'bmw' ? 'from BMW\'s guidance again' : 'none'));
+            this.navFrom = p.from;
+        }
+        const opts = { color: color(this.theme, x.w.color || 'fg'), align: x.w.align === 'left' ? 'left' : 'right',
+            plate: x.w.plate === true ? color(this.theme, 'bg').slice(0, 3).concat([217]) : null };
         this.navShown = !!m;
-        const key = m ? M.Pic.navKey(m, opts) : '';
+        // "brief": the arrow and the distance only (BMW's own turn comes with the street, lanes and "then")
+        const d = m && x.w.brief === true ? Object.assign({}, m, { road: '', lanes: null, then: null }) : m;
+        const key = d ? M.Pic.navKey(d, opts) : '';
         if (!force && key === x.last) return;
         x.last = key;
-        M.Pic.drawNav(x.cv, m || null, opts);
+        M.Pic.drawNav(x.cv, d || null, opts);
         const buf = Buffer.from(x.cv.d), was = x.px;
         x.px = buf;
         if (!was) { x.c.pixels(x.ref, null, buf); return; }

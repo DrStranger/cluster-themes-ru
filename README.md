@@ -11,7 +11,9 @@ process, and one simple page on the center screen shows both displays (in Russia
   since 0.27.0: oil, coolant, boost, intake, gearbox oil, rear axle drive out of the box, each changeable) with solid
   bars zoned for the sensor shown, fuel, compact tyre boxes,
   a NOW PLAYING panel (title, artist, progress) or THIS TRIP (km, time, average) when nothing plays, and the
-  Maps on cluster map in the middle ("Show Waze map inside the theme"; the speed moves next to the gear);
+  Maps on cluster map in the middle ("Show Waze map inside the theme"; the speed moves next to the gear; since 0.28.0
+  the phone's map scaled so its car shows whole, and the next turn in the window's top-left corner, from BMW's
+  guidance or else Maps on cluster's own turn);
   amber only on the speed and the music, grey headers elsewhere; at night headers and bars dim too;
 - BMW's Check Control messages and collision warnings as the theme's own notifications in every built-in cluster theme
   (since 0.27.0; Track only before; an own `my_*` layout made before 0.27.0 has none), in Russian; «Ещё › Демо ›

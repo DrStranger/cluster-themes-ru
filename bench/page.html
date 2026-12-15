@@ -368,6 +368,34 @@
     }
   }
 
+  // a stand-in for the phone's map (Google Maps over CarPlay on an F40, Dec 2026 photos: blue, white streets, a cyan route,
+  // the phone's own arrow at about 535,350 of its 1088x480 frame), drawn where cluster-render hosts it: the scene's
+  // bmw.map (server.js phoneMap) gives the rect and the frame's part, stretched over it as on the car. Bench only.
+  let phoneCanvas = null;
+  function phoneFrame() {
+    if (phoneCanvas) return phoneCanvas;
+    const c = document.createElement('canvas'); c.width = 1088; c.height = 480;
+    const g = c.getContext('2d');
+    g.fillStyle = '#1b8fc0'; g.fillRect(0, 0, 1088, 480);
+    g.fillStyle = '#2aa5d4'; g.beginPath(); g.moveTo(560, 0); g.lineTo(1088, 0); g.lineTo(1088, 300); g.lineTo(700, 140); g.closePath(); g.fill();
+    g.strokeStyle = 'rgba(235,245,255,.85)'; g.lineCap = 'round';
+    [[[-40, 120], [1120, 420]], [[0, 300], [1088, 40]], [[200, 0], [420, 480]], [[760, 0], [640, 480]], [[0, 40], [560, 200]], [[860, 480], [1088, 330]]].forEach((l, i) => {
+      g.lineWidth = i < 2 ? 10 : 5; g.beginPath(); g.moveTo(l[0][0], l[0][1]); g.lineTo(l[1][0], l[1][1]); g.stroke();
+    });
+    g.strokeStyle = '#33e6ff'; g.lineWidth = 14; g.lineJoin = 'round';
+    g.beginPath(); g.moveTo(535, 480); g.lineTo(535, 350); g.lineTo(548, 230); g.lineTo(700, 140); g.lineTo(900, 60); g.stroke();
+    g.fillStyle = 'rgba(255,255,255,.7)'; g.font = '20px sans-serif'; g.fillText('phone · 1088x480', 820, 460);
+    g.fillStyle = '#ffffff'; g.beginPath(); g.arc(535, 350, 26, 0, 7); g.fill();
+    g.fillStyle = '#1a73e8'; g.beginPath(); g.moveTo(535, 328); g.lineTo(552, 366); g.lineTo(535, 356); g.lineTo(518, 366); g.closePath(); g.fill();
+    phoneCanvas = c;
+    return c;
+  }
+  function drawPhoneMap() {
+    const m = bmw && bmw.map;
+    if (!m || view !== 'panel' || m.into !== 'panel') return;
+    ctx.drawImage(phoneFrame(), m.src_x, m.src_y, m.src_w, m.src_h, m.x, m.y, m.w, m.h);
+  }
+
   // ?clean=1: no outlines, for screenshots
   // ?only=1: just the target at 1:1 (800x480 HUD, 1920x720 cluster), nothing else
   // ?view=panel|hud|both: which target(s) to show (default: both when the app draws on two; tools/previews.py names one)
@@ -393,6 +421,7 @@
   function drawView(t) {
     ctx.clearRect(0, 0, VW, VH);
     if (document.getElementById('road').checked) (view === 'panel' ? drawStockCluster : drawRoad)();
+    drawPhoneMap();
     // a layer over the layer cap (state waiting) is never drawn, as on the car
     const hud = scene.filter((l) => l.target === view && l.visible && l.state !== 'waiting' && l.kind !== 'asset')
       .sort((a, b) => (CLASS_ORDER[a.class] - CLASS_ORDER[b.class]) || (a.z - b.z));

@@ -162,7 +162,7 @@ studio = {
   toggles: {
     night: false,                   // true | false; the sun.isNight override (null = real clock, engineer only)
     music: true,                    // derived: values.mediaTitle is a non-empty string
-    nav: 'off',                     // 'off'|'turn'|'roundabout'|'lanes'|'then'|'uturn' (the fakeNav scenario)
+    nav: 'off',                     // 'off'|'turn'|'roundabout'|'lanes'|'then'|'uturn'|'woc'|'woc_roundabout' (the fakeNav scenario; woc*: 0.28.0, the turn only in the fake Maps on cluster's status)
     map: false,                     // the Waze map asked for (fake-waze showing + c_mapInTheme on)
     alert: 'off'                    // 'off'|'amber'|'red'|'both'
   },
@@ -509,7 +509,7 @@ already does).
 | `t` | Fields | Studio use |
 |---|---|---|
 | `hello` | `targets {hud:[800,480], map, panel:[1920,720]}` (**0.25.0**: the HUD's size now), `views ['panel','hud']`, `geometry {HOOD, BELT, HUD_WINDOW, HUD_BMW, CAMERA}` plus (**0.25.0**) `HUD_BMW_BOXES [{id, name, box}]`, `HUD_FREE [{id, box}]`, `HUD_ESTIMATED`, `HUD_SIZE`, `HUD_MARGIN` (`HUD_WINDOW` is the window at the size now, `HUD_BMW` the union of BMW's items), `hud {size, key, estimated}`, `cap`, `pixelCap`, `layerTotal`, `app` | Sizes and car-view geometry. It is re-sent on every app start: reset per-app state then. |
-| `scene` | `layers[]` (server.js:171-179: `key conn ref app kind target class z x y w h visible opacity sx sy px py rotate exclusive iw ih fs time uniforms binds format state reason warnings`; a HUD layer's `warnings` are at the HUD's size now), `pixels`, `cuts[]`, `bmw {popup, warning}` | Compositing. |
+| `scene` | `layers[]` (server.js:171-179: `key conn ref app kind target class z x y w h visible opacity sx sy px py rotate exclusive iw ih fs time uniforms binds format state reason warnings`; a HUD layer's `warnings` are at the HUD's size now), `pixels`, `cuts[]`, `bmw {popup, warning, map}` (`map`, 0.28.0: the hosted rect and its `src_*` while the fake Waze shows its map, else null: the stand-in phone map) | Compositing. |
 | `px` | `key iw ih x y w h` | Fetch `GET /px?key&x&y&w&h` into the layer's canvas (page.html:488-500). |
 | `settings` | `schema`, `values` (the whole store: `c_*`, `h_*`, shared) | `c_cameraNotch` for the car view; `c_byMode`, `h_byMode`. |
 | `status` | `s` (combined) **plus new `byTarget: { panel: '…', hud: '…' }`** | The status line under each display. |
@@ -902,7 +902,7 @@ The format of `bench/scenarios/<id>.json`, where `<id>` matches `/^[a-z0-9_]+$/`
   "drive": "comfort" | "sport" | "eco" | null,   // optional; absent = keep
   "night": true | false,                         // optional; absent = keep
   "music": true | false | { "title", "artist", "elapsed", "total", "moving" },  // optional
-  "nav": "off" | "turn" | "roundabout" | "lanes" | "then" | "uturn",          // optional
+  "nav": "off" | "turn" | "roundabout" | "lanes" | "then" | "uturn" | "woc" | "woc_roundabout",          // optional
   "map": true | false,                           // optional
   "alert": "off" | "amber" | "red" | "both" }    // optional
 ```

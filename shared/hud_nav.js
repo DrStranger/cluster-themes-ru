@@ -502,9 +502,9 @@ function gapText(gap, unit, uk) {
 
 /**
  * The directions picture: cv a NW x NH Canvas (cleared here). m: nav.js's object (null: left empty).
- * opts: { color, align } (the HUD theme's text colour, [r, g, b]; white without one). Arrows and text in it, roads
+ * opts: { color, align, plate } (the HUD theme's text colour, [r, g, b]; white without one). Arrows and text in it, roads
  * not taken dim. Right-aligned ('left': from the left edge): [arrow] then the distance over the street, or over the
- * lanes when there are some.
+ * lanes when there are some. plate [r, g, b, a]: a rounded plate under it all (over a map).
  * Returns where it drew: { x (the arrow's box), lanes: { x, w (a cell) } | null }, or null.
  */
 function drawNav(cv, m, opts) {
@@ -532,6 +532,13 @@ function drawNav(cv, m, opts) {
     // right-aligned (hugs a right-hand corner); opts.align 'left' (HUD Widgets): from the left edge instead
     let x = opts && opts.align === 'left' ? 2 : Math.round(NW - 2 - tw - (tw ? GAP : 0) - AW);
     const out = { x: x, lanes: null };
+    // opts.plate [r, g, b, a]: a rounded plate under what is drawn (a turn over a map: Track's map window, 0.28.0),
+    // from the arrow's box to the text's end, the whole height
+    if (opts && Array.isArray(opts.plate)) {
+        const x0 = Math.max(0, x - 2), x1 = Math.min(NW, x + AW + (tw ? GAP + tw : 0) + 6);
+        cv.roundRect(x0, 0, x1 - x0, NH, 10, opts.plate);
+        out.plate = [x0, 0, x1 - x0, NH];
+    }
     drawArrow(cv, m, x + AW / 2, NH / 2, 0.85, col, dim);
     x += AW + GAP;
     // the distance on top, the street, "then" or the lanes under it; alone: in the middle
@@ -569,7 +576,8 @@ function navKey(m, opts) {
     if (!m) return '';
     const L = m.lanes ? m.lanes.lanes.map((l) => (l.hi ? '*' : '') + (l.follows || [l.follow]).join('+') + '/' + l.others.join('+') + '/' + l.info).join(',') + '|' + (m.lanes.markers || []).join(',') + '|' + m.lanes.rec : '';
     const T = m.then ? [m.then.kind, m.then.dir, m.then.geom, m.then.exit, m.then.exitAngle, m.then.side, m.then.flag, m.then.stop, gapText(m.then.gap, m.unit, m.uk)].join('/') : '';
-    return [m.kind, m.dir, m.geom, m.exit, m.exitAngle, m.side, m.flag, m.stop, m.dist, m.unit, m.road, L, T, colorOf(opts).join(','), opts && opts.align].join('|');
+    return [m.kind, m.dir, m.geom, m.exit, m.exitAngle, m.side, m.flag, m.stop, m.dist, m.unit, m.road, L, T, colorOf(opts).join(','), opts && opts.align,
+        opts && Array.isArray(opts.plate) ? opts.plate.join(',') : ''].join('|');
 }
 
 /** TurnDirection's names (the car's catalog, navigation.GuidingTypes): a lane glyph is drawn only for these. */

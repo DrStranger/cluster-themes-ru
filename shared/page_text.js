@@ -241,7 +241,7 @@ const RU = {
     'Turn directions': 'Подсказки поворотов',
     'While a route runs': 'Пока идёт маршрут',
     'Only before a turn': 'Только перед поворотом',
-    'CarPlay with Apple Maps only: Waze sends no turns.': 'Только CarPlay с Apple Картами: Waze поворотов не передаёт.',
+    'BMW\'s guidance first, else Maps on cluster\'s own turn (Google Maps). Waze sends no turns.': 'Сначала от навигации BMW, иначе от «Карт на приборах» (Google Карты). Waze поворотов не передаёт.',
 
     /* P5 HUD position */
     'MOVE': 'СДВИНУТЬ',
@@ -395,6 +395,7 @@ const RU = {
     'Step done. Steps left: {0}': 'Шаг пройден. Остались шаги: {0}',
     'steps left: {0}': 'остались шаги: {0}',
     'Step refused: {0}': 'Шаг отклонён: {0}',
+    'Step not shown: {0}': 'Шаг не показан: {0}',
     'The cluster theme holds this scene: turn it off on the main screen, then press Repeat step': 'Эту сцену держит тема приборов: выключите её на главном и нажмите «Повторить шаг»',
     'Maps on cluster holds this scene: close it, then press Repeat step': 'Эту сцену держат «Карты на приборах»: закройте их и нажмите «Повторить шаг»',
     'This scene is in use now: press Repeat step later': 'Эта сцена сейчас занята: нажмите «Повторить шаг» позже',
@@ -843,6 +844,10 @@ const PROBE_WHY = [
     [/heartbeat replies stop/, 'the cluster stopped answering'],
     [/pop-up/, 'a BMW message is on the HUD'],
     [/parked behind|not probed while it does/, 'BMW\'s own picture is there'],
+    // "slot 0x373 shows 0x1000400 (stock)" as a step ends (0.28.0): right after our own release the slot table still
+    // lists a picture there (on the F40 our own scene, taken for BMW's); a fixed cluster-render's "still shows 0x…
+    // (hud's own, leaving) after 3000 ms": our own scene still there when the step's time ran out
+    [/shows 0x[0-9a-f]+ \((stock|foreign|hud's own, leaving)\)/i, 'the place is still held by a picture'],
     [/denied/, 'skipped: it went wrong before'],
     [/target hud is not shown|no visible layer/, 'the HUD is not showing'],
     [/refused/, 'the car refused this place'],
@@ -862,6 +867,7 @@ Object.assign(RU, {
     'the cluster stopped answering': 'приборы перестали отвечать',
     'a BMW message is on the HUD': 'на HUD сообщение BMW',
     'BMW\'s own picture is there': 'там картинка BMW',
+    'the place is still held by a picture': 'место ещё занято картинкой',
     'skipped: it went wrong before': 'пропущено: раньше был сбой',
     'the HUD is not showing': 'HUD сейчас не показывается',
     'the car refused this place': 'машина не приняла это место',

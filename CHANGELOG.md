@@ -2,6 +2,56 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 15 2026
+
+- **Cat Clusters 0.28.0: the turn sign in Track's map window, the phone's map with its car whole, the HUD experiment
+  fixed.** What the F40's drive with Google Maps over CarPlay showed (no turn sign anywhere but inside the copy of the
+  centre screen, the phone's map in Track cut at the car, steps 8 and 10 of the HUD experiment refused for nothing):
+  - **A turn sign in Track's map window.** While the map window is open, its top-left corner shows the next turn
+    (`nav` widget at 712,192, 200x76, `"showWhen": "mapUp"`: the layer only hides and shows, the window still opens
+    without a rebuild): the arrow and the distance on a dark plate (`"plate": true`; a white arrow alone did not read
+    over the light blue map), never a street, lanes or "then" (`"brief": true`: BMW's own turn brings them, they are
+    left out). It shows while a route runs whatever «Подсказки поворотов» says: that is the HUD's setting, the cluster's
+    engine does not see it. Nothing while the window is shut, and BMW's event list is not asked
+    then. On the window's connection, class overlay, so over the hosted map; one more layer there (7 + 8 + 7 + 8),
+    119 KiB of pixel memory. The layout is made by `layouts/make_track.py` (outside this repository) as before.
+  - **A second source for the directions** (`shared/nav.js` `fromWoc` / `pick`, `shared/waze.js` `turnNow`): BMW's
+    guidance service first, as before (proven with Apple Maps over CarPlay; whether it lists Google Maps' turns on the
+    F40 is not known); while it lists none, Maps on cluster's own next turn from its status file (the fields `turn`,
+    `turn_exit_deg`, `turn_dist`, `turn_src`, `turn_age_ms` of its Dec 15 render: the turn CarPlay or Android Auto
+    hands it, or BMW's route box), only under 3 s old counting the file's own age, never while two phones claim a
+    route, the near-turns choice applied on the HUD, a kind it doesn't know as the "follow the route" dot. Its kinds map to the
+    HUD's own arrows (keep left / right as a fork, exits off a motorway, roundabouts by their exit angle, driven
+    anticlockwise as Maps on cluster draws them, arrivals as the flag); no street names come or go to the log. The
+    HUD's nav widget gets it too (the HUD engine reads the cluster engine's file, `wocPeer`). One log line when the
+    source changes. An older Maps on cluster without the fields gives none. The page's note under «Подсказки
+    поворотов» says so («Сначала от навигации BMW, иначе от «Карт на приборах» (Google Карты). Waze поворотов не
+    передаёт.»). Not yet checked on a car.
+  - **The phone's map in a low window, scaled** (`shared/hud.js` `_mapHostRect`): Track's 678x288 window showed the
+    phone's 1088x480 frame 1:1 (its part 290,66 678x288), and the phone's own arrow (the car, about 535,350) sat on the
+    bottom edge, cut. A window whose height at 0.785 fits the frame (Track, M) now shows a part of its own shape at
+    0.785, centred across the frame, the car at 75 % of its height: Track 864x367 at 112,75 (the car at 49 % / 75 %),
+    M 989x367 at 50,75. GT3, M view, Sport and Vector are exactly as before (their windows already show the car). The
+    copy of the centre screen is cropped by Maps on cluster and fills the window whole either way.
+  - **The HUD experiment:** a step that ended "slot 0x… shows 0x… (stock)" before anything showed (right after our HUD
+    left its slot the slot table still lists a picture there; on the F40 cluster-render took our own scene for BMW's
+    and ended steps 8 and 10 without asking the car) is still to do: «Шаг не показан: место ещё занято картинкой» and
+    «Повторить шаг» (cluster-render gets its own fix: it waits for our own scene to leave, and says "slot 0x… still
+    shows 0x… (hud's own, leaving)" if it has not left within the step's time, read the same way). Every step that ended with nothing on the HUD says «Шаг не
+    показан» and why (the car's own "not shown" is still an answer and the run goes on). The test picture has the
+    step's number big in each quarter, the quarters green, cyan, yellow and magenta (then the numbers in those colours
+    over the clear HUD), so a photo of any part of it, such as the small box of its bottom-left corner one slot showed,
+    says which step and which corner it was.
+  - **Checks:** `tools/nav_check.js` (new: the mapper for every kind, the distances and ages, the source choice, the
+    status file, the nav widget on an engine with the window open and shut, `_mapHostRect` for every theme with a map
+    window, Track's nav place, layers and `make_track.py`); `tools/page_check.js` (the new words, a step not shown, the
+    place still held, the probe picture); `tools/hud_fit_check.js` (its stub engine has `_wocTurn`).
+  - **Bench:** the fake Maps on cluster writes the turn fields (`bench/fake-waze.js`, from `<its folder>/turn.json`),
+    `POST /nav {"scenario": "woc" | "woc_roundabout"}` (the studio's «От «Карт»»): CarPlay guiding with BMW's list
+    empty and the turn only in Maps on cluster's file; both pages draw a stand-in phone map where cluster-render hosts
+    the map (the frame's part stretched over the window, under every layer), so a theme's window shows what the car
+    would.
+
 ## Dec 14 2026
 
 - **Cat Clusters 0.27.0: BMW's warnings in every cluster theme, six readouts in Track, the F40's own values, the

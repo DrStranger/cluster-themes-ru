@@ -10,6 +10,9 @@
  *   then run the bench with WAZE_STATUS=<dir>/status.json WAZE_CTL=<dir>/ctl.sock
  * Hosting (waze-on-cluster 0.14.5): with BENCH_HOST_LAYERS=1 the bench writes <dir>/hosted (1 or 0) as cluster-render's
  * "host" event says, and the status says "hosted": 1 while it is 1, as the real tool does once its map is in a theme.
+ * The next turn (the 2026-12-15 render's "turn", "turn_exit_deg", "turn_dist", "turn_src", "turn_age_ms"): from
+ * <dir>/turn.json { turn, exit_deg, from (m), since (ms), src } (bench/fake-nav.js "woc" writes it), the distance
+ * counting down 10 m a second, confirmed every write (age 150 ms); none without the file ("none", -1).
  * Bench only; never on the car.
  */
 const fs = require('fs');
@@ -28,8 +31,16 @@ try { fs.unlinkSync(sockPath); } catch (e) { /* none */ }
 
 function hosted() { try { return fs.readFileSync(path.join(dir, 'hosted'), 'utf8').trim() === '1'; } catch (e) { return false; } }
 let wasHosted = false;
+function turnFields() {
+    let t = null;
+    try { t = JSON.parse(fs.readFileSync(path.join(dir, 'turn.json'), 'utf8')); } catch (e) { t = null; }
+    if (!t || !t.turn) return { turn: 'none', turn_exit_deg: 0, turn_dist: '', turn_src: '', turn_age_ms: -1 };
+    const m = Math.max(0, (Number(t.from) || 0) - Math.floor((Date.now() - (Number(t.since) || Date.now())) / 1000) * 10);
+    return { turn: String(t.turn), turn_exit_deg: Number(t.exit_deg) || 0, turn_dist: m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m',
+        turn_src: String(t.src || 'carplay'), turn_age_ms: 150 };
+}
 function writeStatus() {
-    const s = { state, target, page: state === 'showing' ? 'Waze map, 15 frames/s' : null, reason: state === 'idle' ? 'Waiting for the phone\'s map' : null };
+    const s = Object.assign({ state, target, page: state === 'showing' ? 'Waze map, 15 frames/s' : null, reason: state === 'idle' ? 'Waiting for the phone\'s map' : null }, turnFields());
     const h = hosted();
     if (h) s.hosted = 1;
     if (h !== wasHosted) { wasHosted = h; log(h ? 'map hosted (status "hosted": 1)' : 'map on its own slot'); }

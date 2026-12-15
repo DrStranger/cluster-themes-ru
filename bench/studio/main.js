@@ -22,7 +22,7 @@ function hudCrop() {
   return { x, y, w: Math.max(1, Math.min(W - x, Math.round(1.107 * win.w))), h: Math.max(1, Math.min(H - y, Math.round(1.38 * win.h))) };
 }
 const MODES = [['comfort', 'Comfort'], ['sport', 'Sport'], ['eco', 'Eco']];
-const NAV = [['off', 'Нет'], ['turn', 'Поворот'], ['roundabout', 'Кольцо'], ['lanes', 'Полосы']];
+const NAV = [['off', 'Нет'], ['turn', 'Поворот'], ['roundabout', 'Кольцо'], ['lanes', 'Полосы'], ['woc', 'От «Карт»']];
 const ALERT = [['off', 'Нет'], ['amber', 'Жёлтое'], ['red', 'Красное'], ['both', 'Оба']];
 
 /** Everything the page knows, from the event stream and the API. */

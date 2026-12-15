@@ -19,6 +19,8 @@
  *     projectedGuidanceActive (guidanceState stays INACTIVE during CarPlay routes).
  * The interfaces are the ones jaimeen77's Cluster Redline reads (jaimeen77-cmyk/apps, MPL-2.0); none of its code
  * is used, the decoder is Redline's own, written from the replies a car sent.
+ * Second source (0.28.0, fromWoc / pick below): Maps on cluster's (waze-on-cluster's) own next turn from its status
+ * file, taken only while BMW's event list gives none and only fresh; never a street name.
  *
  * The object (null when there's nothing to show):
  *   { kind, dir, geom, exit, exitAngle, side, flag, stop, dist: '450', unit: 'm', road, lanes, unreliable, then, t, src }
@@ -36,6 +38,7 @@
  *   dangerous curves, school zones, placeholders (GAP / LOADING_INDICATOR).
  *   dist, unit: as the car formats them ('1' 'km', '450' 'm'); null when it gives none
  *   lanes: { lanes: [{ follow, others: [], hi, info }], rec, markers } or null
+ *   src: 'events' (the event list), 'dart' (BMW's own navigation) or 'woc' (Maps on cluster's, fromWoc; via: whose)
  *
  * Safety (all Redline's): a turn older than STALE_MS (3 s) isn't shown; a reply asked before the route ended or
  * changed hands is dropped; no arrow while two phones claim a route; a direction the car's catalog doesn't name is
@@ -493,6 +496,72 @@ function Tracker() {
 }
 
 /*
+ * The second source (Cat Clusters 0.28.0): Maps on cluster's own next turn, from its status file
+ * (/run/waze-on-cluster/status.json, about once a second; shared/waze.js reads it). waze-on-cluster takes it from the
+ * phone's own guidance (CarPlay's iAP2 route guidance hook, Android Auto's navigation status) or, failing that, from
+ * BMW's route box (the same guidance service as above), and writes no street names:
+ *   "turn": its kind on the control socket (none, straight, slight_left, left, sharp_left, slight_right, right,
+ *           sharp_right, uturn, uturn_right, keep_left, keep_right, exit_left, exit_right, roundabout, arrive,
+ *           arrive_left, arrive_right, other), "turn_exit_deg" (a roundabout's exit, degrees clockwise from straight on:
+ *           -90 left, 90 right, 180 back; its roundabouts are driven anticlockwise, as where traffic keeps right),
+ *   "turn_dist": the distance as shown ("200 m", "1.5 km"; "" none), "turn_src": carplay | aa | bmw | "",
+ *   "turn_age_ms": ms since the turn was last set or confirmed when the file was written (-1: none).
+ * Used by the nav widget only while BMW's event list gives it nothing, and only fresh (STALE_MS, Redline's rule): the
+ * turn of a route BMW's guidance doesn't list (Google Maps over CarPlay on an F40 is not proven to fill it).
+ */
+const WOC_KINDS = {
+    straight: { kind: 'turn', dir: 'STRAIGHT_ON' },
+    slight_left: { kind: 'turn', dir: 'SLIGHT_LEFT' }, left: { kind: 'turn', dir: 'LEFT' }, sharp_left: { kind: 'turn', dir: 'HARD_LEFT' },
+    slight_right: { kind: 'turn', dir: 'SLIGHT_RIGHT' }, right: { kind: 'turn', dir: 'RIGHT' }, sharp_right: { kind: 'turn', dir: 'HARD_RIGHT' },
+    // back over the left (traffic keeps right), back over the right (traffic keeps left)
+    uturn: { kind: 'turn', dir: 'UTURN_LEFT' }, uturn_right: { kind: 'turn', dir: 'UTURN_RIGHT' },
+    // a fork's branch, the other one dim (hud_nav.js forkOf), as waze-on-cluster's own card draws it
+    keep_left: { kind: 'branch', dir: 'FORK_LEFT' }, keep_right: { kind: 'branch', dir: 'FORK_RIGHT' },
+    // off a motorway, the motorway dim
+    exit_left: { kind: 'branch', dir: 'HIGHWAY_OUT_LEFT' }, exit_right: { kind: 'branch', dir: 'HIGHWAY_OUT_RIGHT' },
+    roundabout: { kind: 'roundabout' },
+    arrive: { kind: 'destination', dir: 'CENTER' }, arrive_left: { kind: 'destination', dir: 'LEFT' }, arrive_right: { kind: 'destination', dir: 'RIGHT' },
+};
+const WOC_UNITS = { km: 'km', m: 'm', mi: 'mi', yd: 'yd', ft: 'ft' };
+/** "200 m" / "1,5 km" / "½ mi" as { dist, unit, uk }; a text with no unit (or none) gives no distance, as distOf. */
+function wocDist(t) {
+    const s = typeof t === 'string' ? safeLog(t) : '';
+    const r = /^(\d[\d.,\s]*|[½¼¾]|\d+[½¼¾])\s*(km|m|mi|yd|ft)$/i.exec(s);
+    if (!r) return { dist: null, unit: null, uk: false };
+    const d = r[1].trim().replace(/^(\d*)([½¼¾])/, (x, n, fr) => (n || '0') + FRACTIONS[fr]);
+    const unit = WOC_UNITS[r[2].toLowerCase()];
+    return d && /\d/.test(d) && d.length <= 12 ? { dist: d, unit: unit, uk: unit === 'yd' } : { dist: null, unit: null, uk: false };
+}
+/**
+ * Maps on cluster's turn (its status fields, the file's write time at: ms) as this file's object, or null: none, a
+ * kind it doesn't name ("none", "", -1), or STALE_MS old by now (turn_age_ms plus the file's own age). A kind newer than
+ * this list is the "follow the route" dot, never a guessed arrow. src 'woc', via: whose turn it was (carplay, aa, bmw).
+ */
+function fromWoc(st, now, at) {
+    if (!isObj(st) || typeof st.turn !== 'string') return null;
+    const name = st.turn.trim().toLowerCase();
+    if (!name || name === 'none') return null;
+    const age0 = st.turn_age_ms;
+    if (typeof age0 !== 'number' || !isFinite(age0) || age0 < 0) return null;
+    const t = typeof now === 'number' ? now : Date.now();
+    const written = typeof at === 'number' && isFinite(at) ? Math.max(0, t - at) : 0;
+    const age = age0 + written;
+    if (age >= STALE_MS) return null;
+    const k = WOC_KINDS[name] || { kind: 'follow', dir: name.replace(/[^a-z0-9_]/g, '').slice(0, 24) || 'other' };
+    const d = wocDist(st.turn_dist);
+    const m = { kind: k.kind, dir: k.dir || null, geom: null, exit: null, exitAngle: null, side: null, flag: null, stop: null,
+        dist: d.dist, unit: d.unit, uk: d.uk, road: '', unreliable: false, dtd: null, lanes: null, then: null, t: t - age, src: 'woc',
+        via: typeof st.turn_src === 'string' ? st.turn_src.replace(/[^a-z]/gi, '').slice(0, 12) : '' };
+    if (m.kind === 'roundabout') {
+        const a = Number(st.turn_exit_deg);
+        m.exitAngle = isFinite(a) && a >= -360 && a <= 720 ? ((Math.round(a) % 360) + 360) % 360 : null;
+        m.side = 'right';
+    }
+    if (m.kind === 'destination') m.flag = true;
+    return m;
+}
+
+/*
  * The probe (from Redline's navlog.js, without its log file): the subscriptions, passive, and the event list asked
  * while a route runs.
  */
@@ -638,4 +707,22 @@ function start(ctx, log, opts) {
     };
 }
 
-module.exports = { start, probe, mono, Tracker, decodeEvent, decodeEvents, decodeLanes, decodeDart, thenOf, staleThen, straightOn, metres, describe, routingOf, STALE_MS, GIVE_WAY_MS, THEN_M };
+/**
+ * Which turn the nav widget shows: BMW's (view(): nav.js's own, first) or Maps on cluster's (fromWoc), mode 'route' /
+ * 'near' / 'off'. v: view()'s answer, woc: fromWoc()'s object or null. None while two phones claim a route (whose
+ * turn it is can't be told), with the directions off, or, in 'near', from 1 km on without lanes.
+ * Returns { show, from: 'bmw' | 'woc' | '' }.
+ */
+function pick(v, woc, mode) {
+    const own = v && v.show;
+    if (own) return { show: own, from: 'bmw' };
+    if (mode === 'off' || !woc || (v && v.mismatch)) return { show: null, from: '' };
+    if (mode === 'near') {
+        const d = metres(woc);
+        if (!woc.lanes && (d === null || d >= NEAR_M)) return { show: null, from: '' };
+    }
+    return { show: woc, from: 'woc' };
+}
+
+module.exports = { start, probe, mono, Tracker, decodeEvent, decodeEvents, decodeLanes, decodeDart, thenOf, staleThen, straightOn, metres, describe, routingOf,
+    fromWoc, wocDist, pick, STALE_MS, GIVE_WAY_MS, THEN_M, NEAR_M, WOC_KINDS };

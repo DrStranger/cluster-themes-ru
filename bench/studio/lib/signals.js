@@ -11,7 +11,7 @@ const KEYS = ['rpm', 'speed', 'gear', 'gLat', 'gLong', 'oil', 'coolant', 'boost'
 // a scenario's "signals" leaves these to its music and alert toggles
 const TOGGLE_ONLY = /^(media|cc|wbk)/;
 
-const NAV = ['off', 'turn', 'roundabout', 'lanes', 'then', 'uturn'];
+const NAV = ['off', 'turn', 'roundabout', 'lanes', 'then', 'uturn', 'woc', 'woc_roundabout'];
 const ALERT = ['off', 'amber', 'red', 'both'];
 const DRIVE = { comfort: 4, sport: 1, eco: 7 };          // FES actualValueModeDrivingExperience wire numbers
 const DRIVE_OF = { 4: 'comfort', 1: 'sport', 7: 'eco' };

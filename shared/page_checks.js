@@ -191,6 +191,8 @@ function statusText(st) {
         case 'refused':
             if (st.need && NEED[st.need]) return NEED[st.need]();
             return L('Step refused: {0}', PT.probeWhy(st.why)) + (left ? ' · ' + L('steps left: {0}', left) : '');
+        // the step ended with nothing on the HUD (0.28.0): said so, and why; one still to do has "Повторить шаг"
+        case 'notShown': return L('Step not shown: {0}', PT.probeWhy(st.why)) + (left ? ' · ' + L('steps left: {0}', left) : '');
         case 'stopped': return st.action === 'repeat' ? L('Stopped: press Repeat step') : L('Stopped');
         case 'done': return L('All steps done, thank you!');
         default: return '';

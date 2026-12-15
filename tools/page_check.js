@@ -41,6 +41,8 @@
  * display_gone sequence from cluster-render drives it (one question before the first probe, the test picture's layer,
  * a refusal for now asked again, hud_probe_end on Stop, out of P and on leaving the view; "Повторить шаг" after a step
  * that came to no answer, "Пропустить шаг", a scene in use, "К шагу N", all done only once every step has an answer;
+ * 0.28.0: «Шаг не показан» and why for a step that ended with nothing shown, "shows 0x… (stock)" before the picture
+ * showed kept to do (the place still held), the probe picture's big step numbers and coloured quarters;
  * hud_probe 0 and a connection not up are not "update"); calibration gives the theme keys back (Remove, and leaving it
  * with the arrows, the gallery, the switch); the mirror test runs again; "Не напоминать" takes T1 / T2
  * away; the tasks T1-T4 open their views; the page language switches on the fly; looking through every view changes no
@@ -717,7 +719,7 @@ function clip(x, n) { n = n || 70; x = String(x); return x.length > n ? x.slice(
 function optionLabels(key) { const s = APP_JSON.settings.find((x) => x.key === key); return s ? (s.options || []).map((o) => String(o[1])) : []; }
 const THEME_NAMES = optionLabels('c_hudLayout').concat(optionLabels('h_hudLayout')).filter((n) => !/[()]/.test(n) && !/calibration/i.test(n));
 const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
-    'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'Apple', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
+    'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'Apple', 'Google', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
     'COMFORT', 'SPORT PLUS', 'SPORT+', 'SPORT', 'ECO PRO', 'HYBRID', 'ELECTRIC', 'HUD', 'BMW', 'ALPINA', 'PHEV', 'English', 'DEMO',
     'M135i', 'F40', 'M8', 'M3', 'M5', 'M235i', 'X3 M40i', 'B48', 'B58', 'xDrive', 'Retro 80s', '80s', 'UTC', 'psi', 'dpi', 'mph', 'lb-ft', 'hp', 'g', 'X', 'Z', 'i', 'M', 'P', 'D', 'S',
 ]).sort((a, b) => b.length - a.length);
@@ -927,7 +929,8 @@ const EXPECT = {
     more: [/Темы по режимам/, /Датчики в темах/, /Вид приборов/, /Вид HUD/, /HUD: положение/, /Предупреждения и лампы/, /G-метр/, /Машина и единицы/, /(^| )Демо( |$)/, /Проверки/, /Все настройки списком/],
     p1: [/Менять тему с режимом езды/, /COMFORT/, /SPORT/, /ECO PRO/],
     p3: [/Шильдик/, /Карта в теме/, /Ночью темнее/, /Показывать наддув/, /Предупреждения BMW внутри темы/, /Не закрывать нижнюю полосу BMW/, /Праздничное оформление/],
-    p4: [/Цвета/, /Часы/, /Температура масла/, /Температура охлаждающей жидкости/, /Наддув/, /Подсказки поворотов/],
+    // 0.28.0: the directions' note names both sources (BMW's guidance, else Maps on cluster's own turn)
+    p4: [/Цвета/, /Часы/, /Температура масла/, /Температура охлаждающей жидкости/, /Наддув/, /Подсказки поворотов/, /Сначала от навигации BMW, иначе от «Карт на приборах»/],
     p5: [/Размер/, /По центру/],
     p6: [/МИГАТЬ КРАСНЫМ, ЕСЛИ ВЫШЕ/i, /ЛАМПЫ ПЕРЕКЛЮЧЕНИЯ/i, /Отсечка/, /Беречь холодный мотор/, /Проверить лампы/],
     p7: [/Шкала/, /След/, /Поменять лево и право/, /Торможение сверху/, /Сбросить/],
@@ -1553,7 +1556,7 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.27.0', 'app.json: version 0.27.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.28.0', 'app.json: version 0.28.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
     const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
     const notListed = want.filter((f) => shared.indexOf(f) < 0);
@@ -1869,6 +1872,115 @@ async function probeScenes() {
     checkFrame(s, { view: 'p10', state: 'probe all done' });
 }
 
+/**
+ * 0.28.0: a step that ended with nothing on the HUD says «Шаг не показан» and why. "slot 0x… shows 0x… (stock)" before
+ * the picture ever showed (on the F40 cluster-render's own scene still listed right after our release, steps 8 and 10 of
+ * 14.12) is «место ещё занято картинкой» and the step stays to do («Повторить шаг»); the car's "not shown" is an answer
+ * (the next step); the same words after the picture showed are a cut, an answer too.
+ */
+async function probeHeld() {
+    const T = 'probe step not shown';
+    const w = await makeWorld({ name: 'probe held', lang: 'ru', hud: '480x240', probe: 1 });
+    if (!w.page) return;
+    setDrive(w, 'P', 0);
+    let s = await open(w, 'p10');
+    const pressNext = async () => {
+        s = await frame(w);
+        const i = s.keys.indexOf('confirm:yes');
+        if (i >= 0) s = await pressAt(w, s, i);
+        s = await press(w, s, NEXT);
+        const j = s.keys.indexOf('confirm:yes');
+        if (j >= 0) s = await pressAt(w, s, j);
+    };
+    const line = () => clip(s.all.filter((x) => /Шаг|Жду|место|машина|Остались|Остановлено/.test(x)).join(' / '), 200);
+    await pressNext();          // the reference (no probe, 12 s): to its end
+    for (let i = 0; i < 52; i++) await clock.tick(250);
+    await pressNext();
+    let op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    if (!op) { fail(T, 'no probe asked: ' + line()); return; }
+    const pair = pairOf(op.m), n = w.page.probe.state().step;
+    toClient(op.c, stepEv(op, 'moving', { left_ms: 13000 })); await clock.tick(300);
+    s = await endBack(w, op, 'not_shown', 'slot 0x' + op.m.slot.toString(16) + ' shows 0x1000400 (stock)');
+    ok(s.has(/^Шаг не показан: место ещё занято картинкой$/), T + ': "shows 0x1000400 (stock)" before anything showed: "Шаг не показан: место ещё занято картинкой"', line());
+    ok(s.label(find(s, NEXT)) === 'Повторить шаг' && w.page.probe.res[n - 1] === 'open', T + ': there the step stays to do: "Повторить шаг" (not an answer)',
+        s.label(find(s, NEXT)) + ', ' + w.page.probe.res[n - 1]);
+    checkFrame(s, { view: 'p10', state: 'probe step held' });
+    await pressNext();
+    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    ok(op && pairOf(op.m) === pair, T + ': "Повторить шаг" asks for the same slot and scene again', op ? pairOf(op.m) : 'nothing');
+    if (!op) return;
+    // a fixed cluster-render: our own scene still leaving when the step's time ran out: still held, still to do
+    toClient(op.c, stepEv(op, 'moving', { left_ms: 13000 })); await clock.tick(300);
+    s = await endBack(w, op, 'not_shown', 'slot 0x' + op.m.slot.toString(16) + ' still shows 0x1000400 (hud\'s own, leaving) after 3000 ms');
+    ok(s.has(/^Шаг не показан: место ещё занято картинкой$/) && s.label(find(s, NEXT)) === 'Повторить шаг' && w.page.probe.res[n - 1] === 'open',
+        T + ': "still shows 0x1000400 (hud\'s own, leaving)": the place still held, the step still to do', line() + ', ' + w.page.probe.res[n - 1]);
+    await pressNext();
+    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    ok(op && pairOf(op.m) === pair, T + ': "Повторить шаг" again: the same slot and scene', op ? pairOf(op.m) : 'nothing');
+    if (!op) return;
+    s = await shown(w, op);
+    s = await endBack(w, op, 'shown', 'its 13000 ms are over');
+    ok(s.has(/Шаг пройден/) && w.page.probe.res[n - 1] === 'shown', T + ': asked again, it showed: "Шаг пройден"', line());
+    // the car's own "not shown": an answer, the run goes on
+    await pressNext();
+    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    if (!op) { fail(T, 'no next probe: ' + line()); return; }
+    const n2 = w.page.probe.state().step;
+    toClient(op.c, stepEv(op, 'moving', { left_ms: 13000 })); await clock.tick(300);
+    toClient(op.c, stepEv(op, 'asking', { left_ms: 12700 })); await clock.tick(300);
+    s = await endBack(w, op, 'not_shown', 'slot 0x' + op.m.slot.toString(16) + ' was not enabled within 3000 ms');
+    ok(s.has(/^Шаг не показан: машина её не показала$/) && s.label(find(s, NEXT)) === 'Следующий' && w.page.probe.res[n2 - 1] === 'notShown',
+        T + ': the car did not show it: "Шаг не показан: машина её не показала", an answer ("Следующий")', line() + ' / ' + s.label(find(s, NEXT)));
+    checkFrame(s, { view: 'p10', state: 'probe step not shown' });
+    // shown, then a picture in the slot: a cut (the driver saw it), not "не показан"
+    await pressNext();
+    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
+    if (!op) { fail(T, 'no third probe: ' + line()); return; }
+    const n3 = w.page.probe.state().step;
+    s = await shown(w, op);
+    s = await endBack(w, op, 'cut_short', 'slot 0x' + op.m.slot.toString(16) + ' shows 0x1000210 (stock)');
+    ok(!s.has(/Шаг не показан/) && s.has(/место ещё занято картинкой/) && w.page.probe.res[n3 - 1] === 'cut', T + ': shown, then cut by a picture in the slot: an answer (cut), not "Шаг не показан"',
+        line() + ', ' + w.page.probe.res[n3 - 1]);
+    // "not probed while it does" is still "там картинка BMW" (a for-now refusal), not the new words
+    ok(PAGE_TEXT.probeWhy('slot 0x350 shows 0x1000c01 (stock): not probed while it does') === 'там картинка BMW' &&
+        PAGE_TEXT.probeWhy('slot 0x373 shows 0x1000400 (foreign)') === 'место ещё занято картинкой' &&
+        PAGE_TEXT.probeWhy('slot 0x373 still shows 0x1000400 (hud\'s own, leaving) after 3000 ms') === 'место ещё занято картинкой',
+        T + ': probeWhy: BMW\'s picture before a probe, the place still held as a step ends (also our own scene still leaving)');
+}
+
+/** The probe's picture (HudProbe.paint): the step's number big in each quarter (A, C), the quarters coloured (A). */
+function probePicture() {
+    const T = 'probe picture';
+    let HudProbe;
+    try { HudProbe = require(path.join(SHARED, 'hud_probe.js')); } catch (e) { fail(T, e.message); return; }
+    const QC = [[0, 255, 0], [0, 255, 255], [255, 255, 0], [255, 0, 255]];
+    [[480, 240], [800, 480]].forEach((sz) => {
+        const W = sz[0], H = sz[1], hw = Math.floor(W / 2), hh = Math.floor(H / 2);
+        const qs = [[0, 0], [hw, 0], [0, hh], [hw, hh]];
+        const px = (b, x, y) => { const o = (y * W + x) * 4; return [b[o], b[o + 1], b[o + 2], b[o + 3]]; };
+        const count = (b, q, pred) => { let k = 0; for (let y = q[1] + 6; y < q[1] + hh - 6; y++) for (let x = q[0] + 6; x < q[0] + hw - 6; x++) if (pred(px(b, x, y))) k++; return k; };
+        // how tall the number's ink is in a quarter, as a share of the quarter's height
+        const tall = (b, q, pred) => { let y0 = -1, y1 = -1; for (let y = q[1] + 6; y < q[1] + hh - 6; y++) for (let x = q[0] + 6; x < q[0] + hw - 6; x++) if (pred(px(b, x, y))) { if (y0 < 0) y0 = y; y1 = y; } return y0 < 0 ? 0 : (y1 - y0 + 1) / hh; };
+        ['7', '12'].forEach((n) => {
+            const a = HudProbe.paint('A', Number(n), W, H), c = HudProbe.paint('C', Number(n), W, H), bk = HudProbe.paint('B', Number(n), W, H), pr = HudProbe.paint('P', Number(n), W, H);
+            const where = W + 'x' + H + ' step ' + n;
+            const colOk = qs.every((q, i) => J(px(a, q[0] + 10, q[1] + 10).slice(0, 3)) === J(QC[i]));
+            const digitsA = qs.map((q) => tall(a, q, (p) => p[0] < 30 && p[1] < 30 && p[2] < 30 && p[3] === 255));
+            ok(colOk && digitsA.every((f) => f > 0.4), T + ' ' + where + ': A: the quarters green, cyan, yellow, magenta, the number black in each, over 40 % of its height', digitsA.map((f) => (f * 100).toFixed(0) + ' %').join(' '));
+            const digitsC = qs.map((q, i) => tall(c, q, (p) => p[3] > 200 && J(p.slice(0, 3)) === J(QC[i])));
+            const clear = J(px(c, hw / 2, 12)) === J([0, 0, 0, 0]);
+            ok(clear && digitsC.every((f) => f > 0.4), T + ' ' + where + ': C: see-through, the number as big in each quarter in its colour', digitsC.map((f) => (f * 100).toFixed(0) + ' %').join(' '));
+            // the number stays inside its quarter (none crosses into the next one: the middle lines are clear)
+            const crossA = []; for (let y = 6; y < H - 6; y++) { const p = px(c, hw, y); if (p[3] > 0) crossA.push(y); }
+            ok(!crossA.length, T + ' ' + where + ': the numbers stay in their quarters', crossA.length + ' px on the middle line');
+            const whiteB = qs.slice(0, 1).concat(qs.slice(2)).map((q) => count(bk, q, (p) => p[0] > 30 || p[1] > 30 || p[2] > 30));
+            ok(whiteB.every((k) => k === 0) && count(bk, qs[1], (p) => p[0] > 200) > 0, T + ' ' + where + ': B: black, the number small top right only', J(whiteB));
+            const mid = (b, q) => { let k = 0; for (let y = q[1] + (hh >> 2); y < q[1] + 3 * (hh >> 2); y++) for (let x = q[0] + (hw >> 2); x < q[0] + 3 * (hw >> 2); x++) if (px(b, x, y)[3] > 0) k++; return k; };
+            ok(qs.every((q) => mid(pr, q) === 0) && qs.every((q) => mid(c, q) > 0), T + ' ' + where + ': P (before "shown"): the frame and the small number only, no big numbers');
+        });
+    });
+}
+
 /** Block A: the mirror test runs again once one finished (a spoilt run, a new helper); a status file that cannot be read
  *  is said (the helper's line), with the button there; not installed: no button. */
 async function mirrorButton() {
@@ -1989,6 +2101,8 @@ async function main() {
     try { await languageSwitch(); } catch (e) { fail('the page language', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await probePanel(); } catch (e) { fail('probe panel', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await probeScenes(); } catch (e) { fail('probe run to the end', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await probeHeld(); } catch (e) { fail('probe step not shown', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { probePicture(); } catch (e) { fail('probe picture', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await mirrorButton(); } catch (e) { fail('mirror test', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await noRemind(); } catch (e) { fail('Не напоминать', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await demoButtons(); } catch (e) { fail('Демо', e.stack.split('\n').slice(0, 3).join(' | ')); }

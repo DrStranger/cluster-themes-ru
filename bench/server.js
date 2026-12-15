@@ -40,7 +40,8 @@
  * - BENCH_HOST_LAYERS=1: the hello says host_layers 1 and the bench takes "host" with "into" and "unhost" (PROTOCOL.md
  *   "Hosting from layers", cluster-render 0.8.2): a host is live while a layer of its connection is drawn over its rect,
  *   and the bench sends the "hosting" and "host" events. With WAZE_STATUS set it writes "hosted" (1 or 0) next to that
- *   status file, so bench/fake-waze.js says "hosted": 1 like waze-on-cluster 0.14.5 does. The page doesn't draw the map.
+ *   status file, so bench/fake-waze.js says "hosted": 1 like waze-on-cluster 0.14.5 does. The pages draw a stand-in
+ *   phone map in the hosted rect while the fake shows its map (0.28.0: the scene's bmw.map, phoneMap).
  *
  * - BENCH_HUD_PROBE=1: the hello says hud_probe 1 and the HUD's probe range, and the bench takes hud_probe and
  *   hud_probe_end (PROTOCOL.md "Probing the HUD's slots", DrStranger/idrive7-cluster) as a parked car would answer them:
@@ -273,8 +274,25 @@ function bmwState() {
     const v = (state.signals && state.signals.mode === 'manual' && state.signals.values) || {};
     const cc = Array.isArray(v.ccNumbers) ? v.ccNumbers.filter((n) => n > 0 && n < 65534) : [];
     const wbk = v.wbk === 1 || v.wbk === 2 ? (v.wbk === 2 ? 'warning' : 'pre-warning') : '';
-    return { popup: cc, warning: wbk };
+    return { popup: cc, warning: wbk, map: phoneMap() };
 }
+/**
+ * The phone's map where cluster-render hosts it (0.28.0): { into, x, y, w, h, src_x, src_y, src_w, src_h } while our
+ * host is live and the fake Waze on Cluster shows its map, else null. The pages draw a stand-in phone map there (the
+ * 1088x480 frame's src part stretched over the rect), under every layer, so a theme's window shows what the car would.
+ */
+function phoneMap() {
+    const h = mapHost;
+    if (!h || h.state !== 'live' || !process.env.WAZE_STATUS) return null;
+    let showing = false;
+    try { showing = JSON.parse(fs.readFileSync(process.env.WAZE_STATUS, 'utf8')).state === 'showing'; } catch (e) { showing = false; }
+    if (!showing) return null;
+    const m = h.m;
+    return { into: m.into, x: m.x, y: m.y, w: m.w, h: m.h, src_x: m.src_x || 0, src_y: m.src_y || 0, src_w: m.src_w || 1088, src_h: m.src_h || 480 };
+}
+// the stand-in map comes and goes with the fake's state: the scene again when it changed
+let phoneMapKey = '';
+setInterval(() => { const k = JSON.stringify(phoneMap()); if (k !== phoneMapKey) { phoneMapKey = k; sceneChanged(); } }, 1000).unref();
 function overCap() { return Array.from(layers.values()).filter((l) => l.state === 'waiting').length; }
 function sceneMeta() {
     return Array.from(layers.values()).map((l) => ({

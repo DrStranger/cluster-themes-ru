@@ -24,9 +24,11 @@
  * knows whether 1-9 found nothing.
  *
  * The pattern: one image layer of ours on the HUD engine's connection (target hud, the whole HUD, class alert, z
- * 1000, exclusive: what is under it hides), by time from "shown": A 4 s opaque bright green with a 4 px white frame
- * (where does the scene land), B 4 s opaque black (black emits nothing on a HUD: if BMW's speed vanishes, ours is above
- * it), C to the end transparent, the frame only; the step's number top right in each. Before "shown" only the frame.
+ * 1000, exclusive: what is under it hides), by time from "shown": A 4 s opaque bright quarters (green, cyan, yellow,
+ * magenta) with a 4 px white frame (where does the scene land, which corner of it), B 4 s opaque black (black emits
+ * nothing on a HUD: if BMW's speed vanishes, ours is above it), C to the end transparent, the frame only. The step's
+ * number big in each quarter in A and C (0.28.0: a photo of any part says its step), small top right in B. Before
+ * "shown" (P) only the frame and the number small top right.
  *
  * Gate (the service cannot see the gear or the speed: parked 1 says we did): gear P (the HUD engine's car data, the
  * car's own, never the demo's) and standing still (kit/runtime/parked.js on the engine's signal hub, and the engine's
@@ -41,7 +43,9 @@
  *
  * What each step came to: 'shown' (the driver judged it), 'notShown' (the car did not show it in that slot: an answer
  * too), 'skipped' (refused for this slot or id), or 'open' (stopped, cut short, the car moved, no link, no answer, a
- * "for now" refusal that lasted, a scene in use). Next repeats an open step (action 'repeat'), goes on after a settled
+ * "for now" refusal that lasted, a scene in use, the place still held by a picture right after our release: "slot
+ * 0x373 shows 0x1000400 (stock)" before anything showed). A step that ended with nothing shown has the status
+ * 'notShown' (the page: «Шаг не показан» and why), whatever it came to. Next repeats an open step (action 'repeat'), goes on after a settled
  * one, and after the last step to the first one still to do ('goto'); skip() leaves an open step for later. All steps
  * done (none open or not run): status 'done', onDone (the page's T2 goes), and Next starts again ('restart').
  * Plain Node 8 (the car's 8.16.2).
@@ -76,6 +80,12 @@ const FOR_GOOD = [/iDrive 7's/, /hud_probe is 0/, /no hud target/, /no HUD slots
     /off until cluster-render restarts/, /probe memory/];
 // an end with no picture that says nothing of the slot (the moment's, or ours): the step is still to do
 const NOT_THE_SLOT = /pop-up|parked behind|heartbeat|client is gone|disconnected|ended by the client|asked for again|stopping|layers on hud|wants|wanting/;
+// ... and, before the picture ever showed, "slot 0x373 shows 0x1000400 (stock)": right after our own release the slot
+// table still lists a picture there (on the F40, 14.12, steps 8 and 10: our own scene, which cluster-render took for
+// BMW's and ended the step without asking the car). The place is still held: still to do, "Повторить шаг" (0.28.0).
+// A cluster-render with the fix waits for our own scene to leave, and if it doesn't within the step's time says
+// "slot 0x373 still shows 0x1000400 (hud's own, leaving) after 3000 ms": the same, still held
+const STILL_HELD = /shows 0x[0-9a-f]+ \((?:stock|foreign|hud's own, leaving)\)(?!: not probed)/i;
 const SETTLED = { shown: true, cut: true, notShown: true, skipped: true };
 
 const hex = (n) => '0x' + Number(n).toString(16);
@@ -310,7 +320,7 @@ class HudProbe {
             this._draw('A');
         } else {
             this.status = 'prep';
-            this._draw('C');      // ours on the HUD first: a probe needs a visible layer of the client on hud
+            this._draw('P');      // ours on the HUD first: a probe needs a visible layer of the client on hud
         }
         this._timer(true);
         this._tick();
@@ -394,7 +404,7 @@ class HudProbe {
         const now = Date.now();
         if (ev.state === 'moving' || ev.state === 'asking') {
             r.state = ev.state; this.status = 'moving'; this.why = '';
-            this._draw('C');
+            this._draw('P');
         } else if (ev.state === 'shown') {
             r.state = 'shown'; r.shownAt = now; r.left = Number(ev.left_ms) || 0; r.leftAt = now;
             this.status = 'shown';
@@ -402,11 +412,14 @@ class HudProbe {
         } else if (ev.state === 'ended') {
             r.state = 'ended'; r.endedAt = now; r.result = ev.result; r.reason = ev.reason || '';
             this._draw(null);
-            this.status = ev.result === 'shown' ? 'stepDone' : ev.reason === 'ended by the client' ? 'stopped' : 'refused';
+            // never on the HUD this step: "Шаг не показан" and why (the page), not "refused"
+            const unshown = ev.result === 'not_shown' || (ev.result !== 'shown' && !r.shownAt);
+            this.status = ev.result === 'shown' ? 'stepDone' : ev.reason === 'ended by the client' ? 'stopped' : unshown ? 'notShown' : 'refused';
             this.why = ev.result === 'shown' ? '' : r.reason;
             // what the step came to: a picture the driver judged; none, or cut short, for the moment's reasons (a pop-up,
-            // BMW's content, the link, ours): still to do; else the car's answer for this slot
-            this._settle(r.n, ev.result === 'shown' ? 'shown' : NOT_THE_SLOT.test(r.reason) ? 'open' : ev.result === 'cut_short' ? 'cut' : 'notShown');
+            // BMW's content, the link, ours, the place still held by a picture): still to do; else the car's answer
+            const held = unshown && STILL_HELD.test(r.reason);
+            this._settle(r.n, ev.result === 'shown' ? 'shown' : NOT_THE_SLOT.test(r.reason) || held ? 'open' : ev.result === 'cut_short' ? 'cut' : 'notShown');
             if (this._allSettled()) this.status = 'done';
         } else if (ev.state === 'back') {
             if (r.state === 'ended') { this._done(); return; }
@@ -422,7 +435,7 @@ class HudProbe {
         this.run = null;
         this._draw(null);
         this._timer(false);
-        if (r && this.status !== 'refused' && this.status !== 'stopped' && this.status !== 'done') this.status = 'stepDone';
+        if (r && this.status !== 'refused' && this.status !== 'notShown' && this.status !== 'stopped' && this.status !== 'done') this.status = 'stepDone';
         if (r && this._allSettled()) this.status = 'done';
         this._changed();
     }
@@ -462,7 +475,7 @@ class HudProbe {
     }
 
     /* ---------------- the pattern on the HUD ---------------- */
-    /** phase 'A' green, 'B' black, 'C' the frame only; null: none. */
+    /** phase 'A' the bright quarters, 'B' black, 'C' the frame and the numbers, 'P' (before "shown") the frame only; null: none. */
     _draw(phase) {
         const c = this.c;
         if (!c || !Canvas) return;
@@ -485,10 +498,19 @@ class HudProbe {
         this.drawn = phase + ':' + n + ':' + key;
     }
 
-    /** The pattern as straight RGBA (w x h x 4 bytes). */
+    /**
+     * The pattern as straight RGBA (w x h x 4 bytes). A: four bright quarters (top left green, top right cyan, bottom
+     * left yellow, bottom right magenta), each with the step's number big in black, so a photo of any part of the scene
+     * a slot shows (on the F40 one slot showed a small box of its bottom left corner) says the step and which corner
+     * it is (0.28.0); B: black, the number small top right (black emits nothing: does BMW's speed vanish?); C: the
+     * white frame, the number big in each quarter in its quarter's colour; P (before "shown"): the frame, the number
+     * small top right.
+     */
     static paint(phase, n, w, h) {
         const cv = new Canvas(w, h);
-        if (phase === 'A') cv.clear('#00ff00');
+        const hw = Math.floor(w / 2), hh = Math.floor(h / 2);
+        const quarters = [[0, 0, '#00ff00'], [hw, 0, '#00ffff'], [0, hh, '#ffff00'], [hw, hh, '#ff00ff']];
+        if (phase === 'A') { cv.clear([0, 0, 0, 255]); quarters.forEach((q) => cv.fillRect(q[0], q[1], (q[0] ? w - hw : hw), (q[1] ? h - hh : hh), q[2])); }
         else if (phase === 'B') cv.clear('#000000');
         else cv.clear([0, 0, 0, 0]);
         if (phase !== 'B') {
@@ -496,8 +518,15 @@ class HudProbe {
             cv.fillRect(0, 0, w, f, white); cv.fillRect(0, h - f, w, f, white);
             cv.fillRect(0, 0, f, h, white); cv.fillRect(w - f, 0, f, h, white);
         }
+        if (phase === 'A' || phase === 'C') {
+            // the step's number in each quarter, as big as the quarter takes (two digits included)
+            const big = Math.max(12, Math.round(Math.min(hh * 0.62, hw * 0.5)));
+            quarters.forEach((q) => cv.text(String(n), q[0] + hw / 2, q[1] + hh / 2 + big * 0.36, big, phase === 'A' ? '#000000' : q[2],
+                { align: 'center', font: 'bold', literal: true }));
+            return Buffer.from(cv.d.buffer, cv.d.byteOffset, cv.d.byteLength);
+        }
         const size = Math.round(h / (phase === 'B' ? 10 : 7));
-        cv.text(String(n), w - 14, 10 + size, size, phase === 'A' ? '#000000' : '#ffffff', { align: 'right', font: 'bold', literal: true });
+        cv.text(String(n), w - 14, 10 + size, size, '#ffffff', { align: 'right', font: 'bold', literal: true });
         return Buffer.from(cv.d.buffer, cv.d.byteOffset, cv.d.byteLength);
     }
 

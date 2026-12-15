@@ -394,7 +394,8 @@ function units() {
     // nav "nearOnly": asks the directions with 'near' while the setting says 'route' (and as they are otherwise)
     const asked = [];
     const navOf = (w, mode) => {
-        const fake = { theme: { name: 'classic', fg: [255, 255, 255, 255] }, _navMods: HudApp.prototype._navMods, _navMode: () => mode,
+        // (no Maps on cluster here: _wocTurn finds no waze.js and gives none, 0.28.0)
+        const fake = { theme: { name: 'classic', fg: [255, 255, 255, 255] }, _navMods: HudApp.prototype._navMods, _navMode: () => mode, _wocTurn: HudApp.prototype._wocTurn,
             _navSource: () => ({ view: (m) => { asked.push(m); return { show: null, giveWay: false }; } }) };
         const x = { w, cv: null, c: { pixels: () => {} }, ref: 1, last: null, lastPaint: 0, px: null };
         HudApp.prototype._navCreate.call(Object.assign({}, fake, { _navSource: () => null }), x);
