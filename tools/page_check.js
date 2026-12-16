@@ -53,7 +53,9 @@
  * "Отправить сейчас" / "Подключить заново", "Стереть всё" and "Отключить от сервера" asked first, parked only for the
  * server's address, each answer of the head unit's keyboard (a scripted ctx.spell), rec.pageOpen as the view opens,
  * leaves, hides and shows, nothing written on open or leave, never the key or a position drawn or logged, and a
- * page_recorder.js that does not load (its tile says so; the page goes on). Each view is drawn in its key states too (en and ru, GPU and software
+ * page_recorder.js that does not load (its tile says so; the page goes on). 0.29.1: every map code waze.js gives has its
+ * own word; the real waze.js fed a status whose reason is "Stream lost" says «карта телефона потеряна — переподключите
+ * телефон» on the main screen, and the developer details add "· HUD map: <hud_state> <hud_why> (<hud_reason>)". Each view is drawn in its key states too (en and ru, GPU and software
  * path, 800x480 and 480x240): on / off, by drive mode, an engine missing, cluster-render missing or connecting, the
  * screen or the HUD taken, the car off, a fault, the demo and BMW's warnings demo (playing, its step, each reason it
  * can't start, stopped by a real warning; one demo at a time through the two buttons), the tasks, every map code, the PHEV modes, every sensor
@@ -1326,7 +1328,7 @@ async function calibrationKeys() {
 
 /* ---------------- states of the main screen (spec 3.1, 3.2) ---------------- */
 
-const WAZE_CODES = ['off', 'notRunning', 'unsupported', 'wazeOff', 'waitCluster', 'update', 'updateWaze', 'busy', 'noLink', 'moving', 'showing', 'other', 'waitTheme', 'waitDraw', 'waiting', 'waitMap', 'frozen', 'error'];
+const WAZE_CODES = ['off', 'notRunning', 'unsupported', 'wazeOff', 'waitCluster', 'update', 'updateWaze', 'busy', 'noLink', 'moving', 'showing', 'other', 'waitTheme', 'waitDraw', 'waiting', 'waitMap', 'streamLost', 'frozen', 'error'];
 function eng(w, id) { const e = w.engines.find((x) => x.id === id); return e && e.hud; }
 
 async function states(lang) {
@@ -1591,6 +1593,15 @@ function dictionary(PT) {
         const bad = WAZE_CODES.filter((c) => { const r = call(PT.wazeText, [c]); return !r || latinLeft(r) || /throws/.test(r); }).map((c) => c + ' -> ' + call(PT.wazeText, [c]));
         const nw = call(PT.wazeText, ['noWindow', 'Minimal']);
         ok(!bad.length && /Minimal/.test(nw) && !latinLeft(nw), 'check 10: wazeText() has Russian for all ' + WAZE_CODES.length + ' map codes and "no window"', bad.concat(['noWindow -> ' + nw]).join(', '));
+        // every code waze.js can give (its source's "code: '...'") is in that list and has a word of its own, not the fallback
+        let src = '';
+        try { src = fs.readFileSync(path.join(SHARED, 'waze.js'), 'utf8'); } catch (e) { src = ''; }
+        const codes = Array.from(new Set((src.match(/\bcode: '[A-Za-z]+'/g) || []).map((x) => x.slice(7, -1))));
+        const W = PT.WAZE || {};
+        const lost = codes.filter((c) => WAZE_CODES.indexOf(c) < 0 || !Object.prototype.hasOwnProperty.call(W, c));
+        ok(codes.length >= 10 && !lost.length, 'check 10: every map code waze.js gives (' + codes.length + ') has its own word in page_text WAZE and a main-screen state here', lost.join(', ') || codes.join(' '));
+        const sl = call(PT.wazeText, ['streamLost']);
+        ok(sl === 'карта телефона потеряна — переподключите телефон', 'check 10: streamLost in Russian: «карта телефона потеряна — переподключите телефон» (plan 3)', sl);
     }
     if (fn('zoneName')) {
         const tzs = APP_JSON.settings.find((x) => x.key === 'timeZone');
@@ -1694,7 +1705,7 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.29.0', 'app.json: version 0.29.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.29.1', 'app.json: version 0.29.1', APP_JSON.version);
     const shared = APP_JSON.shared || [];
     const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js', 'page_recorder.js',
         'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
@@ -2621,6 +2632,49 @@ async function recorderDocs() {
     dispose(w);
 }
 
+/**
+ * 0.29.1: the real waze.js on the cluster engine, fed Maps on cluster's status as it was on the owner's night of Dec 16
+ * (the service restarted in the middle of the phone's stream: "Stream lost", the HUD map gone): the main screen and the
+ * map's tile say it, the developer details add the HUD map's state, why and reason (waze-on-cluster 0.16.10); a status
+ * without hud_why (0.16.9), without hud_state, and none at all.
+ */
+async function wazeHud() {
+    const T = 'map: the phone\'s stream lost';
+    const night = { state: 'idle', target: 'map', reason: 'Stream lost', hud: 1, hud_state: 'idle', hud_why: 'stream_lost',
+        hud_reason: 'Stream lost: the stream arrives with nothing decoded since 00:18:22' };
+    // the engines are never started here: no poll of the file, want() as _wazeWant would say it for Track
+    const feed = (w, j) => { const c = eng(w, 'cluster'); c.waze._poll = () => {}; c.waze.want(true); c.waze._update(j ? c.waze.constructor._statusOf(j) : null); };
+    const devLine = (d) => d.all.filter((x) => /^Waze: /.test(x)).join(' / ');
+    for (const lang of ['ru', 'en']) {
+        const w = await makeWorld({ name: lang + ' ' + T, lang, values: { c_mapInTheme: true } });
+        feed(w, night);
+        await clock.tick(1100);
+        const s = await frame(w);
+        const said = lang === 'ru' ? 'карта телефона потеряна — переподключите телефон' : 'phone\'s map lost — reconnect the phone';
+        const head = lang === 'ru' ? 'Всё работает, кроме карты: ' : 'Everything works except the map: ';
+        ok(statusOf(s) === head + said && s.all.indexOf(said) >= 0, T + ' (' + lang + '): the main screen says it, and the map\'s tile', clip(statusOf(s)) + ' | ' + clip(s.all.filter((x) => /карт|map/i.test(x)).join(' / '), 200));
+        if (lang !== 'ru') { dispose(w); continue; }
+        let d = await open(w, 'details');
+        ok(devLine(d) === 'Waze: Phone\'s map lost — reconnect the phone · HUD map: idle stream_lost (Stream lost: the stream arrives with nothing decoded since 00:18:22)',
+            T + ': developer details: "Waze: …" then the HUD map\'s state, why and reason', devLine(d));
+        const cases = [
+            [{ state: 'idle', target: 'map', hud_state: 'showing' }, 'Waze: Waiting for the map · HUD map: showing', 'a 0.16.9 status (hud_state only)'],
+            [{ state: 'idle', target: 'map', hud_state: 'showing', hud_why: '', hud_reason: '' }, 'Waze: Waiting for the map · HUD map: showing', 'the HUD map shown (hud_why "")'],
+            [{ state: 'idle', target: 'map', hud_state: 'off', hud_why: 'off', hud_reason: '' }, 'Waze: Waiting for the map · HUD map: off', 'the HUD map off (why = state said once)'],
+            [{ state: 'idle', target: 'map', hud_state: 'starting', hud_why: 'slot_stock', hud_reason: 'the stock map holds the slot' }, 'Waze: Waiting for the map · HUD map: starting slot_stock (the stock map holds the slot)', 'the slot held by BMW'],
+            [{ state: 'idle', target: 'map' }, 'Waze: Waiting for the map', 'a status without hud_state'],
+            [null, 'Waze: Maps on cluster isn\'t running', 'no status file'],
+        ];
+        for (const k of cases) {
+            feed(w, k[0]);
+            await clock.tick(1100);
+            d = await open(w, 'details');
+            ok(devLine(d) === k[1], T + ': developer details, ' + k[2] + ': "' + k[1] + '"', devLine(d));
+        }
+        dispose(w);
+    }
+}
+
 async function main() {
     const t0 = REAL.hrtime();
     const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js', 'page_recorder.js'];
@@ -2654,6 +2708,7 @@ async function main() {
     try { await demoButtons(); } catch (e) { fail('Демо', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await recorderPage(); } catch (e) { fail('Самописец', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await recorderDocs(); } catch (e) { fail('Самописец docs', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await wazeHud(); } catch (e) { fail('map: the phone\'s stream lost', e.stack.split('\n').slice(0, 3).join(' | ')); }
     return finish(t0);
 }
 

@@ -13,7 +13,9 @@
  *   2. nav.js pick (the source): BMW's event list first, Maps on cluster's only while BMW's has none; nothing while two
  *      phones claim a route or the directions are off; 'near' only under 1 km.
  *   3. waze.js: the status file's turn fields kept (turnNow) with the file's write time; an older file without them,
- *      a stale or unreadable one: none.
+ *      a stale or unreadable one: none. (0.29.1) Its "reason" starting "Stream lost" said as streamLost (the phone's
+ *      map lost: reconnect the phone), no other reason or state; the HUD map's hud_state, hud_why, hud_reason kept
+ *      for the developer details (hudInfo), strings only, cut short, none from an older file.
  *   4. hud.js _navUpdate on an engine with Track's nav widget: the woc turn drawn on its plate while the map window is
  *      open, nothing asked or drawn while it is shut, BMW's turn first, the HUD engine reading the cluster's file
  *      (wocPeer), one log line per change of source.
@@ -176,7 +178,51 @@ async function wazeFile() {
     fs.utimesSync(file, old, old);
     await poll();
     ok(wz.turnNow() === null, 'waze.js: a stale status file (Maps on cluster not running): no turn');
-    try { fs.unlinkSync(file); fs.rmdirSync(dir); } catch (e) { /* left */ }
+    await wazeReason(wz, file, poll);
+    try { fs.unlinkSync(file); } catch (e) { /* gone (wazeReason ends without it) */ }
+    try { fs.rmdirSync(dir); } catch (e) { /* left */ }
+}
+
+/**
+ * 3b (0.29.1). waze.js: the status's "reason" starting "Stream lost" (waze-on-cluster's stream_health.cpp: its one
+ * keyframe missed) is said as streamLost, not as waiting; the HUD map's "hud_state", "hud_why", "hud_reason" kept
+ * for the developer details (hudInfo), strings only and cut short; an older file without them: none.
+ */
+async function wazeReason(wz, file, poll) {
+    wz.hosting(true);
+    wz.want(true);
+    const said = () => { const i = wz.info(); return i.code + '/' + i.ok + '/' + i.up + '/' + i.text; };
+    const night = { state: 'idle', target: 'map', reason: 'Stream lost', hud: 1, hud_state: 'idle', hud_why: 'stream_lost',
+        hud_reason: 'Stream lost: the stream arrives with nothing decoded since 00:18:22' };
+    fs.writeFileSync(file, JSON.stringify(night));
+    await poll();
+    ok(said() === 'streamLost/false/false/Phone\'s map lost — reconnect the phone', 'waze.js: reason "Stream lost" (idle): streamLost, not ok, "Phone\'s map lost — reconnect the phone"', said());
+    ok(J(wz.hudInfo()) === J({ state: 'idle', why: 'stream_lost', reason: night.hud_reason }), 'waze.js: the HUD map\'s hud_state, hud_why, hud_reason kept (hudInfo)', J(wz.hudInfo()));
+    fs.writeFileSync(file, JSON.stringify({ state: 'idle', target: 'map', reason: 'Stream lost: the decoder gave up its sequence at 00:18:22 and waits for a keyframe' }));
+    await poll();
+    ok(wz.info().code === 'streamLost', 'waze.js: a reason that starts "Stream lost" with a detail: streamLost too', said());
+    const others = [['idle', ''], ['idle', 'waiting for the phone'], ['idle', 'the stream: stream lost'], ['idle', ' Stream lost'], ['frozen', 'Stream lost'], ['error', 'Stream lost'], ['showing', 'Stream lost']];
+    const bad = [];
+    for (const o of others) {
+        fs.writeFileSync(file, JSON.stringify({ state: o[0], target: 'map', hosted: 1, reason: o[1] }));
+        await poll();
+        if (wz.info().code === 'streamLost') bad.push(J(o) + ' -> ' + said());
+    }
+    ok(!bad.length, 'waze.js: no other reason or state gives streamLost (idle without it waits; frozen, error, showing keep theirs)', bad.join('; '));
+    fs.writeFileSync(file, JSON.stringify({ state: 'idle', target: 'map', reason: ['Stream lost'], hud_state: 'showing', hud_why: 3, hud_reason: { x: 1 } }));
+    await poll();
+    ok(wz.info().code === 'waitMap' && J(wz.hudInfo()) === J({ state: 'showing', why: '', reason: '' }), 'waze.js: a reason or HUD field that is no string: none (waitMap; hud_why and hud_reason \'\')', said() + ' ' + J(wz.hudInfo()));
+    fs.writeFileSync(file, JSON.stringify({ state: 'idle', target: 'map', hud_state: 'x'.repeat(100), hud_why: 'y'.repeat(100), hud_reason: 'z'.repeat(400) }));
+    await poll();
+    const h = wz.hudInfo() || {};
+    ok(h.state && h.state.length === 24 && h.why.length === 24 && h.reason.length === 160, 'waze.js: the HUD fields cut short (24, 24, 160 characters)', J([h.state && h.state.length, h.why && h.why.length, h.reason && h.reason.length]));
+    fs.writeFileSync(file, JSON.stringify({ state: 'idle', target: 'map', hud: 0 }));
+    await poll();
+    ok(wz.hudInfo() === null && wz.info().code === 'waitMap', 'waze.js: a status without hud_state (an older Maps on cluster): no HUD map, waitMap', J(wz.hudInfo()) + ' ' + said());
+    fs.unlinkSync(file);
+    await poll();
+    ok(wz.hudInfo() === null && wz.info().code === 'notRunning', 'waze.js: no status file: no HUD map, notRunning', said());
+    wz.stop();
 }
 
 /* ---------------- 4. hud.js _navUpdate ---------------- */

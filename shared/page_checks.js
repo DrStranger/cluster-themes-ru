@@ -278,7 +278,11 @@ const details = {
         if (any && any.modeDiagLines) any.modeDiagLines((p.any().cfg && p.any().cfg.modeCheck) || ['HMI', 'MDrive', 'Engine', 'Sport2']).forEach((s) => lines.push(s));
         if (c && c.alertsDiagLine && c.alertsDiagLine()) lines.push(c.alertsDiagLine());
         if (any && any.mediaDiagLine && any.mediaDiagLine()) lines.push(any.mediaDiagLine());
-        if (c && c.waze) lines.push('Waze: ' + c.waze.info().text);
+        if (c && c.waze) {
+            // Maps on cluster's own word on the HUD map (0.16.10: why it is not shown, and its reason), when its status has one
+            const hm = c.waze.hudInfo ? c.waze.hudInfo() : null;
+            lines.push('Waze: ' + c.waze.info().text + (hm ? ' · HUD map: ' + hm.state + (hm.why && hm.why !== hm.state ? ' ' + hm.why : '') + (hm.reason ? ' (' + hm.reason + ')' : '') : ''));
+        }
         if (h && h.placeInfo) {
             const pi = h.placeInfo(), sz = pi.size || [800, 480];
             lines.push('HUD place: x ' + (pi.setX || 0) + ' y ' + (pi.setY || 0) + ' (' + pi.x + ', ' + pi.y + ' px on the ' + sz[0] + ' x ' + sz[1] + ' HUD), ' + Math.round((pi.scale || 1) * 100) + ' %' + (pi.estimated ? ', window estimated' : ''));

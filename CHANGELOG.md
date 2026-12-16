@@ -2,6 +2,27 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 16 2026
+
+- **Cat Clusters 0.29.1: the phone's map lost, said as such.** When Maps on cluster restarts in the middle of the
+  phone's stream (an update installed while CarPlay is connected), it misses the one keyframe the phone sends when the
+  stream starts and decodes nothing until the phone reconnects; its status then says "Stream lost". The page said «ждёт
+  карту с телефона», as if the map would come by itself:
+  - **Map in the theme** (`shared/waze.js`): a status whose `reason` starts with "Stream lost" is the new state
+    `streamLost`, shown as a problem: «карта телефона потеряна — переподключите телефон» on the main screen and the
+    map's tile («Всё работает, кроме карты: …»); "Phone's map lost — reconnect the phone" in the developer details.
+    Every other state and reason is said as before.
+  - **Developer details** (`shared/page_checks.js`): the Waze line adds the HUD map as Maps on cluster's status gives
+    it, `· HUD map: <hud_state> <hud_why> (<hud_reason>)`. `hud_why` and `hud_reason` come from Maps on cluster
+    0.16.10, which names there why its map is not on the HUD (`stream_lost`, `off`, `slot_stock`, ...); with 0.16.9
+    only the state shows. Cat Clusters only passes it on: the owner's words for it are in «Карты на приборах» › «Ещё».
+  - Maps on cluster 0.16.10 also frames its copy of the centre screen for Google's 3D view (the free map's part 88 px
+    lower, the car and its street label inside). Track's window and the part's shape stay, so nothing changes here.
+  - **Checks:** `tools/nav_check.js` (the status file's reason and HUD fields: streamLost for "Stream lost" only, never
+    for frozen, error or showing; strings only, cut short; none from an older file); `tools/page_check.js` (every code
+    waze.js gives has its own word; the night's status on the main screen in Russian and English and in the developer
+    details; a 0.16.9 status, one without the HUD fields, none). Not yet checked on a car.
+
 ## Dec 15 2026
 
 - **Cat Clusters 0.29.0: «Самописец», a trip recorder (off by default), and the receiver for your own server.** The

@@ -25,9 +25,13 @@
  *    taken without the map moving and we stop asking and say an update is needed, trying again every
  *    IGNORED_RETRY_MS.
  * Either way the status file (/run/waze-on-cluster/status.json, 0644, rewritten about once a second:
- * { state: idle|starting|showing|frozen|error|off|unsupported, target, hosted (1 only while hosted), ... }) is read
- * every second. Since Maps on cluster's 2026-12-15 render it also carries its own next turn ("turn", "turn_exit_deg",
+ * { state: idle|starting|showing|frozen|error|off|unsupported, target, hosted (1 only while hosted), reason, ... }) is
+ * read every second. Since Maps on cluster's 2026-12-15 render it also carries its own next turn ("turn", "turn_exit_deg",
  * "turn_dist", "turn_src", "turn_age_ms"): kept for the nav widget (turnNow(), nav.js fromWoc), whether wanted or not.
+ * Its "reason" starting "Stream lost" (stream_health.cpp: the service, restarted in the middle of the phone's stream,
+ * missed its one keyframe, or its decoder gave up) is said as such: only reconnecting the phone brings that map back. The
+ * HUD map's state ("hud_state"; "hud_why" and "hud_reason" from waze-on-cluster 0.16.10) is kept for the developer
+ * details (hudInfo()), never judged here.
  * Never sent: "cluster" (would turn the map off), "guide" (saved by the tool). Never touched: patch.sock (root).
  * Facts from the waze-on-cluster 0.9.3 source (main.cpp, control.cpp, map_feed.cpp, the .socket unit), read
  * Nov 7 2026, and 0.14.12 with cluster-render 0.8.11 (PROTOCOL.md, map_feed.cpp, main.cpp), read Nov 24 2026.
@@ -47,6 +51,7 @@ const IGNORED_SENDS = 4;         // "start panel" taken this many times running 
 const IGNORED_RETRY_MS = 600000; // then asked again only this often (Waze on Cluster may have been updated)
 const DOWN_GRACE_MS = 8000;      // hosting: the window stays open this long after the map left it (a rebuild's gap)
 const OLD_WAZE_MS = 20000;       // hosting: our host live and the map showing this long without "hosted": too old
+const STREAM_LOST = /^Stream lost/;  // the status's "reason" when the phone's stream comes with nothing decoded
 
 class Waze {
     /**
@@ -61,7 +66,7 @@ class Waze {
         this.log = log;
         this.onChange = onChange || (() => {});
         this.wanted = false;
-        this.st = null;              // the last status read: { state, target } or null (no file / unreadable / stale)
+        this.st = null;              // the last status read (_statusOf): { state, target, hosted, reason, hud } or null (no file / unreadable / stale)
         this.up = false;             // the map is showing on the panel
         this.sending = false;
         this.nextTry = 0;
@@ -164,19 +169,34 @@ class Waze {
         if (s.state === 'showing') return { text: 'Map showing in the theme', up: true, ok: true, code: 'showing' };
         if (s.state === 'frozen') return { text: 'Map frozen, waiting for the phone', up: false, ok: false, code: 'frozen' };
         if (s.state === 'error') return { text: 'Maps on cluster reports an error', up: false, ok: false, code: 'error' };
+        // the stream came with nothing decoded (its one keyframe missed): no waiting brings it back, only the phone
+        if (STREAM_LOST.test(s.reason || '')) return { text: 'Phone\'s map lost — reconnect the phone', up: false, ok: false, code: 'streamLost' };
         return { text: 'Waiting for the map', up: false, ok: true, code: 'waitMap' };
     }
+
+    /**
+     * The HUD map as Maps on cluster's status says it, for the developer details: { state, why, reason } ("hud_state",
+     * "hud_why", "hud_reason"; why and reason '' from a version without them), or null (no "hud_state", no file).
+     */
+    hudInfo() { return (this.st && this.st.hud) || null; }
 
     _poll() {
         fs.stat(this.statusPath, (err, st) => {
             if (err || Date.now() - st.mtime.getTime() > STALE_MS) { this.turn = null; return this._update(null); }
             fs.readFile(this.statusPath, 'utf8', (e, txt) => {
                 let s = null;
-                try { if (!e) { const j = JSON.parse(txt); s = { state: String(j.state || ''), target: j.target == null ? null : String(j.target), hosted: j.hosted === 1 }; this.turn = Waze._turnOf(j, st.mtime.getTime()); } } catch (x) { s = null; }
+                try { if (!e) { const j = JSON.parse(txt); s = Waze._statusOf(j); this.turn = Waze._turnOf(j, st.mtime.getTime()); } } catch (x) { s = null; }
                 if (!s) this.turn = null;
                 this._update(s);
             });
         });
+    }
+
+    /** The status file's object as kept: what info() and hudInfo() read (strings only, cut short). */
+    static _statusOf(j) {
+        const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+        return { state: String(j.state || ''), target: j.target == null ? null : String(j.target), hosted: j.hosted === 1, reason: str(j.reason, 160),
+            hud: typeof j.hud_state === 'string' ? { state: str(j.hud_state, 24), why: str(j.hud_why, 24), reason: str(j.hud_reason, 160) } : null };
     }
 
     /**
