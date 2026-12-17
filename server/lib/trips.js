@@ -383,8 +383,36 @@ function write(res, text) {
 }
 
 /**
- * Each primary segment of the trip, parsed, in seq order: fn(parsed, entry, off) per segment. readGz(seq) -> Buffer.
- * A segment that can no longer be read or parsed is skipped. Stops when fn returns false.
+ * rec_format parseSegment, plus runsSent: whether the meta line itself held "runs" (a list or not). Cat Clusters 0.31
+ * and later always write it, an empty list too; older apps never: their segments get the report's own search of the
+ * runs (report_calc.js). cleanMeta gives runs [] either way, so this looks at the line as sent. Never throws.
+ */
+function parseSeg(input, opts) {
+    const p = F.parseSegment(input, opts);
+    if (p && p.ok) p.runsSent = metaHas(input, 'runs');
+    return p;
+}
+
+/** The raw meta JSON (the first line, at most 8 KiB as parseSegment allows) has its own key k. */
+function metaHas(input, k) {
+    try {
+        let line;
+        if (Buffer.isBuffer(input)) {
+            const nl = input.indexOf(10);
+            line = input.toString('utf8', 0, Math.min(nl < 0 ? input.length : nl, F.DEFAULTS.maxLine + 1));
+        } else if (typeof input === 'string') {
+            const nl = input.indexOf('\n');
+            line = input.slice(0, Math.min(nl < 0 ? input.length : nl, F.DEFAULTS.maxLine + 1));
+        } else return false;
+        if (line.slice(0, 8) !== '#catrec ') return false;
+        const raw = JSON.parse(line.slice(8));
+        return !!raw && typeof raw === 'object' && !Array.isArray(raw) && Object.prototype.hasOwnProperty.call(raw, k);
+    } catch (e) { return false; }
+}
+
+/**
+ * Each primary segment of the trip, parsed (parseSeg), in seq order: fn(parsed, entry, off) per segment. readGz(seq)
+ * -> Buffer. A segment that can no longer be read or parsed is skipped. Stops when fn returns false.
  */
 async function eachSegment(t, readGz, unzipMax, fn) {
     for (let i = 0; i < t.segs.length; i++) {
@@ -392,7 +420,7 @@ async function eachSegment(t, readGz, unzipMax, fn) {
         let p = null;
         try {
             const text = await gunzip(await readGz(e.seq), { maxOutputLength: unzipMax });
-            p = F.parseSegment(text, { maxBytes: unzipMax });
+            p = parseSeg(text, { maxBytes: unzipMax });
         } catch (err) { p = null; }
         if (!p || !p.ok) continue;
         const go = await fn(p, e, offFor(t.segs, i));
@@ -503,5 +531,5 @@ async function writeGpx(res, t, readGz, opts) {
 
 module.exports = {
     segSummary, emptyTrip, tripMerge, tripVariant, tripRebuild, offFor, missing, tripView, tzClock, haversine,
-    validLatLon, writeCsv, writeGpx, eachSegment, GG_N, GG_RANGE, write
+    validLatLon, writeCsv, writeGpx, eachSegment, parseSeg, GG_N, GG_RANGE, write
 };

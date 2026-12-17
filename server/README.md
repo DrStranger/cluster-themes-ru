@@ -12,16 +12,19 @@ The receiver itself also makes a report of every finished trip (runs 0–100 and
 records.
 
 - `receiver.js`, `lib/`: the server (Node 24, only Node's own modules). It uses `../shared/rec_format.js`, the same
-  segment format file the car runs. `lib/cams_*.js` (the page «Камеры» and the cameras' API) and `lib/report_*.js`
-  (trip reports, «Рекорды», «Telegram») are modules it loads by itself.
+  segment format file the car runs, and `../shared/runs.js`, the car's own run timer (the trip report takes the car's
+  0-100 and 80-120 from the segments and times older apps' trips with that same file). `lib/cams_*.js` (the page
+  «Камеры» and the cameras' API) and `lib/report_*.js` (trip reports, «Рекорды», «Telegram») are modules it loads by
+  itself.
 - `cams/`: the camera builder (`CAMS.md`); `../shared/cams_pack.js` is the pack format the car will read.
 - `tg/`: the Telegram bridge (`REPORTS.md`).
 - `API.md`: what the car and the server say to each other.
 - `compose.yaml` + `Caddyfile`: the server with Caddy in front, which gets a Let's Encrypt certificate by itself.
 - `compose.proxy.yaml`: the same without Caddy, the receiver on 127.0.0.1:8080, for a host that already runs a proxy.
 - `Dockerfile` (+ `Dockerfile.dockerignore`, and the repo root's `.dockerignore` for Docker's classic builder):
-  built from the repo root; it copies `receiver.js`, `lib/`, `cams/`, `tg/`, `shared/rec_format.js` and
-  `shared/cams_pack.js` only, so the image never holds `.env`, `data/` or the docs, whichever builder runs.
+  built from the repo root; it copies `receiver.js`, `lib/`, `cams/`, `tg/`, `shared/rec_format.js`,
+  `shared/runs.js` and `shared/cams_pack.js` only, so the image never holds `.env`, `data/` or the docs, whichever
+  builder runs.
 - `NOTICE`: the licences of the camera data and whose it is.
 - Tests: `node tools/receiver_check.js`, `node tools/cams_check.js` and `node tools/report_check.js` from the repo root
   (Node 20 or later, offline).
@@ -161,6 +164,10 @@ docker compose up -d --build
   отчёт делается через 6 часов по тому, что есть (`RECV_REPORT_WAIT_H`). Досланные позже сегменты отчёт уточняют;
   второго сообщения не будет.
 - «Неточно» у разгона: скорость приходила реже 8 раз в секунду; в рекорды такие не идут.
+- «Машина» у разгона: время замерила сама машина (Cat Clusters 0.31 и новее); в рекордах такие идут первыми. Без
+  пометки — разгон нашёл сервер в записи поездки старой версии приложения.
+- После обновления сервер заново считает старые отчёты, по три в минуту. Сообщение о поездке, которая закончится в
+  это время, придёт, когда он закончит.
 - Время в сообщениях — по часам машины; на страницах — по `RECV_TZ`. Впишите в `.env` `RECV_TZ=Europe/Belgrade`,
   иначе на страницах будет UTC.
 

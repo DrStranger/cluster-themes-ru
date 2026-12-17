@@ -12,11 +12,13 @@
 const H = require('./http');
 const S = require('./svg');
 const X = require('./report_text');
+const C = require('./report_calc');
 
 const esc = S.esc;
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 const PULSE_STALE_MS = 15 * 60000;
-const EMPTY = 'Разгонов пока нет. Сервер находит их сам в каждой поездке: 0–100 с места и 80–120.';
+const EMPTY = 'Разгонов пока нет. 0–100 с места и 80–120 замеряет сама машина (Cat Clusters 0.31 и новее), в поездках старых версий их находит сервер.';
+const CAR_NOTE = '«Машина» — время замерила сама машина; без пометки — сервер нашёл разгон в записи поездки.';
 const SKIP_RU = {
     short: 'короткая поездка', old: 'поездка старше суток', bridge_off: 'Telegram был выключен', no_chat: 'чат не был привязан',
     no_dir: 'ошибка папок на сервере', error: 'ошибка на сервере'
@@ -36,6 +38,9 @@ function make(o) {
     const num = X.num;
     const when = (ms) => (isNum(ms) ? text.day(ms) + ' ' + text.hm(ms) : '—');
     const gearTxt = (g) => (isNum(g) && g >= 1 && g <= 10 ? String(g) : '—');
+    /** After a run's time: «машина» for the car's own, «неточно» for a low rate. */
+    const tags = (r, rec) => (r.source === 'car' ? ' <span class="muted">' + X.CAR_WORD + '</span>' : '') +
+        (r.quality !== 'ok' ? ' <span class="muted">неточно</span>' : rec ? ' <b>рекорд</b>' : '');
     const tripLink = (car, trip, label) => (store.index.has(car + '/' + trip)
         ? '<a href="/t/' + esc(car) + '/' + esc(trip) + '">' + label + '</a>'
         : label + ' <span class="muted">(поездка удалена)</span>');
@@ -75,27 +80,24 @@ function make(o) {
                 : '<p>Отчёт появится, когда придёт последний сегмент (или через ' + o.waitH + ' ч).</p>';
             return b + '</div>';
         }
-        if (!o.sameBasis(rep.basis, o.basisOf(view))) b += '<p class="muted">Пришли ещё сегменты: отчёт скоро пересчитается.</p>';
+        if (!o.sameSegs(rep.basis, o.basisOf(view))) b += '<p class="muted">Пришли ещё сегменты: отчёт скоро пересчитается.</p>';
+        else if (!o.sameBasis(rep.basis, o.basisOf(view))) b += '<p class="muted">Отчёт скоро пересчитается по новым правилам.</p>';
         if (rep.complete === 'partial') b += '<p class="muted">Часть сегментов не дошла: отчёт по тому, что есть.</p>';
         (rep.warnings || []).forEach((w) => { b += '<p class="warn">⚠ ' + esc(X.warnText(w)) + '</p>'; });
         const runs = Array.isArray(rep.runs) ? rep.runs : [];
         if (runs.length) {
             const bestOk = {};
-            ['0-100', '80-120'].forEach((k) => {
-                let best = null;
-                runs.forEach((r) => { if (r.kind === k && r.quality === 'ok' && (!best || r.t_s < best.t_s)) best = r; });
-                bestOk[k] = best;
-            });
+            ['0-100', '80-120'].forEach((k) => { bestOk[k] = C.bestRun(runs, k, true); });
             b += '<h3>Разгоны</h3><div class="wrap"><table><tr><th>Замер</th><th>Время</th><th>Когда</th>' + condHead + '<th>Макс. g</th></tr>';
             runs.slice(0, 30).forEach((r) => {
                 const rec = (rep.records || []).indexOf(r.kind) >= 0 && bestOk[r.kind] === r;
-                b += '<tr><td>' + esc(X.KIND_RU[r.kind] || r.kind) + '</td><td>' + num(r.t_s, 2) + ' с' +
-                    (r.quality !== 'ok' ? ' <span class="muted">неточно</span>' : rec ? ' <b>рекорд</b>' : '') + '</td><td>' +
+                b += '<tr><td>' + esc(X.KIND_RU[r.kind] || r.kind) + '</td><td>' + num(r.t_s, 2) + ' с' + tags(r, rec) + '</td><td>' +
                     (isNum(r.at) ? text.hm(r.at) : '—') + '</td>' + condCells(r) + '<td>' + (isNum(r.max_g_long) ? num(r.max_g_long, 2) : '—') + '</td></tr>';
             });
             b += '</table></div>';
             if (runs.length > 30) b += '<p class="muted">И ещё ' + (runs.length - 30) + '.</p>';
             if (runs.some((r) => r.quality !== 'ok')) b += '<p class="muted">«Неточно»: скорость приходила реже 8 раз в секунду; в рекорды такие не идут.</p>';
+            if (runs.some((r) => r.source === 'car')) b += '<p class="muted">' + CAR_NOTE + '</p>';
         } else b += '<p>Разгонов 0–100 и 80–120 в этой поездке нет.</p>';
         const ty = rep.tyres || {};
         const W = ['fl', 'fr', 'rl', 'rr'];
@@ -116,7 +118,7 @@ function make(o) {
 
     function bestLine(r, car) {
         if (!r) return '—';
-        return num(r.t_s, 2) + ' с · ' + tripLink(car, r.trip, when(isNum(r.at) ? r.at : r.sort)) + ' · передача ' + gearTxt(r.gear_start) +
+        return num(r.t_s, 2) + ' с' + tags(r, false) + ' · ' + tripLink(car, r.trip, when(isNum(r.at) ? r.at : r.sort)) + ' · передача ' + gearTxt(r.gear_start) +
             ' · снаружи ' + (isNum(r.ambient_c) ? num(r.ambient_c, 0) + ' °C' : '—') + ' · масло ' + (isNum(r.oil_c) ? num(r.oil_c, 0) + ' °C' : '—') +
             ' · ' + esc([r.drive_mode, r.program].filter((x) => typeof x === 'string' && x).join(' / ') || 'режим неизвестен');
     }
@@ -124,8 +126,8 @@ function make(o) {
     function runTable(list, car, withKind) {
         let b = '<div class="wrap"><table><tr>' + (withKind ? '<th>Замер</th>' : '<th>№</th>') + '<th>Время</th><th>Поездка</th>' + condHead + '</tr>';
         list.forEach((r, i) => {
-            b += '<tr><td>' + (withKind ? esc(X.KIND_RU[r.kind] || r.kind) : i + 1) + '</td><td>' + num(r.t_s, 2) + ' с' +
-                (r.quality !== 'ok' ? ' <span class="muted">неточно</span>' : '') + '</td><td>' + tripLink(car, r.trip, when(isNum(r.at) ? r.at : r.sort)) + '</td>' + condCells(r) + '</tr>';
+            b += '<tr><td>' + (withKind ? esc(X.KIND_RU[r.kind] || r.kind) : i + 1) + '</td><td>' + num(r.t_s, 2) + ' с' + tags(r, false) +
+                '</td><td>' + tripLink(car, r.trip, when(isNum(r.at) ? r.at : r.sort)) + '</td>' + condCells(r) + '</tr>';
         });
         return b + '</table></div>';
     }
@@ -149,6 +151,8 @@ function make(o) {
                     if (Array.isArray(top[k]) && top[k].length) b += '<h3>' + X.KIND_RU[k] + ': десять лучших</h3>' + runTable(top[k], car, false);
                 });
                 if (Array.isArray(rec.last) && rec.last.length) b += '<h3>Последние разгоны</h3>' + runTable(rec.last, car, true);
+                const shownRuns = [].concat(top['0-100'] || [], top['80-120'] || [], Array.isArray(rec.last) ? rec.last : []);
+                if (shownRuns.some((r) => r && r.source === 'car')) b += '<p class="muted">' + CAR_NOTE + '</p>';
             } else b += '<p>' + EMPTY + '</p>';
             const other = [];
             if (rec.max_kmh) other.push('<dt>Наибольшая скорость</dt><dd>' + num(rec.max_kmh.v, 0) + ' км/ч · ' + tripLink(car, rec.max_kmh.trip, when(rec.max_kmh.at)) + '</dd>');
@@ -238,4 +242,4 @@ function make(o) {
     return { tripBox, records, tg };
 }
 
-module.exports = { make, SKIP_RU, FAIL_RU, MSG, PULSE_STALE_MS };
+module.exports = { make, SKIP_RU, FAIL_RU, MSG, PULSE_STALE_MS, EMPTY, CAR_NOTE };

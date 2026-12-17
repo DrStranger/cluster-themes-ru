@@ -4,6 +4,13 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 17 2026
 
+- **Receiver 0.31.1: the trip report takes the car's own 0-100 and 80-120.** The runs Cat Clusters 0.31 lists in each
+  segment (`meta.runs`) are taken as the car timed them, come first for the records and are marked «машина» in the
+  message and on the pages (`0–100 4,9 с (машина, рекорд)`). Older apps' trips and a broken list are searched with the
+  car's own timer (`shared/runs.js`, now in the image), never counting a run twice. Reports of 0.31.0 are made again
+  once, quietly, oldest first and before any newer trip, so no trip is judged against their old estimates. Server side
+  only (`server/`, `tools/`).
+
 - **Cat Clusters 0.31.0: 0-100 and 80-120 timed on every drive, a signal probe for the test drive, the settings kept
   safe.**
   - **Runs timed by themselves** (`shared/runs.js`): no button and no theme needed. One timer for the whole app (both

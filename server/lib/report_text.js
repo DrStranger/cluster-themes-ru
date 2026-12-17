@@ -20,6 +20,7 @@ const MAX_CHARS = 1000;
 const HELP = '/status — запас, пробег и шины на последнем выключении; /last — последняя поездка';
 const NONE = 'Пока нет поездок';
 const KIND_RU = { '0-100': '0–100', '80-120': '80–120' };
+const CAR_WORD = 'машина';        // a run the car timed itself (Cat Clusters 0.31 and later), not the server's search
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 const isInt = (v, lo, hi) => typeof v === 'number' && Math.floor(v) === v && v >= lo && v <= hi;
 
@@ -94,9 +95,13 @@ function make(opts) {
         return o.domain ? 'https://' + o.domain + '/t/' + r.car + '/' + r.trip : null;
     }
 
-    /** One run for a line: '0–100 4,9 с (рекорд)'. */
+    /** One run for a line: '0–100 4,9 с (рекорд)'; the car's own time says so: '0–100 4,9 с (машина, рекорд)'. */
     function runText(run, rec) {
-        return KIND_RU[run.kind] + ' ' + num(run.t_s, 1) + ' с' + (run.quality !== 'ok' ? ' (неточно)' : rec ? ' (рекорд)' : '');
+        const tags = [];
+        if (run.source === 'car') tags.push(CAR_WORD);
+        if (run.quality !== 'ok') tags.push('неточно');
+        else if (rec) tags.push('рекорд');
+        return KIND_RU[run.kind] + ' ' + num(run.t_s, 1) + ' с' + (tags.length ? ' (' + tags.join(', ') + ')' : '');
     }
 
     /** The trip's message (REPORTS.md "The message"): at most 1000 characters, plain text. o2.multi: the car's id first. */
@@ -155,4 +160,4 @@ function make(opts) {
     return { message, status, dayTime, shortTime, hm, day, runText, link, parts, HELP, NONE };
 }
 
-module.exports = { make, warnText, num, thousands, hmm, WHEEL_RU, KIND_RU, HELP, NONE, MAX_CHARS };
+module.exports = { make, warnText, num, thousands, hmm, WHEEL_RU, KIND_RU, CAR_WORD, HELP, NONE, MAX_CHARS };

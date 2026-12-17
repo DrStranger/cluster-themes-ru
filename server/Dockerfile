@@ -3,10 +3,11 @@
 # which compose.yaml does:
 #   docker compose -f server/compose.yaml up -d --build
 # Only what runs is copied (server/receiver.js, server/lib/, server/cams/, server/tg/, shared/rec_format.js, the segment
-# format the car itself runs, and shared/cams_pack.js, the camera pack format the car will read), never the whole
-# server/ folder: whichever builder runs, the image never holds .env, data/ or the docs. The context is cut down to the
-# same six by server/Dockerfile.dockerignore (BuildKit) and by the repo root's .dockerignore (the classic builder:
-# DOCKER_BUILDKIT=0, docker-compose v1, a Docker without buildx, which reads only that one).
+# format the car itself runs, shared/runs.js, the car's run timer that the trip reports search old apps' rows with, and
+# shared/cams_pack.js, the camera pack format the car will read), never the whole server/ folder: whichever builder
+# runs, the image never holds .env, data/ or the docs. The context is cut down to the same seven by
+# server/Dockerfile.dockerignore (BuildKit) and by the repo root's .dockerignore (the classic builder: DOCKER_BUILDKIT=0,
+# docker-compose v1, a Docker without buildx, which reads only that one).
 FROM node:24-alpine
 
 ENV NODE_ENV=production
@@ -16,6 +17,7 @@ COPY --chown=root:root server/lib/ /app/server/lib/
 COPY --chown=root:root server/cams/ /app/server/cams/
 COPY --chown=root:root server/tg/ /app/server/tg/
 COPY --chown=root:root shared/rec_format.js /app/shared/rec_format.js
+COPY --chown=root:root shared/runs.js /app/shared/runs.js
 COPY --chown=root:root shared/cams_pack.js /app/shared/cams_pack.js
 
 # the image's own "node" user (uid 1000); the data folder on the host must belong to it (README: chown -R 1000:1000 data)

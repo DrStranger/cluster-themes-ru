@@ -35,6 +35,14 @@
  *  10. One writer: the bridge with tg/in read-only; the receiver's sweep, pages and actions with tg/out read-only.
  *  11. Files from the bridge's side are not trusted: links, a FIFO, a huge file, a linked folder (srv review S-1, S-2).
  *  12. Log fields: Log.allow refuses none of the modules' names.
+ *  13. (receiver 0.31.1) The car's own runs (meta.runs): taken as the car says (t, q, rate, gears; the rest of the
+ *      conditions from the rows by mono, also from the segment before or none when its rows were lost); no search of
+ *      the rows in segments with the car's list (an empty one too); the search (shared/runs.js itself: the same
+ *      samples give what the car's timer gives) for old segments and refused lists (runs_bad, a report_runs warning);
+ *      no doubles across a segment border (1 s window, per kind), none matched across boots; a stretch's first row,
+ *      the trip's last row, lost first samples; the order (ok, the car's own, faster) for the best, the records and the
+ *      tens; the word «машина» in the message and on the pages; a report of receiver 0.31.0 computed again once; after
+ *      the update the reports of 0.31.0 before any newer trip, oldest first (no record over 0.31.0's estimates).
  * Node 20 or later (the server runs Node 24).
  */
 const fs = require('fs');
@@ -80,8 +88,11 @@ const F = require(path.join(ROOT, 'shared', 'rec_format.js'));
 const R = require(path.join(ROOT, 'server', 'receiver.js'));
 const RC = require(path.join(__dirname, 'receiver_check.js'));
 const C = require(path.join(ROOT, 'server', 'lib', 'report_calc.js'));
+const T = require(path.join(ROOT, 'server', 'lib', 'trips.js'));
+const CarRuns = require(path.join(ROOT, 'shared', 'runs.js'));
 const X = require(path.join(ROOT, 'server', 'lib', 'report_text.js'));
 const W = require(path.join(ROOT, 'server', 'lib', 'report_web.js'));
+const P = require(path.join(ROOT, 'server', 'lib', 'report_pages.js'));
 const IO = require(path.join(ROOT, 'server', 'lib', 'report_io.js'));
 const RS = require(path.join(ROOT, 'server', 'lib', 'report_store.js'));
 const Log = require(path.join(ROOT, 'server', 'lib', 'log.js'));
@@ -207,7 +218,11 @@ function sim(o) {
     return rows;
 }
 
-/** rows -> segments: [{ gz, sha, meta, text }] of segS seconds each (a chunk of rows). */
+/**
+ * rows -> segments: [{ gz, sha, meta, text }] of segS seconds each (a chunk of rows). o: trip, car, off, tzMin, seq0,
+ * final, app ('0.30.0': no runs in the meta), boot, runs(i, part) -> the meta's runs of the i-th segment (undefined:
+ * no "runs" at all, as an app 0.30 writes).
+ */
 function segsOf(rows, o) {
     const per = Math.round((o.segS || 60) * 1000 / (o.rowMs || 100));
     const out = [];
@@ -217,10 +232,12 @@ function segsOf(rows, o) {
         const lines = part.map((x) => (x.u === null ? '' : String(Math.round(x.u))) + ',' + x.m + ',' + x.fresh + ',' + x.cells.join(','));
         const meta = {
             v: 1, car: o.car || CAR, trip: o.trip, seq: (o.seq0 || 0) + seq, n: (o.seq0 || 0) + seq + 1, final: last && o.final !== false,
-            why: last && o.final !== false ? 'end' : 'time', app: '0.30.0', node: 'v8.16.2', boot: BOOT,
+            why: last && o.final !== false ? 'end' : 'time', app: o.app || '0.30.0', node: 'v8.16.2', boot: o.boot === undefined ? BOOT : o.boot,
             clock: o.off === null || o.off === undefined ? 'unset' : 'ok', off_ms: o.off === undefined ? null : o.off,
             tz_min: o.tzMin === undefined ? 60 : o.tzMin, mono0: part[0].m, mono1: part[part.length - 1].m, rows: part.length, cols: NC + 3, upd: {}, lost: 0
         };
+        const runs = typeof o.runs === 'function' ? o.runs(seq, part) : undefined;
+        if (runs !== undefined) meta.runs = runs;
         const text = F.segmentText(meta, KEYS, lines);
         const gz = zlib.gzipSync(Buffer.from(text), { level: 6 });
         out.push({ gz, sha: sha(gz).toString(), meta, text });
@@ -231,11 +248,15 @@ function segsOf(rows, o) {
 
 /** TripCalc straight on the rows (no server): -> finish()'s result. seqs: the seq of each segment (default 0, 1, ...). */
 function calcRows(rows, o, seqs) {
+    return calcSegs(segsOf(rows, Object.assign({ trip: '20261216-1830-calc01' }, o)), seqs);
+}
+/** TripCalc on segments as the report reads them (trips.js parseSeg): seqs as in calcRows, else each meta's seq; offsets from the meta. */
+function calcSegs(segs, seqs) {
     const calc = new C.TripCalc();
-    segsOf(rows, Object.assign({ trip: '20261216-1830-calc01' }, o)).forEach((s, i) => {
-        const p = F.parseSegment(s.text);
+    segs.forEach((s, i) => {
+        const p = T.parseSeg(s.text);
         if (!p.ok) throw new Error('parse ' + p.error);
-        calc.segment(p, { seq: seqs ? seqs[i] : i }, o.off === undefined || o.off === null ? null : o.off);
+        calc.segment(p, { seq: seqs ? seqs[i] : s.meta.seq }, s.meta.clock === 'ok' ? s.meta.off_ms : null);
     });
     return calc.finish();
 }
@@ -361,9 +382,13 @@ function checkRuns() {
         ok(z.length === 1 && Math.abs(z[0].t_s - want) <= 0.15 && z[0].quality === 'ok',
             '1 80-120 after holding 80 for ' + holdS + ' s (the reading over and under 80), then full throttle (' + mode + '): ' + want.toFixed(2) + ' s from the last crossing, not from the first', JSON.stringify(z));
     }));
-    // creeping: standing, then 0.8 km/h for 3 s, then a launch: no 0-100
+    // creeping: standing, then 0.8 km/h for 3 s, then a launch: the car's rule (shared/runs.js) takes a creep under 1 km/h
+    // as the launch itself, so one 0-100 from the crossing of 1 km/h (the rows' search is the car's timer since 0.31.1)
     o = Object.assign({}, base, { speed: (t) => (t < 2 ? 0 : t < 5 ? 0.8 : Math.min(140, 0.8 + A * (t - 5) - Bq * (t - 5) * (t - 5))) });
-    ok(runOf(calcRows(sim(o), o), '0-100').length === 0, '1 creeping at 0.8 km/h for 3 s after standing, then a launch: no 0-100');
+    z = runOf(calcRows(sim(o), o), '0-100');
+    const creepWant = tau(100 - 0.8) - tau(1 - 0.8);
+    ok(z.length === 1 && Math.abs(z[0].t_s - creepWant) <= 0.05, '1 creeping at 0.8 km/h for 3 s after standing, then a launch: one 0-100 from 1 km/h, as the car times it (a creep under 1 km/h is the launch)',
+        JSON.stringify(z) + ' want ' + creepWant.toFixed(3));
     // many runs in one trip: the best is kept even when it comes late (srv review D-5)
     const keep = C.keepRuns(Array.from({ length: 400 }, (x, i) => ({ kind: '80-120', t_s: i === 399 ? 1.8 : 3 + (i % 7) / 10, quality: 'ok' })));
     ok(keep.length === C.TH.runsKeep && keep.some((r) => r.t_s === 1.8), '1 400 runs in a trip: ' + C.TH.runsKeep + ' kept, the fastest (the last one) among them', keep.length);
@@ -401,7 +426,7 @@ async function checkReports() {
     ok(repA.dist_km === Math.round(vA.dist_m / 10) / 100 && repA.max_kmh === vA.max.speed_kmh && repA.duration_ms === vA.duration_ms && repA.drive_ms === vA.moving_ms &&
         repA.start === vA.start && repA.end === vA.end && repA.temps.oil_max === 95 && repA.temps.gearbox_max === 80 && repA.tz_min === 60,
     '2 the report\'s numbers are the trip\'s (distance, max speed, duration, driving time, start, end, temperatures, tz)', JSON.stringify([repA.dist_km, vA.dist_m, repA.max_kmh, vA.max.speed_kmh]));
-    ok(JSON.stringify(repA.basis) === JSON.stringify({ segs: 4, last_seq: 3, final: true, missing_n: 0 }) && repA.state_end.odo_km === 12345 && repA.state_end.range_km === 420 &&
+    ok(JSON.stringify(repA.basis) === JSON.stringify({ segs: 4, last_seq: 3, final: true, missing_n: 0, calc: W.CALC }) && W.CALC === 2 && repA.state_end.odo_km === 12345 && repA.state_end.range_km === 420 &&
         repA.state_end.fuel_l === 38, '2 its basis and the state at the end (odometer, range, fuel)', JSON.stringify([repA.basis, repA.state_end]));
     const zA = runOf(repA, '0-100');
     ok(zA.length === 1 && Math.abs(zA[0].t_s - EXP_0100) <= 0.05 && repA.best['0-100'] && repA.records.indexOf('0-100') >= 0,
@@ -992,6 +1017,265 @@ async function checkCanaries() {
     ok(!/env\.RECV_TG_TOKEN|env\[['"]RECV_TG_TOKEN/.test(src), '8 the receiver\'s module never reads RECV_TG_TOKEN from the environment');
 }
 
+/* ======================= 13. the car's own runs (receiver 0.31.1) ======================= */
+
+const BOOT2 = '3f1c2b9a-0000-4000-8000-0000000000b2';
+/** A run as the car's meta.runs holds it (rec_format cleanRun): kind k, t s from mono m0; o: q, hz, gap, mode, g0, g1. */
+function carRun(k, t, m0, o) {
+    const s = Math.round(m0);
+    return Object.assign({ k, t, m0: s, m1: s + Math.round(t * 1000), n: Math.round(t * 10) + 1, hz: 10.1, gap: 130, q: 'ok', mode: 'sport', g0: null, g1: null }, o || {});
+}
+
+/**
+ * The car's timer itself (shared/runs.js) fed straight with the speed samples the rows carry (their fresh bits; without
+ * the mask, a change; the first row's value), its timers on a clock of its own: -> its runs as it hands them over.
+ */
+function carTimer(rows) {
+    let now = 0, timer = null;
+    const out = [];
+    const r = new CarRuns({ mono: () => now, now: () => 0, setTimeout: (fn, ms) => (timer = { fn, at: now + ms }), clearTimeout: (h) => { if (timer === h) timer = null; } });
+    r.onRun((x) => out.push(x));
+    const fire = (t) => { while (timer && timer.at <= t) { const h = timer; timer = null; now = h.at; h.fn(); } };
+    const iv = F.INDEX.speed_kmh;
+    let prev;
+    rows.forEach((x, i) => {
+        const v = F.cellNumber(x.cells[iv]);
+        const fresh = i === 0 || (x.fresh === '' ? prev !== v : F.freshHas(x.fresh, iv));
+        prev = v;
+        if (!fresh || v === null) return;
+        fire(x.m);
+        now = x.m;
+        r.sample({ speedVehicleCentreOfGravity: v * 64 }, x.m);
+    });
+    fire(Infinity);
+    return out;
+}
+
+async function checkCarRuns() {
+    const TRIPX = '20261216-1830-car001';
+    const vals = { gear: (t) => (t < 6 ? 1 : 3), ambient_temp_c: () => 7.5, oil_temp_c: () => 92, drive_mode: () => 'SPORT', program: () => 'S', g_long: (t) => (t > 3 && t < 6 ? 0.62 : 0.1) };
+    const off = T0 - MONO0;
+    const base = { durS: 20, off, app: '0.31.0', vals, speed: launchV(3) };
+    const L0 = MONO0 + (3 + tau(1)) * 1000;                 // the launch at 3 s passes 1 km/h here (mono)
+    const one = (o) => calcRows(sim(o), o);
+    const brief = (res) => JSON.stringify(res.runs.map((r) => [r.kind, r.t_s, r.source, r.quality, r.seq]));
+    // the car's run is the report's: its t, q and rate; its gears; the rest of the conditions from the rows at its m0
+    const cr = carRun('0-100', 4.93, L0, { g0: 2, g1: 3, hz: 10.4 });
+    let res = one(Object.assign({}, base, { runs: (i) => (i === 0 ? [cr] : []) }));
+    let z = runOf(res, '0-100');
+    ok(z.length === 1 && z[0].source === 'car' && z[0].t_s === 4.93 && z[0].quality === 'ok' && z[0].rate_hz === 10.4 && z[0].gear_start === 2 && z[0].gear_end === 3 &&
+        z[0].ambient_c === 7.5 && z[0].oil_c === 92 && z[0].drive_mode === 'SPORT' && z[0].program === 'S' && z[0].max_g_long === 0.62 && z[0].at === cr.m0 + off && z[0].seq === 0,
+    '13 a 0.31 segment with the car\'s run: taken as the car says (4.93 s, ok, 10.4 Hz, its gears), source car; outside, oil, mode, program, max g and the utc from the rows at its m0', JSON.stringify(res.runs));
+    ok(res.runs.length === 1, '13 ... nothing of the server\'s own search in segments with the car\'s list (the launch\'s 80-120, not in the list, is not added)', brief(res));
+    res = one(Object.assign({}, base, { runs: () => [carRun('0-100', 4.5, L0, { q: 'low', hz: 6.2, gap: 310 })] }));
+    ok(res.runs.length === 1 && res.runs[0].quality === 'low' && res.runs[0].source === 'car' && C.bestRun(res.runs, '0-100', true) === null,
+        '13 the car says low (6.2 Hz): kept as low, never a record (no best among the ok ones)', brief(res));
+    res = one(Object.assign({}, base, { runs: () => [] }));
+    ok(res.runs.length === 0, '13 0.31 segments with an empty list and a launch in the rows: no run (the car\'s timer is the word: it aborted or dropped it)', brief(res));
+    res = one(Object.assign({}, base, { runs: () => [], speed: (t) => (t < 3 ? 0 : Math.min(140, 45 * (t - 3))) }));
+    ok(res.runs.length === 0 && res.dropped === 0, '13 ... a 2.2 s launch there is not counted as dropped either', res.dropped);
+    // old segments, bad lists
+    res = one(Object.assign({}, base, { app: '0.30.0' }));
+    z = runOf(res, '0-100');
+    ok(z.length === 1 && z[0].source === 'rows' && Math.abs(z[0].t_s - EXP_0100) <= 0.05 && runOf(res, '80-120').length === 1 && runOf(res, '80-120')[0].source === 'rows',
+        '13 old segments (app 0.30, no runs in the meta): the server\'s own search, source rows', brief(res));
+    res = one(Object.assign({}, base, { runs: () => ({ k: '0-100' }) }));
+    z = runOf(res, '0-100');
+    ok(z.length === 1 && z[0].source === 'rows' && Math.abs(z[0].t_s - EXP_0100) <= 0.05 && JSON.stringify(res.runs_bad) === '[0]',
+        '13 a bad meta.runs (not a list): ignored, with its warning (runs_bad [0]); that segment gets the server\'s own search', brief(res) + ' ' + JSON.stringify(res.runs_bad));
+    res = one(Object.assign({}, base, { runs: () => [cr, 'x'] }));
+    z = runOf(res, '0-100');
+    ok(z.length === 1 && z[0].source === 'car' && z[0].t_s === 4.93 && runOf(res, '80-120').length === 1 && runOf(res, '80-120')[0].source === 'rows' && JSON.stringify(res.runs_bad) === '[0]',
+        '13 a list with one bad run: the good one is taken; the rows\' 0-100 of the same launch (finishing 0.7 s from it) is not doubled; the 80-120 the list lacks comes from the rows', brief(res));
+    // a segment border: the launch's rows in segment 0 (its list refused), the car's run in segment 1's list
+    const border = (d) => one(Object.assign({}, base, { segS: 10, runs: (i) => (i === 0 ? 'bad' : [carRun('0-100', Math.round((EXP_0100 + d) * 100) / 100, L0)]) }));
+    res = border(0.9);
+    z = runOf(res, '0-100');
+    ok(z.length === 1 && z[0].source === 'car' && z[0].seq === 0 && z[0].gear_start === 1 && runOf(res, '80-120').length === 1,
+        '13 across a segment border: the car\'s run in the next segment\'s list and the rows\' run of the same launch (finishes 0.9 s apart) in the segment before: once, the car\'s, its conditions from the segment before; the rows\' 80-120 (another kind, finishing near it) kept', brief(res));
+    res = border(1.1);
+    ok(runOf(res, '0-100').length === 2, '13 ... finishes 1.1 s apart: two runs', brief(res));
+    // two boots with the same mono: no match across them
+    const oA = Object.assign({}, base, { app: '0.30.0', final: false });
+    const oB = Object.assign({}, base, { boot: BOOT2, seq0: 1, runs: () => [carRun('0-100', 4.3, L0)] });
+    res = calcSegs(segsOf(sim(oA), Object.assign({ trip: TRIPX }, oA)).concat(segsOf(sim(oB), Object.assign({ trip: TRIPX }, oB))));
+    z = runOf(res, '0-100');
+    ok(z.length === 2 && z[0].source === 'rows' && z[1].source === 'car' && z[1].t_s === 4.3 && z[1].seq === 1,
+        '13 two boots, the mono clock from the same value: the rows\' run of the first and the car\'s of the second (finishing at the same mono) are two runs', brief(res));
+    // the car's run whose rows never came (their segment lost)
+    const oL = Object.assign({}, base, { segS: 10, runs: (i) => (i === 1 ? [carRun('0-100', 4.61, L0, { g0: 1, g1: 2, mode: 'comfort' })] : []) });
+    res = calcSegs(segsOf(sim(oL), Object.assign({ trip: TRIPX }, oL)).slice(1));
+    z = runOf(res, '0-100');
+    ok(z.length === 1 && z[0].source === 'car' && z[0].t_s === 4.61 && z[0].gear_start === 1 && z[0].gear_end === 2 && z[0].drive_mode === 'comfort' && z[0].ambient_c === null &&
+        z[0].max_g_long === null && z[0].at === Math.round(L0) + off && z[0].seq === 1,
+    '13 the car\'s run whose rows never came (their segment lost): taken; gears and mode from the car, the utc by its segment\'s clock', JSON.stringify(res.runs));
+    // the rows' search: a stretch's first row, the trip's last row, lost first samples
+    const oH = { durS: 40, off, segS: 10, speedMode: 'change', speed: launchV(23), vals };
+    const segH = segsOf(sim(oH), Object.assign({ trip: TRIPX }, oH));
+    res = calcSegs([segH[0]].concat(segH.slice(2)));
+    z = runOf(res, '0-100');
+    ok(z.length === 1 && Math.abs(z[0].t_s - EXP_0100) <= 0.05, '13 standing, a segment lost, then a launch (the speed on change: no sample since the 0 in the lost one): found, the first row\'s held 0 counts', brief(res));
+    res = one({ durS: 7.4, off, speed: launchV(3), vals });
+    ok(runOf(res, '0-100').length === 1, '13 the trip\'s last row is the first over 100: the run is found all the same (the silence after it fixes the finish)', brief(res));
+    res = one({ durS: 20, off, speed: launchV(3), deadZone: 15, vals });
+    ok(runOf(res, '0-100').length === 0 && runOf(res, '80-120').length === 1,
+        '13 a launch\'s first samples lost (the speed reads 0 up to 15 km/h): no 0-100, as the car (its start held at the extrapolation\'s bound: aborted); the 80-120 still', brief(res));
+    // the server's search is the car's own timer: the same samples, the same runs
+    const calcMod = require.cache[require.resolve(path.join(ROOT, 'server', 'lib', 'report_calc.js'))];
+    ok(calcMod && calcMod.children.some((m) => m.filename === path.join(ROOT, 'shared', 'runs.js')) && C.TH.gapMs === F.RUN.GAP_MS &&
+        !['standKmh', 'standMs', 'creepMs', 'startKmh', 'dropKmh', 'runMaxMs', 'okHz', 'okGapMs', 'min0100', 'min80120', 'staleMs', 'backMs'].some((k) => k in C.TH),
+    '13 report_calc.js requires shared/runs.js itself (the car\'s file) and keeps no run thresholds of its own (rec_format RUN)');
+    [
+        ['10 Hz on change, jitter ±30 ms', { speedMode: 'change', jitterMs: 30 }],
+        ['a 3 km/h dead zone', { deadZone: 3, jitterMs: 30 }],
+        ['without the fresh mask', { speedMode: 'nomask', jitterMs: 30 }],
+        ['43 Hz', { rowMs: 1000 / 43, jitterMs: 5 }],
+        ['80-120 rolling', { speed: (t) => (t < 5 ? 60 : Math.min(130, 60 + 15 * (t - 5))), speedMode: 'change', jitterMs: 30 }]
+    ].forEach((c) => {
+        const o = Object.assign({ durS: 20, off, speed: launchV(3), vals }, c[1]);
+        const rows = sim(o);
+        const mine = calcRows(rows, o).runs, car = carTimer(rows).filter((x) => F.RUN.KINDS.indexOf(x.k) >= 0);
+        const same = car.length > 0 && mine.length === car.length &&
+            car.every((x) => mine.some((m) => m.kind === x.k && m.t_s === x.t && m.rate_hz === x.hz && m.quality === x.q && m.at === x.m0 + off));
+        ok(same, '13 the server\'s search is the car\'s timer: ' + c[0] + ', the rows\' samples give the runs shared/runs.js gives fed with them (t, rate, quality, start)',
+            JSON.stringify([mine.map((m) => [m.kind, m.t_s, m.rate_hz, m.quality, m.at - off]), car.map((x) => [x.k, x.t, x.hz, x.q, x.m0])]));
+    });
+    // the order for bests and records: ok first, the car's own before the rows' search, then the faster
+    const rk = [{ kind: '0-100', t_s: 4.2, quality: 'ok', source: 'rows' }, { kind: '0-100', t_s: 4.9, quality: 'ok', source: 'car' }, { kind: '0-100', t_s: 4.0, quality: 'low', source: 'car' }];
+    ok(C.bestRun(rk, '0-100', false) === rk[1] && rk.slice().sort(C.cmpRuns).map((r) => r.t_s).join(',') === '4.9,4.2,4',
+        '13 the order of runs: ok before low, the car\'s own before the rows\' search, then the faster');
+    const two = (t) => (t < 3 ? 0 : t < 12 ? Math.min(120, A * (t - 3) - Bq * (t - 3) * (t - 3)) : t < 18 ? Math.max(0, 120 - 20 * (t - 12)) : t < 25 ? 0 : Math.min(130, A * (t - 25) - Bq * (t - 25) * (t - 25)));
+    res = one(Object.assign({}, base, { durS: 40, segS: 20, speed: two, runs: (i) => (i === 0 ? [cr] : 'bad') }));
+    z = runOf(res, '0-100');
+    ok(z.length === 2 && z[0].source === 'car' && z[1].source === 'rows' && z[1].t_s < z[0].t_s && C.bestRun(res.runs, '0-100', true) === z[0],
+        '13 a trip with the car\'s 4.93 and the rows\' 4.23 (another launch, its segment\'s list refused): the best, so the record and the message, is the car\'s', brief(res));
+    // the message's words
+    const tx = X.make({ tz: 'UTC' });
+    const words = [tx.runText({ kind: '0-100', t_s: 4.93, quality: 'ok', source: 'car' }, true), tx.runText({ kind: '80-120', t_s: 2.81, quality: 'ok', source: 'car' }, false),
+        tx.runText({ kind: '0-100', t_s: 5.2, quality: 'low', source: 'car' }, false), tx.runText({ kind: '0-100', t_s: 4.23, quality: 'ok', source: 'rows' }, true),
+        tx.runText({ kind: '80-120', t_s: 1.92, quality: 'low' }, false)];
+    ok(words.join(' | ') === '0–100 4,9 с (машина, рекорд) | 80–120 2,8 с (машина) | 0–100 5,2 с (машина, неточно) | 0–100 4,2 с (рекорд) | 80–120 1,9 с (неточно)',
+        '13 the message\'s runs: the one word «машина» for the car\'s own time; the rest as before', words.join(' | '));
+
+    // through the receiver: an old trip, a 0.31 trip, a refused list, an empty one; the pages, the message, the log
+    const dir = tmpDir();
+    NOW = T0;
+    let srv = await startRecv(dir);
+    let pg = await get(srv, '/records');
+    ok(pg.status === 200 && pg.text.indexOf(P.EMPTY) > 0 && /замеряет сама машина/.test(P.EMPTY), '13 /records with no runs yet: the car times them, the server finds them in older apps\' trips', P.EMPTY);
+    const out = path.join(dir, 'tg', 'out');
+    fs.writeFileSync(path.join(out, 'status.json'), JSON.stringify({ on: true, bot: 'catrec_test_bot', at: NOW }));
+    fs.writeFileSync(path.join(out, 'chat.json'), JSON.stringify({ chat_id: CHAT, bound_at: T0 - HOUR, bind_n: 1 }));
+    const launch25 = Object.assign({}, DRIVE, { speed: (t) => (t < 20 ? 20 : t < 22 ? 20 - 10 * (t - 20) : t < 25 ? 0 : Math.min(130, A * (t - 25) - Bq * (t - 25) * (t - 25))) });
+    const Lx = MONO0 + (25 + tau(1)) * 1000;
+    const tOld = '20261216-1700-cr0001', tNew = '20261216-1720-cr0002', tBad = '20261216-1740-cr0003', tNone = '20261216-1750-cr0004';
+    const carList = [carRun('0-100', 4.93, Lx, { g0: 1, g1: 2 }), carRun('80-120', 2.81, Lx + 3300, { g0: 2, g1: 3, hz: 41.6 })];
+    await upload(srv, tripSegs(tOld, 120, T0 - 50 * 60000, launch25));
+    await upload(srv, tripSegs(tNew, 120, T0 - 30 * 60000, Object.assign({ app: '0.31.0', runs: (i) => (i === 0 ? carList : []) }, launch25)));
+    await upload(srv, tripSegs(tBad, 120, T0 - 20 * 60000, Object.assign({ app: '0.31.0', runs: (i) => (i === 0 ? 'bad' : []) }, launch25)));
+    await upload(srv, tripSegs(tNone, 120, T0 - 10 * 60000, Object.assign({ app: '0.31.0', runs: () => [] }, launch25)));
+    await srv.hook.sweep();
+    await srv.hook.sweep();
+    const rep = (trip) => readJ(path.join(dir, 'reports', CAR, trip + '.json'));
+    const qtext = (trip) => { const q = readJ(path.join(dir, 'tg', 'queue', 'trip-' + CAR + '-' + trip + '.json')); return q ? q.text.split('\n')[1] : null; };
+    const rNew = rep(tNew), rOld = rep(tOld), rBad = rep(tBad), rNone = rep(tNone);
+    ok(rNew && rNew.runs.length === 2 && rNew.runs.every((r) => r.source === 'car') && rNew.best['0-100'].t_s === 4.93 && rNew.best['80-120'].t_s === 2.81 && rNew.best['80-120'].rate_hz === 41.6 &&
+        rOld && rOld.runs.length === 2 && rOld.runs.every((r) => r.source === 'rows'),
+    '13 through the receiver: the 0.31 trip\'s report has the car\'s runs (source car), the 0.30 trip\'s the server\'s own (source rows)', JSON.stringify([rNew && rNew.runs, rOld && rOld.runs]));
+    ok(rNew && JSON.stringify(rNew.records) === '["0-100","80-120"]' && qtext(tNew) === '0–100 4,9 с (машина, рекорд) · 80–120 2,8 с (машина, рекорд)' &&
+        qtext(tOld) === '0–100 4,2 с (рекорд) · 80–120 1,9 с (рекорд)',
+    '13 the car\'s own times are records over the server\'s older estimates (4.93 over 4.23); the message says «машина», the old trip\'s line as before', JSON.stringify([rNew && rNew.records, qtext(tNew), qtext(tOld)]));
+    const ix = readJ(path.join(dir, 'reports', CAR, 'index.json'));
+    const recs = readJ(path.join(dir, 'reports', CAR, 'records.json'));
+    ok(ix && ix.trips[tNew].runs.every((r) => r.source === 'car') && ix.trips[tOld].runs.every((r) => r.source === 'rows') && recs && recs.top['0-100'][0].trip === tNew &&
+        recs.top['0-100'][0].source === 'car' && recs.top['0-100'][1].trip === tOld,
+    '13 index.json and records.json keep the source; the tens put the car\'s own first', JSON.stringify(recs && recs.top['0-100'].map((r) => [r.trip, r.t_s, r.source])));
+    ok(rBad && rBad.runs_bad === 1 && rBad.runs.length === 2 && rBad.runs.every((r) => r.source === 'rows') &&
+        LOGS.some((l) => /"ev":"report_runs"/.test(l) && /"lvl":"warn"/.test(l) && l.indexOf('"trip":"' + tBad + '"') > 0 && /"seq":0/.test(l) && /"n":1/.test(l)),
+    '13 a trip whose first segment\'s meta.runs is not a list: the server\'s search for it, runs_bad 1 and a report_runs warning (car, trip, seq, n)', JSON.stringify(rBad && [rBad.runs_bad, rBad.runs.length]));
+    ok(rNone && rNone.runs.length === 0 && rNone.best['0-100'] === null && qtext(tNone) === 'Масло 95° · антифриз 90° · КПП 80°',
+        '13 a 0.31 trip with empty lists: no runs, no runs line in the message', JSON.stringify([rNone && rNone.runs, qtext(tNone)]));
+    pg = await get(srv, '/t/' + CAR + '/' + tNew);
+    const boxOf = (t) => t.slice(t.indexOf('<h2>Отчёт'), t.indexOf('<h2>Отчёт') + 3000);
+    ok(/4,93 с <span class="muted">машина<\/span> <b>рекорд<\/b>/.test(pg.text) && boxOf(pg.text).indexOf(P.CAR_NOTE) > 0, '13 the trip page: «машина» after the car\'s time, «рекорд», the note what it means', boxOf(pg.text));
+    pg = await get(srv, '/t/' + CAR + '/' + tOld);
+    ok(pg.status === 200 && boxOf(pg.text).indexOf('машина') < 0 && /4,2\d с/.test(boxOf(pg.text)), '13 ... the old trip\'s: no «машина»');
+    pg = await get(srv, '/records');
+    ok(/<dt>0–100<\/dt><dd>4,93 с <span class="muted">машина<\/span> · /.test(pg.text) && pg.text.indexOf(P.CAR_NOTE) > 0, '13 /records: the best 0-100 is the car\'s own, marked «машина», with the note', pg.text.slice(pg.text.indexOf('<h1>'), pg.text.indexOf('<h1>') + 600));
+    // a report of receiver 0.31.0 (its basis without calc): computed again once, quietly
+    const qn = fs.readdirSync(path.join(dir, 'tg', 'queue')).length;
+    const ixf = path.join(dir, 'reports', CAR, 'index.json');
+    const ix2 = readJ(ixf);
+    delete ix2.trips[tNew].basis.calc;
+    fs.writeFileSync(ixf, JSON.stringify(ix2));
+    const rf = path.join(dir, 'reports', CAR, tNew + '.json');
+    const r2 = readJ(rf);
+    delete r2.basis.calc;
+    r2.runs = [];
+    fs.writeFileSync(rf, JSON.stringify(r2));
+    await srv.close();
+    srv = await startRecv(dir);
+    pg = await get(srv, '/t/' + CAR + '/' + tNew);
+    const said = /Отчёт скоро пересчитается по новым правилам\./.test(pg.text);
+    NOW += 60000;
+    const sw = await srv.hook.sweep();
+    const r3 = readJ(rf);
+    ok(said && sw.done === 1 && r3.basis.calc === W.CALC && r3.runs.length === 2 && r3.runs[0].source === 'car' && r3.queued && fs.readdirSync(path.join(dir, 'tg', 'queue')).length === qn,
+        '13 a report made by receiver 0.31.0 (no calc in its basis): «пересчитается по новым правилам», then computed again once with the car\'s runs, no second message', JSON.stringify([said, sw, r3.basis]));
+    await srv.close();
+
+    // the update over many reports of 0.31.0 (review S-1 of 17.12.2026): they are made again before any newer trip,
+    // oldest first. 0.31.0 kept the rows' estimate (no source) also for a 0.31 trip the car timed at 4.80: a trip judged
+    // against that entry took its 5.00 or 4.90 of the car's for a record, for good
+    const dm = tmpDir();
+    NOW = T0;
+    srv = await startRecv(dm);
+    fs.writeFileSync(path.join(dm, 'tg', 'out', 'status.json'), JSON.stringify({ on: true, bot: 'catrec_test_bot', at: NOW }));
+    fs.writeFileSync(path.join(dm, 'tg', 'out', 'chat.json'), JSON.stringify({ chat_id: CHAT, bound_at: T0 - 9 * 24 * HOUR, bind_n: 1 }));
+    const app31 = (t) => Object.assign({ app: '0.31.0', runs: (i) => (i === 0 ? [carRun('0-100', t, Lx)] : []) }, launch25);
+    const tO = '20261210-0900-mg0000', tA = '20261214-1700-mg0001', tB = '20261216-1230-mg0002', tC = '20261216-1820-mg0003';
+    await upload(srv, tripSegs(tO, 120, T0 - 6 * 24 * HOUR, launch25));
+    await upload(srv, tripSegs(tA, 120, T0 - 2 * 24 * HOUR, app31(4.80)));
+    await upload(srv, tripSegs(tB, 120, T0 - 5 * HOUR, app31(5.00)));
+    const m0 = await srv.hook.sweep();
+    // what receiver 0.31.0 left: no calc in the basis, the rows' runs without a source in index.json
+    const ixm = path.join(dm, 'reports', CAR, 'index.json');
+    const repM = (t) => readJ(path.join(dm, 'reports', CAR, t + '.json'));
+    const ixM = readJ(ixm);
+    const est = ixM.trips[tO].runs.map((r) => { const x = Object.assign({}, r); delete x.source; return x; });
+    [tO, tA, tB].forEach((t) => {
+        delete ixM.trips[t].basis.calc;
+        ixM.trips[t].runs = est.map((r) => Object.assign({}, r));
+        const r = repM(t);
+        delete r.basis.calc;
+        fs.writeFileSync(path.join(dm, 'reports', CAR, t + '.json'), JSON.stringify(r));
+    });
+    fs.writeFileSync(ixm, JSON.stringify(ixM));
+    const qm = fs.readdirSync(path.join(dm, 'tg', 'queue')).length;
+    await srv.close();
+    srv = await startRecv(dm);
+    NOW += 60000;
+    await upload(srv, tripSegs(tC, 120, NOW - 10 * 60000, app31(4.90)));
+    NOW += 60000;
+    const m1 = await srv.hook.sweep();
+    const ixN = readJ(ixm);
+    const a0100 = (t) => JSON.stringify(ixN.trips[t].runs.filter((r) => r.kind === '0-100').map((r) => [r.t_s, r.source]));
+    ok(m0.done === 3 && m0.left === 0 && qm === 1 && m1.done === 3 && m1.left === 1 && repM(tC) === null && [tO, tA, tB].every((t) => ixN.trips[t].basis.calc === W.CALC) &&
+        a0100(tA) === '[[4.8,"car"]]' && a0100(tB) === '[[5,"car"]]' && JSON.stringify(repM(tB).records) === '[]' && repM(tB).queued,
+    '13 after the update the reports of 0.31.0 go first, oldest first: the 0.31 trip of 2 days ago has the car\'s 4.80 before the one of 5 h ago is judged (its 5.00 no record); a trip that just ended waits',
+    JSON.stringify([m0, qm, m1, repM(tC) && repM(tC).records, a0100(tA), repM(tB) && repM(tB).records]));
+    const m2 = await srv.hook.sweep();
+    const rC = repM(tC);
+    const qC = readJ(path.join(dm, 'tg', 'queue', 'trip-' + CAR + '-' + tC + '.json'));
+    const topM = readJ(path.join(dm, 'reports', CAR, 'records.json')).top['0-100'].map((r) => [r.trip, r.t_s, r.source]);
+    ok(m2.done === 1 && m2.left === 0 && rC && JSON.stringify(rC.records) === '[]' && qC && qC.text.split('\n')[1] === '0–100 4,9 с (машина)' && qC.silent === false &&
+        fs.readdirSync(path.join(dm, 'tg', 'queue')).length === qm + 1 &&
+        JSON.stringify(topM.slice(0, 3)) === JSON.stringify([[tA, 4.8, 'car'], [tC, 4.9, 'car'], [tB, 5, 'car']]) && topM[3][0] === tO && topM[3][2] === 'rows',
+    '13 ... then the trip that just ended: the car\'s 4.90 is no record over the 4.80 of 2 days ago, nor in its message; one message more; the tens in order',
+    JSON.stringify([m2, rC && rC.records, qC && qC.text.split('\n')[1], topM]));
+    await srv.close();
+}
+
 /* ======================= 9. memory ======================= */
 
 const HEAP_MB = 40;
@@ -1183,6 +1467,7 @@ async function main() {
         if (want(9)) await checkMemory();
         if (want(10)) await checkOneWriter();
         if (want(11)) await checkFiles();
+        if (want(13)) await checkCarRuns();
         if (want(12)) await checkLogFields();
     } finally {
         rmAll();

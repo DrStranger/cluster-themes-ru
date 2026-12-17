@@ -5,8 +5,9 @@
  *   - the sweep: a timer (first after cfg.reportFirstMs = 2 min, then every cfg.reportSweepMs = 1 min) finds the
  *     finished trips (the last segment came and no seq is missing, or nothing came for RECV_REPORT_WAIT_H hours) whose
  *     report is missing or out of date, and computes at most cfg.reportBatch (3) of them, one at a time, streaming
- *     segment by segment (report_calc.js). Trips that ended within a day go first (their message is waiting), then
- *     the older ones, oldest first. A trip that got more segments later is computed again, quietly.
+ *     segment by segment (report_calc.js). Reports of an older calculation go first, oldest first (sweep); then the
+ *     trips that ended within a day (their message is waiting), then the older ones, each oldest first. A trip that
+ *     got more segments later is computed again, quietly.
  *   - per report: reports/<car>/... (report_store.js); the Telegram message into tg/queue/ once per trip (when the
  *     bridge is on and a chat is bound, the trip is long enough and not older than a day); tg/in/answers.json.
  *   - the pages: /records («Рекорды»), /tg («Telegram»), the «Отчёт» box on the trip page; the actions /tg/code,
@@ -26,7 +27,7 @@ const X = require('./report_text');
 const P = require('./report_pages');
 const { RepStore } = require('./report_store');
 
-const LOG_FIELDS = ['complete', 'runs', 'warn_n', 'queued', 'silent', 'left', 'removed_n', 'dir'];
+const LOG_FIELDS = ['complete', 'runs', 'warn_n', 'queued', 'silent', 'left', 'removed_n', 'dir', 'runs_car'];
 const REFUSED = Log.allow(LOG_FIELDS);
 
 const DAY = 86400000, HOUR = 3600000;
@@ -45,30 +46,35 @@ function readiness(v, now, waitH) {
     return null;
 }
 
-/** The report's basis: what it was computed from (a late segment changes it; a variant of a seq does not). */
+/**
+ * The report's basis: what it was computed from (a late segment changes it; a variant of a seq does not) and how
+ * (CALC: a report of an older calculation is made again once, quietly).
+ */
+const CALC = 2;                      // 2: receiver 0.31.1, the car's own runs (meta.runs); none: 0.31.0
 function basisOf(v) {
     const missN = v.missing.reduce((a, m) => a + (m[1] - m[0] + 1), 0);
-    return { segs: v.segs, last_seq: v.segs + missN - 1, final: !!v.final, missing_n: missN };
+    return { segs: v.segs, last_seq: v.segs + missN - 1, final: !!v.final, missing_n: missN, calc: CALC };
 }
-const sameBasis = (a, b) => !!a && !!b && a.segs === b.segs && a.last_seq === b.last_seq && a.final === b.final && a.missing_n === b.missing_n;
+const sameSegs = (a, b) => !!a && !!b && a.segs === b.segs && a.last_seq === b.last_seq && a.final === b.final && a.missing_n === b.missing_n;
+const sameBasis = (a, b) => sameSegs(a, b) && a.calc === b.calc;
 
-/** A run as kept in index.json and records.json (no seq, no rate). */
+/** A run as kept in index.json and records.json (no seq, no rate). source: 'car' (the car's own time) or 'rows'. */
 function compactRun(r) {
     return {
         kind: r.kind, t_s: r.t_s, at: r.at, gear_start: r.gear_start, gear_end: r.gear_end, ambient_c: r.ambient_c, oil_c: r.oil_c,
-        drive_mode: r.drive_mode, program: r.program, max_g_long: r.max_g_long, quality: r.quality
+        drive_mode: r.drive_mode, program: r.program, max_g_long: r.max_g_long, quality: r.quality, source: r.source === 'car' ? 'car' : 'rows'
     };
 }
 
-/** The runs index.json keeps of a trip: the RUNS_INDEX fastest 'ok' ones of each kind and the latest RUNS_INDEX_LAST. */
+/** The runs index.json keeps of a trip: the RUNS_INDEX best 'ok' ones of each kind (C.cmpRuns) and the latest RUNS_INDEX_LAST. */
 function indexRuns(runs) {
     const keep = new Set();
-    C.KINDS.forEach((k) => runs.filter((r) => r.kind === k && r.quality === 'ok').sort((a, b) => a.t_s - b.t_s).slice(0, RUNS_INDEX).forEach((r) => keep.add(r)));
+    C.KINDS.forEach((k) => runs.filter((r) => r.kind === k && r.quality === 'ok').sort(C.cmpRuns).slice(0, RUNS_INDEX).forEach((r) => keep.add(r)));
     runs.slice(-RUNS_INDEX_LAST).forEach((r) => keep.add(r));
     return runs.filter((r) => keep.has(r)).map(compactRun);
 }
 
-/** records.json from the car's index (REPORTS.md "Records"). */
+/** records.json from the car's index (REPORTS.md "Records"): the tens in C.cmpRuns order (the car's own times first). */
 function recordsOf(car, ix, now) {
     const all = [];
     let maxKmh = null, gLat = null, gBrake = null, longest = null;
@@ -83,7 +89,7 @@ function recordsOf(car, ix, now) {
     });
     const top = {};
     C.KINDS.forEach((k) => {
-        top[k] = all.filter((r) => r.kind === k && r.quality === 'ok').sort((a, b) => a.t_s - b.t_s || a.sort - b.sort).slice(0, 10);
+        top[k] = all.filter((r) => r.kind === k && r.quality === 'ok').sort((a, b) => C.cmpRuns(a, b) || a.sort - b.sort).slice(0, 10);
     });
     const when = (r) => (isNum(r.at) ? r.at : r.sort || 0);
     const last = all.slice().sort((a, b) => when(b) - when(a)).slice(0, 20);
@@ -191,6 +197,8 @@ async function make(ctx) {
         const calc = new C.TripCalc();
         await T.eachSegment(t, (seq) => store.readSegGz(car, trip, seq), cfg.unzipMax, (p, e, off) => { calc.segment(p, e, off); });
         const res = calc.finish();
+        // a segment whose meta.runs was refused (rec_format's meta/runs warning): its rows were searched instead
+        if (res.runs_bad.length) log.warn('report_runs', { car, trip, seq: res.runs_bad[0], n: res.runs_bad.length, why: 'meta_runs' });
         const ix = await rs.index(car);
         const prev = ix.trips[trip] || null;
         const sort = v.sortKey;
@@ -201,7 +209,8 @@ async function make(ctx) {
         const slow = res.tyres.delta ? C.slowWheels(hist, sort) : [];
         const drop = C.dropWheels(res.tyres);
         const warnings = C.warnings(v, res, slow, drop).map((w) => Object.assign({}, w, { text: X.warnText(w) }));
-        // the best runs, and the records this trip set (against the car's earlier trips)
+        // the best runs, and the records this trip set (against the car's earlier trips, in C.cmpRuns order: the car's
+        // own times before the rows' search, then the faster)
         const best = {};
         C.KINDS.forEach((k) => { best[k] = C.bestRun(res.runs, k, false); });
         const records = C.KINDS.filter((k) => {
@@ -211,9 +220,9 @@ async function make(ctx) {
             Object.keys(ix.trips).forEach((id) => {
                 const e = ix.trips[id];
                 if (id === trip || !((e.sort || 0) < sort)) return;
-                (e.runs || []).forEach((r) => { if (r.kind === k && r.quality === 'ok' && (before === null || r.t_s < before)) before = r.t_s; });
+                (e.runs || []).forEach((r) => { if (r && r.kind === k && r.quality === 'ok' && (before === null || C.cmpRuns(r, before) < 0)) before = r; });
             });
-            return before === null || b.t_s < before;
+            return before === null || C.cmpRuns(b, before) < 0;
         });
         const mx = v.max || {}, mn = v.min || {};
         const distKm = Math.round(v.dist_m / 10) / 100;
@@ -225,7 +234,7 @@ async function make(ctx) {
             duration_ms: v.duration_ms, drive_ms: v.moving_ms, dist_km: distKm, dist_src: v.dist_src,
             avg_kmh: v.moving_ms > 0 ? Math.round(distKm / (v.moving_ms / HOUR) * 10) / 10 : null,
             max_kmh: val(mx.speed_kmh),
-            runs: res.runs, runs_n: res.runs_n, dropped: res.dropped, best, records,
+            runs: res.runs, runs_n: res.runs_n, dropped: res.dropped, runs_bad: res.runs_bad.length, best, records,
             temps: {
                 oil_max: val(mx.oil_temp_c), coolant_max: val(mx.coolant_temp_c), gearbox_max: val(mx.gearbox_oil_temp_c),
                 intake_max: val(mx.intake_temp_c), ambient_min: val(mn.ambient_temp_c), ambient_max: val(mx.ambient_temp_c)
@@ -264,7 +273,7 @@ async function make(ctx) {
         try { await writeAnswers(); } catch (e) { log.warn('report_answers', { reason: e.code || 'error' }); }
         log.info('report', {
             car, trip, result: prev ? 'update' : 'new', complete, ms: Date.now() - t0, segs: res.segs, rows: res.rows,
-            runs: res.runs_n, warn_n: warnings.length
+            runs: res.runs_n, runs_car: res.runs.filter((r) => r.source === 'car').length, warn_n: warnings.length
         });
         return prev ? 'update' : 'new';
     }
@@ -293,12 +302,18 @@ async function make(ctx) {
         return true;
     }
 
-    /** One pass of the timer: the finished trips without an up-to-date report, at most `batch`. */
+    /**
+     * One pass of the timer: the finished trips without an up-to-date report, at most `batch`. Reports of an older
+     * calculation (basis.calc) go first, oldest first, before any other trip: a report's records are judged against
+     * the earlier trips' runs in index.json, and an older calculation ranks them otherwise (0.31.0 kept no source, so
+     * the car's own 4.80 stood there as the rows' 4.23 and a newer 5.10 of the car's beat it: review S-1 of
+     * 17.12.2026). Then the trips that ended within a day (their message is waiting), then the rest, each oldest first.
+     */
     async function sweep() {
         const d = await ensureDirs();
         if (!d.rep) return { done: 0, left: 0 };
         const now = cfg.now();
-        const fresh = [], old = [], again = [];
+        const older = [], fresh = [], old = [], again = [];
         let bridgeOn = null;
         for (const v of store.list()) {
             if (!readiness(v, now, waitH)) continue;
@@ -316,14 +331,15 @@ async function make(ctx) {
                 }
                 continue;
             }
-            (isNum(end) && now - end <= DAY ? fresh : old).push(v);
+            if (e && !(e.basis && e.basis.calc === CALC)) older.push(v);
+            else (isNum(end) && now - end <= DAY ? fresh : old).push(v);
         }
         for (const v of again) {
             if (closed) break;
             try { await requeue(v); } catch (e) { log.warn('report_queue', { car: v.car, trip: v.trip, result: 'error', reason: e.code || 'error' }); }
         }
         const byTime = (a, b) => a.sortKey - b.sortKey;
-        const all = fresh.sort(byTime).concat(old.sort(byTime));
+        const all = older.sort(byTime).concat(fresh.sort(byTime), old.sort(byTime));
         const todo = all.slice(0, batch);
         let done = 0;
         for (const v of todo) {
@@ -407,7 +423,7 @@ async function make(ctx) {
         return ctx.ui.notFound(res);
     }
 
-    const pages = P.make({ cfg, store, rs, text, ui: ctx.ui, waitH, readiness, basisOf, sameBasis, code, control, dirsOk: () => dirs });
+    const pages = P.make({ cfg, store, rs, text, ui: ctx.ui, waitH, readiness, basisOf, sameBasis, sameSegs, code, control, dirsOk: () => dirs });
 
     if (typeof cfg.reportHook === 'function') cfg.reportHook({ sweep, compute, rs, readiness, basisOf, code: () => mem, writeAnswers });
 
@@ -431,4 +447,4 @@ async function make(ctx) {
     };
 }
 
-module.exports = { make, readiness, basisOf, sameBasis, recordsOf, indexRuns, LOG_FIELDS, REFUSED };
+module.exports = { make, readiness, basisOf, sameBasis, sameSegs, recordsOf, indexRuns, LOG_FIELDS, REFUSED, CALC };

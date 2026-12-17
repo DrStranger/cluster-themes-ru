@@ -147,7 +147,10 @@ left out and never stops the engines.
   at its top. Both engines get it as `ctx.runs` (the Drag theme's tokens, `{{runCard}}`, the warnings box's own note
   through `bmw_alerts.js` `own`, the HUD's `"showWhen": "runCard"` / `"!runCard"` and `"runTone"`); main.js gives it
   `conditions` (the cluster engine's drive mode, program, gear, outside and oil temperature) and hands every finished
-  run to the trip recorder (`recorder.addRun` -> the segment's `meta.runs`). Its bests are `data/runs.json`.
+  run to the trip recorder (`recorder.addRun` -> the segment's `meta.runs`). Its bests are `data/runs.json`. The
+  receiver runs the same file (`server/lib/report_calc.js`: the trip report times older apps' rows with it, the image
+  copies it): keep its requires to Node's core modules and `./rec_format.js` (`receiver_check` §15 loads the image's
+  files alone).
 - `shared/sig_probe.js` (SigProbe) with `shared/lazy_watch.js` (LazyWatch): a field is watched only when
   `hub.loadConfig(iface)` has it. The new `_optional` interfaces (Light, VehicleStabilizationManagement) are watched
   15 s after `start()` and after every watch the hub began has settled, with the breaker `data/.sig-newwatch` (the app

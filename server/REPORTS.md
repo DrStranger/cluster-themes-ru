@@ -1,12 +1,13 @@
 # Trip reports, records and the Telegram bridge
 
-The receiver turns every finished trip into a short report: distance, time, speeds, the 0-100 and 80-120 runs it
-finds by itself, temperatures, tyres, warnings only when something is wrong. The owner sees it on the trip page and on
+The receiver turns every finished trip into a short report: distance, time, speeds, the 0-100 and 80-120 runs (the
+car's own times since Cat Clusters 0.31, else found in the rows), temperatures, tyres, warnings only when something is
+wrong. The owner sees it on the trip page and on
 «Рекорды», and gets one Telegram message per trip. This file is for whoever changes that code.
 
 | part | files | runs in |
 |---|---|---|
-| the receiver's module | `lib/report_web.js` (sweep, queue, actions), `lib/report_calc.js` (runs, tyres, warnings), `lib/report_text.js` (Russian texts), `lib/report_pages.js` (pages), `lib/report_store.js` (files), `lib/report_io.js` (careful file access) | `receiver` (it has the trips; no network) |
+| the receiver's module | `lib/report_web.js` (sweep, queue, actions), `lib/report_calc.js` (runs, tyres, warnings; the runs' search is `../shared/runs.js`, the car's own timer), `lib/report_text.js` (Russian texts), `lib/report_pages.js` (pages), `lib/report_store.js` (files), `lib/report_io.js` (careful file access) | `receiver` (it has the trips; no network) |
 | the bridge | `tg/main.js` (loops, binding, commands, sending), `tg/bot.js` (Bot API client) | `tg` (outbound to api.telegram.org only; sees only `data/tg`) |
 | tests | `../tools/report_check.js` | Node 20+, offline |
 
@@ -23,54 +24,72 @@ A trip's view (`trips.js tripView`, from the receiver's in-memory index) is:
 - **partial**: otherwise, once nothing came for `RECV_REPORT_WAIT_H` hours (default 6, 1-72): the car may have lost
   segments (its ring on the flash) or the last one never came.
 
-A report remembers its **basis** `{segs, last_seq, final, missing_n}`. When a later segment changes it, the report is
-computed again quietly: there is never a second message. A variant of a seq (same seq, other bytes) does not change
-the basis.
+A report remembers its **basis** `{segs, last_seq, final, missing_n, calc}`. When a later segment changes it, the
+report is computed again quietly: there is never a second message. A variant of a seq (same seq, other bytes) does not
+change the basis. `calc` is the calculation's version (2 since receiver 0.31.1, the car's own runs; reports of 0.31.0
+have none): an older report is computed again once, quietly, three a minute; until then its trip page says «Отчёт
+скоро пересчитается по новым правилам». These go before any other trip, oldest first: a report's records are judged
+against the earlier trips' runs in `index.json`, and 0.31.0 kept there the rows' estimate without a source also for a
+trip the car timed, so a newer trip judged against it would take a slower time of the car's for a record, for good
+(review S-1 of 17.12.2026). A trip that ends meanwhile waits for them (its message too: silent after an hour).
 
 The sweep is a timer of the module: first after `cfg.reportFirstMs` (120 000 ms), then every `cfg.reportSweepMs`
-(60 000), at most `cfg.reportBatch` (3) trips per pass, one at a time. Trips that ended within the last day go first
-(their message is waiting), each group oldest first. A first start over old data catches up three trips a minute.
-The first pass waits so that the start stays light (`receiver_check` §14 measures the heap of a child receiver in its
-first seconds; with the delay set to 0 it still passes, 21.5 MB peak against 21.2: the calculation streams). A report
-that failed (a disk error) is tried again after an hour, or when its basis changes.
+(60 000), at most `cfg.reportBatch` (3) trips per pass, one at a time. After the reports of an older `calc`, trips
+that ended within the last day go first (their message is waiting), then the older ones, each group oldest first. A
+first start over old data catches up three trips a minute. The first pass waits so that the start stays light
+(`receiver_check` §14 measures the heap of a child receiver in its first seconds; with the delay set to 0 it still
+passes, 21.5 MB peak against 21.2: the calculation streams). A report that failed (a disk error) is tried again after
+an hour, or when its basis changes.
 
 The calculation streams: segment after segment (`trips.js eachSegment` over `store.readSegGz`); between segments it
-keeps a few numbers and two bounded tyre windows. A 3 h trip (180 segments, 108 000 rows) takes about 0.5 s and less
-than 14 MB of heap (`report_check` §9 runs it under a 40 MB limit).
-
-## Reading the rows
-
-Every row holds every column's last value (held), and its `fresh` bit says a new sample came since the row before.
-The car sends the speed **on change only** (a SOME/IP field): while it stands, no speed sample comes at all, sometimes
-for minutes. So:
-
-- standing is judged on the **held** value, row by row;
-- a crossing is placed between the **row before** (its held value is the reading at that time) and the row with the
-  new sample;
-- rows further apart than 500 ms (the recorder paused, a new boot), time going back or a missing segment reset
-  everything; files without the `fresh` mask take a change of value as a sample.
+keeps a few numbers, the last 30 s of rows' conditions (for the runs) and two bounded tyre windows. A 3 h trip (180
+segments, 108 000 rows) takes about 0.6 s and about 21 MB of heap at its peak, garbage included (`report_check` §9
+runs it under a 40 MB limit).
 
 ## Runs
 
-| rule | value | why |
-|---|---|---|
-| 0-100 needs standing | held speed <= 0.5 km/h for >= 1.0 s | a rolling start is not a 0-100 |
-| creeping after standing | the start within 2.5 s of the standing's end | 0.5-1 km/h creeping in traffic |
-| 0-100 start | the crossing of 1 km/h | the timer starts when the car moves |
-| start from the row pair | when the pair's slope is at most 1.25 x the slope of the next samples (up to 4 within 400 ms) | the plain case: interpolation |
-| start from the slope | otherwise, or the pair 300+ ms apart: the line through the next samples, back to 1 km/h, at most 1 s back | wheel speed sensors read 0 below a few km/h (a dead zone): the reading before the first one over 1 can be 0 while the car already moves |
-| 80-120 start | the last crossing of 80 from below (the row before under 80); back under 80 ends the run, the next crossing starts it again | a rolling overtake; holding 80 with the reading over and under it must not add the holding time (review D-2 of 17.12.2026) |
-| finish | the crossing of 100 / 120 between the row before and the sample | not rounded to the sample rate |
-| cancel | the speed falls > 3 km/h below the run's maximum; > 20 s; two samples inside the run > 500 ms apart | a lift, a slow drive, a hole in the data |
-| quality `ok` | >= 8 samples a second and no gap over 250 ms; else `low` («неточно», never a record) | the car's rows are 10 Hz |
-| implausible | 0-100 < 3.0 s, 80-120 < 1.5 s: dropped (counted) | far under the car's own figures (0-100 officially 4.8 s): a glitch, not a run |
-| kept | 300 runs per trip (the 100 fastest `ok` of each kind and the latest); `index.json` keeps the 10 fastest `ok` of each kind and the latest 5 per trip | the best run is never lost, however late in a long trip it comes |
+**The car's own** (Cat Clusters 0.31 and later): the app times every 0-100 and 80-120 itself (`shared/runs.js`, on
+each speed sample as it arrives) and lists them in the meta of the segment that closes next, `meta.runs` (at most 8,
+each checked by `rec_format.cleanRun`). The report takes them as they are: `t`, `q` (`ok` / `low`), the rate, the gears
+at start and finish; `source: 'car'`. The rest of a run's conditions (outside, oil, `drive_mode`, `program`, the
+largest `g_long`, the utc of its start, the seq) come from the rows at its `m0`..`m1` by `mono_ms`, also when they are
+in the segment before (the last 30 s of rows are kept); a run whose rows never came is taken all the same (`drive_mode`
+then the car's bucket). A 0.31 segment with an empty list has no run: the car's timer is the word (it aborted or
+dropped what the rows might show).
 
-The conditions of a run are the held values at its start: gear (and at the finish), outside temperature, oil,
-`drive_mode`, `program`; plus the largest `g_long` inside it and the utc of the start. Measured on synthetic launches
-(`report_check` §1): the error is about 2 ms at 10 Hz with ±30 ms jitter, at 43 Hz, with the speed on change only,
-without the mask and with a 3 km/h dead zone (the target: 50 ms at 10 Hz, 20 ms at 43 Hz). The runs the car will put
-into `meta.runs` (Cat Clusters 0.31) are not read yet.
+**The server's own search**, for segments without the list (the app 0.30 and older: the meta line has no `runs`,
+`trips.js parseSeg`) and for a segment whose list was refused (`rec_format`'s `meta`/`runs` warning: not a list, a bad
+run, more than 8; what is good in it is taken too): the very same timer, `shared/runs.js`, fed with the rows (the same
+file and `rec_format.RUN` as the car, so the rules are the car's: the pair and the extrapolation at the start, the
+wheel sensors' dead zone, the abort when the extrapolation is held at its bound, the cancels, the quality, the
+implausible ones). `source: 'rows'`. How the rows feed it:
+
+- a row whose `fresh` bit for the speed is set is a sample at the row's `mono_ms` (an empty cell with the bit: the
+  car's "no value"); files without the mask take a change of value as a sample;
+- the first row of a stretch gives its held value too: the speed comes on change only, so standing still the last 0
+  may be minutes old (or in a segment that was lost);
+- the timer's own waits (a finish fixed 300 ms after its sample without the next one, the 500 ms gap) run on a clock
+  the rows move;
+- rows further apart than 500 ms (the recorder paused), time going back, another boot or a missing segment end the
+  stretch: its silence runs out (a finish waiting is fixed, a run open is aborted), and a new timer starts.
+
+A run of the search is kept when the row of its finish is in a segment without the car's list, and when the car has no
+run of the same kind in the same boot finishing within 1 s of it (`TH.dedupMs`: the car's list may come with the
+segment after the rows that show it). Two boots never match (the mono clock starts again).
+
+Measured on synthetic launches (`report_check` §1, §13): the error is 2-8 ms at 10 Hz with ±30 ms jitter, at 43 Hz,
+with the speed on change only, without the mask and with a 3 km/h dead zone (the target: 50 ms at 10 Hz, 20 ms at
+43 Hz); the same samples given to `shared/runs.js` directly give the very same runs. Since 0.31.1 a creep under 1 km/h
+after standing counts as the launch (the car's rule; 0.31.0's own search refused it), and a launch whose first samples
+are lost (the speed reads 0 up to 15 km/h) is no run (0.31.0 went back up to 1 s along the slope).
+
+| rule | value |
+|---|---|
+| 80-120 | from the last crossing of 80 from below: back under 80 ends the run quietly, so holding 80 adds nothing (review D-2 of 17.12.2026) |
+| quality `ok` | the car's (`RUN.OK_HZ`, `RUN.OK_GAP_MS`); `low` is «неточно», never a record |
+| kept | 300 runs per trip (the 100 best `ok` of each kind and the latest); `index.json` keeps the 10 best `ok` of each kind and the latest 5 per trip |
+| best, records | `ok` before `low`, **the car's own before the rows' search**, then the faster (`cmpRuns`): a trip's best (the message), a report's `records` and the tens of «Рекорды» |
+| implausible | the car's `RUN.MIN_S` (0-100 < 3.0 s, 80-120 < 1.5 s): dropped; the search's are counted (`dropped`) |
 
 ## Tyres
 
@@ -103,10 +122,12 @@ Only when something is wrong; no data, no warning (never «0 °C»). The constan
 
 ## Records
 
-`reports/<car>/records.json` is rebuilt from `index.json` at every report: the ten best 0-100 and 80-120 (`ok` only)
-with their conditions and trips, the latest 20 runs, the highest speed, the largest lateral `g` (by magnitude), the
+`reports/<car>/records.json` is rebuilt from `index.json` at every report: the ten best 0-100 and 80-120 (`ok` only,
+the car's own first: `cmpRuns`) with their conditions, source and trips, the latest 20 runs, the highest speed, the largest lateral `g` (by magnitude), the
 hardest braking (`g_long` min), the longest trip (km). A trip deleted by `RECV_ON_FULL=prune` keeps its lines, marked
-«поездка удалена» without a link. A report's `records` lists the kinds whose best `ok` run beats every earlier trip.
+«поездка удалена» without a link. A report's `records` lists the kinds whose best `ok` run beats every earlier trip's
+in that order (so the first car's own time is a record over older estimates of the search). The pages mark the car's
+own times «машина».
 
 ## Files
 
@@ -144,8 +165,10 @@ The report (`reports/<car>/<trip>.json`):
 ```
 { v: 1, car, trip, basis, complete: 'final' | 'partial', computed_at,
   start, end, time_known, tz_min, duration_ms, drive_ms (> 3 km/h), dist_km (by the speed; else GPS), dist_src, avg_kmh, max_kmh,
-  runs: [{ kind, t_s, at, seq, gear_start, gear_end, ambient_c, oil_c, drive_mode, program, max_g_long, rate_hz, quality }],
-  runs_n, dropped, best: { '0-100': run | null, '80-120': run | null }, records: ['0-100', ...],
+  runs: [{ kind, t_s, at, seq, gear_start, gear_end, ambient_c, oil_c, drive_mode, program, max_g_long, rate_hz, quality,
+          source: 'car' | 'rows' }],
+  runs_n, dropped, runs_bad (segments whose meta.runs was refused), best: { '0-100': run | null, '80-120': run | null },
+  records: ['0-100', ...],
   temps: { oil_max, coolant_max, gearbox_max, intake_max, ambient_min, ambient_max },
   tyres: { start, end, med, delta (against the axle partner), temps_end },
   state_end: { at, tz_min, odo_km, range_km, fuel_l, fuel_pct, tyres },
@@ -159,7 +182,7 @@ Plain text (no `parse_mode`), at most 1000 characters, never a coordinate, a pla
 
 ```
 Ср 16.12 18:42 · 23,4 км · 0:41 · Ø 42 км/ч · макс 142
-0–100 4,2 с (рекорд) · 80–120 1,9 с
+0–100 4,9 с (машина, рекорд) · 80–120 2,8 с (машина)
 Масло 108° · антифриз 96° · КПП 84°
 ⚠ Масло до 137 °C
 https://<RECV_DOMAIN>/t/<car>/<trip>
@@ -167,7 +190,8 @@ https://<RECV_DOMAIN>/t/<car>/<trip>
 
 The weekday and time are the trip's start in the car's own zone (`tz_min` of its segments, from the car's clock since
 0.30.0: right also on a trip to Greece), else in `RECV_TZ`; a `tz_min` of 0 is used only when `RECV_TZ` is UTC (0 is
-also what an unset zone looked like). «Поездка (время неизвестно)» when the clock was unset; «Часть сегментов не
+also what an unset zone looked like). «машина» marks a time the car took itself (the server's search has no word);
+«Поездка (время неизвестно)» when the clock was unset; «Часть сегментов не
 дошла» for a partial report; the car's id first when there is more than one car; no link without `RECV_DOMAIN`. The
 pages keep `RECV_TZ` like the rest of the site.
 
@@ -224,8 +248,9 @@ network error gives its code, never its message; there is no URL, text or chat i
 ## Logs
 
 One JSON line per event (`lib/log.js`), the modules' own field names added with `Log.allow` (none refused, none of
-`Log.NEVER`). Receiver: `report` (car, trip, result, complete, ms, segs, rows, runs, warn_n), `report_queue` (car,
-trip, result, why, silent, removed_n), `report_sweep`, `report_dir` (with «на сервере: sudo chown -R 1000:1000 data»),
+`Log.NEVER`). Receiver: `report` (car, trip, result, complete, ms, segs, rows, runs, runs_car, warn_n),
+`report_runs` (a warning: car, trip, seq of the first segment whose meta.runs was refused, n of them, why
+`meta_runs`), `report_queue` (car, trip, result, why, silent, removed_n), `report_sweep`, `report_dir` (with «на сервере: sudo chown -R 1000:1000 data»),
 `tg_action` (kind, n). Bridge: `tg_start`, `tg_on`, `tg_api` (method, status, code, ms), `tg_bind` (result, n),
 `tg_unbind`, `tg_cmd` (kind), `tg_send` (kind, result, status), `tg_dir`, `tg_file`.
 
@@ -235,4 +260,7 @@ trip, result, why, silent, removed_n), `report_sweep`, `report_dir` (with «на
 on 127.0.0.1, segments made by `shared/rec_format.js`, a fake Bot API on 127.0.0.1, a network fuse that fails any other
 host or DNS lookup; a virtual clock for the receiver and for the bridge. Sections: 1 runs, 2 reports through the
 receiver, 3 warnings, 4 tyres, 5 records and pages, 6 queue and answers, 7 the bridge, 8 canaries (token, chat id,
-code), 9 memory, 10 one writer, 11 files from the bridge's side, 12 log fields and the fuse.
+code), 9 memory, 10 one writer, 11 files from the bridge's side, 12 log fields and the fuse, 13 the car's own runs
+(meta.runs taken, the search's fallback, no doubles across segment borders and boots, bad lists, the order, the
+words, a report of 0.31.0 computed again; after the update the reports of 0.31.0 before any newer trip, oldest
+first).

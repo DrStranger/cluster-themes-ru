@@ -1,46 +1,51 @@
 'use strict';
 /**
- * report_calc.js - what a trip report computes from the car's 10 Hz rows (server/REPORTS.md): the runs 0-100 and
- * 80-120, the tyres, the cold revs, the last values (odometer, range, fuel, tyres), the warnings' conditions.
+ * report_calc.js - what a trip report computes from the car's segments (server/REPORTS.md): the runs 0-100 and 80-120,
+ * the tyres, the cold revs, the last values (odometer, range, fuel, tyres), the warnings' conditions.
  *
  *   const C = require('./report_calc');
  *   const calc = new C.TripCalc();
  *   await T.eachSegment(t, readGz, unzipMax, (p, e, off) => { calc.segment(p, e, off); });   // one segment at a time
- *   const r = calc.finish();          // { runs, dropped, tyres, cold_ms, rows, segs, last }
+ *   const r = calc.finish();          // { runs, runs_n, dropped, runs_bad, tyres, cold_ms, rows, segs, last }
  *
- * Streaming: one segment's rows at a time; between segments the state is a few numbers plus bounded tyre windows, so
- * the memory does not grow with the trip. Every threshold is in TH; the reasons are in server/REPORTS.md. Nothing here
- * reads files or throws on odd data (a malformed cell is just no value).
+ * Streaming: one segment's rows at a time; between segments the state is a few numbers, the last half minute of rows
+ * (the runs' conditions) and bounded tyre windows, so the memory does not grow with the trip (the runs' list aside).
+ * Nothing here reads files or throws on odd data (a malformed cell is just no value).
  *
- * How a cell is read (rec_format.js): each row holds every column's last value (held), and the 'fresh' bit says a new
- * sample came since the row before. The car sends the speed on change only (a SOME/IP field), so while it stands no
- * sample comes at all: standing is judged on the held value, row by row, and a crossing is placed between the row
- * before (its held value is the reading at that time) and the row with the new sample. Rows further apart than
- * TH.gapMs (the recorder stopped) or a missing segment reset everything.
+ * The runs (Cat Clusters 0.31 and later): the car times them itself (shared/runs.js) and lists them in each segment's
+ * meta.runs (rec_format cleanRun). Those are taken as they are (t, q, m0, m1: source 'car'); the rows give only their
+ * conditions (by mono_ms, also from the segment before). Segments without the list (the app 0.30 and older, trips.js
+ * parseSeg runsSent) or with a bad one (rec_format's meta/runs warning) get the server's own search: the very timer of
+ * the car (shared/runs.js, the same file, the same RUN) fed with the rows' speed samples (source 'rows'). A run it
+ * finds that the car also has (same kind, same boot, finishes within TH.dedupMs) is the car's.
+ *
+ * How a row is read (rec_format.js): each row holds every column's last value (held), and the 'fresh' bit says a new
+ * sample came since the row before (without the mask: a change of value). A sample of the speed goes to the timer at
+ * its row's mono_ms; the first row of a stretch gives its held value too (the speed is sent on change only: standing
+ * still, the last 0 may be minutes old). Rows further apart than RUN.GAP_MS (the recorder stopped), time going back,
+ * another boot or a missing segment end the stretch: its silence runs out (a finish waiting is fixed, a run is
+ * aborted) and a new timer starts.
  */
+const path = require('path');
 const F = require('./format');
 
-/** The thresholds (REPORTS.md "Thresholds"). */
+let CarRuns;
+try {
+    CarRuns = require(path.join(__dirname, '..', '..', 'shared', 'runs.js'));
+} catch (e) {
+    const err = new Error('shared/runs.js is missing next to server/: build from the repo root (docker compose -f server/compose.yaml up -d --build)');
+    err.code = 'config';
+    throw err;
+}
+
+const RUN = F.RUN;
+
+/** The thresholds (REPORTS.md). The runs' own are rec_format RUN and shared/runs.js, the car's. */
 const TH = Object.freeze({
-    standKmh: 0.5,          // 0-100: standing means at most this (held value) ...
-    standMs: 1000,          // ... for at least this long
-    creepMs: 2000,          // ... and the start comes at most this long after the standing ended (creeping 0.5-1 km/h)
-    startKmh: 1,            // 0-100 starts where the speed crosses 1 km/h
-    zeroTo: 100,
-    rollFrom: 80,           // 80-120: from the last crossing of 80 upwards (the row before below 80; back under 80 ends the run) ...
-    rollTo: 120,            // ... to the crossing of 120
-    dropKmh: 3,             // a run is off when the speed falls more than this below its maximum (a lift)
-    runMaxMs: 20000,        // ... or takes longer than this
-    gapMs: 500,             // ... or two samples inside it are further apart (rows further apart reset everything)
-    staleMs: 300,           // the start's row pair further apart than this: the start comes from the slope after it
-    slopeMs: 400,           // the slope after the first sample over 1 km/h: samples within this ...
-    slopeN: 4,              // ... at most this many
-    deadRatio: 1.25,        // the pair's slope over this times the slope after: the reading before was in the sensor's dead zone
-    backMs: 1000,           // a start from the slope goes at most this far back
-    okHz: 8,                // quality 'ok': at least this rate of samples ...
-    okGapMs: 250,           // ... and no gap over this; else 'low' (shown «неточно», never a record)
-    min0100: 3.0,           // faster than this is not believable for the car: dropped
-    min80120: 1.5,
+    gapMs: RUN.GAP_MS,      // rows further apart end the stretch (the runs' search), and the cold revs' time
+    dedupMs: 1000,          // a run of the rows' search that the car has too: same kind and boot, finishes this close
+    histMs: RUN.MAX_MS + 10000,   // the rows kept for the runs' conditions (a car's run may start in the segment before)
+    histN: 8192,            // ... at most this many
     runsKeep: 300,          // runs kept per trip (more: the fastest and the latest)
     oilHot: 135,            // °C, engine oil max
     coolantHot: 115,        // °C, coolant max
@@ -61,178 +66,89 @@ const TH = Object.freeze({
 
 const WHEELS = ['fl', 'fr', 'rl', 'rr'];
 const PARTNER = { fl: 'fr', fr: 'fl', rl: 'rr', rr: 'rl' };
-const KINDS = ['0-100', '80-120'];
+const KINDS = RUN.KINDS.slice();
+const RAW_NONE = 65535;           // Vehicle2's "no value" (shared/runs.js)
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 const r2 = (v) => Math.round(v * 100) / 100;
 const r3 = (v) => Math.round(v * 1000) / 1000;
 
-/** The time where the line through (t0, v0) and (t1, v1) crosses v. */
-function cross(t0, v0, t1, v1, v) {
-    if (v1 === v0) return t1;
-    return t0 + (v - v0) / (v1 - v0) * (t1 - t0);
-}
-
-/** Least squares slope of [[t, v], ...] (km/h per ms); null with fewer than 2 distinct times. */
-function slope(pts) {
-    if (pts.length < 2) return null;
-    let st = 0, sv = 0;
-    pts.forEach((p) => { st += p[0]; sv += p[1]; });
-    const mt = st / pts.length, mv = sv / pts.length;
-    let num = 0, den = 0;
-    pts.forEach((p) => { num += (p[0] - mt) * (p[1] - mv); den += (p[0] - mt) * (p[0] - mt); });
-    return den > 0 ? num / den : null;
-}
-
 /* ---------------- runs ---------------- */
 
 /**
- * The two run detectors on the rows of one continuous stretch: row(t, v, fresh, c) with t the row's mono ms, v the
- * held speed (km/h, null unknown), fresh whether a new sample came with this row, c the conditions at this row
- * ({ gear, amb, oil, mode, prog, glong, seq, off }). reset() at a gap. Found runs go to this.out.
+ * The server's own search: the car's timer (shared/runs.js) on the rows. sample(t, v): a speed sample at mono t (km/h,
+ * null for no value); its timers wait on a clock the samples move. reset() ends a stretch: the silence runs out (a
+ * finish waiting is fixed, a run open aborted), the next sample starts a new timer. onRun(x): shared/runs.js's run
+ * ({ k, t, m0, m1, n, hz, gap, q, ... }); onDrop(): one quicker than RUN.MIN_S (its 'sig run dropped' line).
  */
-class Runs {
-    constructor() {
-        this.out = [];
-        this.dropped = 0;
-        this.reset();
+class RowRuns {
+    constructor(onRun, onDrop) {
+        this.onRun = onRun;
+        this.onDrop = typeof onDrop === 'function' ? onDrop : () => {};
+        this.timer = null;            // the one timer shared/runs.js keeps: { fn, at }
+        this.now = 0;
+        this.r = null;
+    }
+
+    _make() {
+        const self = this;
+        const log = { info(m) { if (/^sig run dropped /.test(String(m))) self.onDrop(); }, warn() {}, error() {}, debug() {} };
+        const r = new CarRuns({
+            log, mono: () => self.now, now: () => 0,
+            setTimeout: (fn, ms) => { const h = { fn, at: self.now + (isNum(ms) ? Math.max(1, ms) : 1) }; self.timer = h; return h; },
+            clearTimeout: (h) => { if (self.timer === h) self.timer = null; }
+        });
+        r.onRun((x) => self.onRun(x));
+        return r;
+    }
+
+    /** The clock to t: the timer due by then fires (and the one it sets, ...). */
+    _until(t) {
+        for (let i = 0; i < 64 && this.timer && this.timer.at <= t; i++) {
+            const h = this.timer;
+            this.timer = null;
+            if (h.at > this.now) this.now = h.at;
+            h.fn();
+        }
+    }
+
+    sample(t, v) {
+        if (!this.r) this.r = this._make();
+        this._until(t);
+        this.now = t;
+        this.r.sample({ speedVehicleCentreOfGravity: isNum(v) && v >= 0 ? v * 64 : RAW_NONE }, t);
     }
 
     reset() {
-        this.last = null;           // the row before: { t, v }
-        this.stillT0 = null;        // the current standing: its first row ...
-        this.stillT1 = null;        // ... and its last row so far
-        this.armed = null;          // a standing of standMs or more ended at this row time
-        this.z = null;              // 0-100 in progress
-        this.r = null;              // 80-120 in progress
-    }
-
-    open(kind, a, t, v, c) {
-        return {
-            kind, a, b: { t, v }, tStart: null, pend: null, lastS: t, k: 1, gap: 0, vmax: v,
-            c0: { gear: c.gear, amb: c.amb, oil: c.oil, mode: c.mode, prog: c.prog }, seq: c.seq, off: c.off,
-            gmax: isNum(c.glong) ? c.glong : null
-        };
-    }
-
-    /** One more row inside a run. -> false when it ended the run (cancelled). */
-    step(run, t, v, fresh, c) {
-        if (fresh) {
-            run.gap = Math.max(run.gap, t - run.lastS);
-            if (t - run.lastS > TH.gapMs) return false;
-            run.lastS = t;
-            run.k++;
-            if (run.pend && run.pend.length < TH.slopeN && t - run.b.t <= TH.slopeMs) run.pend.push([t, v]);
-        }
-        if (isNum(c.glong) && (run.gmax === null || c.glong > run.gmax)) run.gmax = c.glong;
-        if (v > run.vmax) run.vmax = v;
-        if (v < run.vmax - TH.dropKmh) return false;
-        if (run.tStart !== null && t - run.tStart > TH.runMaxMs) return false;
-        if (run.tStart === null && t - run.b.t > TH.runMaxMs) return false;
-        return true;
-    }
-
-    /** The 0-100 start from the row pair (a, b) and the samples after b (REPORTS.md "Runs"). */
-    resolveStart(run) {
-        const a = run.a, b = run.b;
-        const sF = run.pend ? slope(run.pend) : null;
-        run.pend = null;
-        const sP = b.t > a.t ? (b.v - a.v) / (b.t - a.t) : null;
-        const stale = b.t - a.t > TH.staleMs;
-        if (sF !== null && sF > 0 && (stale || sP === null || sP > TH.deadRatio * sF)) {
-            run.tStart = Math.max(b.t - TH.backMs, b.t - (b.v - TH.startKmh) / sF);
-            run.how = 'slope';
-        } else if (!stale && sP !== null && sP > 0) {
-            run.tStart = cross(a.t, a.v, b.t, b.v, TH.startKmh);
-            run.how = 'pair';
-        } else {
-            run.tStart = null;
-        }
-    }
-
-    close(run, tEnd, c) {
-        if (run.pend) this.resolveStart(run);
-        if (run.tStart === null) return;
-        const ms = tEnd - run.tStart;
-        if (!(ms > 0) || ms > TH.runMaxMs) return;
-        const ts = ms / 1000;
-        if (ts < (run.kind === '0-100' ? TH.min0100 : TH.min80120)) { this.dropped++; return; }
-        const span = run.lastS - run.b.t;
-        const hz = span > 0 ? (run.k - 1) / (span / 1000) : 0;
-        this.out.push({
-            kind: run.kind, t_s: r2(ts), at: isNum(run.off) ? Math.round(run.tStart + run.off) : null, seq: run.seq,
-            gear_start: run.c0.gear, gear_end: isNum(c.gear) ? c.gear : null, ambient_c: run.c0.amb, oil_c: run.c0.oil,
-            drive_mode: run.c0.mode, program: run.c0.prog, max_g_long: run.gmax === null ? null : r3(run.gmax),
-            rate_hz: Math.round(hz * 10) / 10, quality: hz >= TH.okHz && run.gap <= TH.okGapMs ? 'ok' : 'low'
-        });
-    }
-
-    row(t, v, fresh, c) {
-        if (v === null) { this.reset(); return; }
-        const last = this.last;
-        // standing, by the held value
-        if (v <= TH.standKmh) {
-            if (this.stillT0 === null) this.stillT0 = t;
-            this.stillT1 = t;
-        } else if (this.stillT0 !== null) {
-            this.armed = this.stillT1 - this.stillT0 >= TH.standMs ? this.stillT1 : null;
-            this.stillT0 = this.stillT1 = null;
-        }
-        if (last) {
-            this.zero(last, t, v, fresh, c);
-            this.roll(last, t, v, fresh, c);
-        }
-        this.last = { t, v };
-    }
-
-    zero(last, t, v, fresh, c) {
-        const run = this.z;
-        if (run) {
-            if (!this.step(run, t, v, fresh, c)) { this.z = null; return; }
-            if (run.pend && (run.pend.length >= TH.slopeN || t - run.b.t > TH.slopeMs)) this.resolveStart(run);
-            if (run.tStart === null && !run.pend) { this.z = null; return; }
-            if (v >= TH.zeroTo && fresh) {
-                this.close(run, cross(last.t, last.v, t, v, TH.zeroTo), c);
-                this.z = null;
-            }
-            return;
-        }
-        if (this.armed === null || !fresh || v <= TH.startKmh || last.v > TH.startKmh) return;
-        const armedAt = this.armed;
-        this.armed = null;
-        if (t - armedAt > TH.creepMs + 500) return;            // crept too long between standing and start
-        const nr = this.open('0-100', { t: last.t, v: last.v }, t, v, c);
-        nr.pend = [[t, v]];
-        this.z = nr;
-    }
-
-    roll(last, t, v, fresh, c) {
-        const run = this.r;
-        // back under 80 (holding 80 with the reading going over and under): the run starts again at the next crossing,
-        // so the time counts from the last one (review D-2 of 17.12.2026)
-        if (run && v < TH.rollFrom) this.r = null;
-        else if (run) {
-            if (!this.step(run, t, v, fresh, c)) { this.r = null; return; }
-            if (v >= TH.rollTo && fresh) {
-                this.close(run, cross(last.t, last.v, t, v, TH.rollTo), c);
-                this.r = null;
-            }
-            return;
-        }
-        if (!fresh || !(last.v < TH.rollFrom) || v < TH.rollFrom || t - last.t > TH.gapMs) return;
-        const nr = this.open('80-120', last, t, v, c);
-        nr.tStart = cross(last.t, last.v, t, v, TH.rollFrom);
-        if (v >= TH.rollTo) { this.close(nr, cross(last.t, last.v, t, v, TH.rollTo), c); return; }
-        this.r = nr;
+        if (this.r) { this._until(Infinity); this.r.stop(); }
+        this.r = null;
+        this.timer = null;
     }
 }
 
-/** At most TH.runsKeep runs: the 100 fastest 'ok' ones of each kind and the latest, in time order. */
+/**
+ * The order of runs of one kind for the bests and the records: an 'ok' one before a 'low' one, the car's own time
+ * (source 'car') before the rows' search (its estimate, from an app 0.30 or older), then the faster. < 0: a first.
+ */
+function cmpRuns(a, b) {
+    const rank = (x) => (x.quality === 'ok' ? 0 : 2) + (x.source === 'car' ? 0 : 1);
+    return rank(a) - rank(b) || a.t_s - b.t_s;
+}
+
+/** At most TH.runsKeep runs: the 100 best 'ok' ones of each kind (cmpRuns) and the latest, in time order. */
 function keepRuns(list) {
     if (list.length <= TH.runsKeep) return list;
     const keep = new Set();
-    KINDS.forEach((k) => list.filter((r) => r.kind === k && r.quality === 'ok').sort((a, b) => a.t_s - b.t_s).slice(0, 100).forEach((r) => keep.add(r)));
+    KINDS.forEach((k) => list.filter((r) => r.kind === k && r.quality === 'ok').sort(cmpRuns).slice(0, 100).forEach((r) => keep.add(r)));
     for (let i = list.length - 1; i >= 0 && keep.size < TH.runsKeep; i--) keep.add(list[i]);
     return list.filter((r) => keep.has(r));
+}
+
+/**
+ * Drops the rows' runs the car has too: same kind, same boot, the finishes at most TH.dedupMs apart (the car's list
+ * may come with the segment after the one whose rows found it). -> the rows' runs left.
+ */
+function dedup(rowRuns, carRuns) {
+    return rowRuns.filter((r) => !carRuns.some((c) => c.kind === r.kind && c.boot === r.boot && Math.abs(c.m1 - r.m1) <= TH.dedupMs));
 }
 
 /* ---------------- tyres ---------------- */
@@ -324,10 +240,22 @@ const COLS = {
 
 class TripCalc {
     constructor() {
-        this.runs = new Runs();
+        this.rowRuns = new RowRuns((x) => this._rowRun(x), () => { if (!this.cur.timed) this.dropped++; });
+        this.carRuns = [];           // the car's runs, with their conditions from the rows
+        this.found = [];             // the rows' search's runs (segments without the car's list)
+        this.pend = [];              // the car's runs waiting for the rows of their finish
+        this.hist = [];              // the last rows' conditions { t, seq, off, timed, gear, amb, oil, mode, prog, glong } ...
+        this.h0 = 0;                 // ... from this index on
+        this.cur = { seq: null, off: null, timed: false, boot: '', bootN: 0 };   // the segment being read
+        this.boot = null;
+        this.bootN = 0;
+        this.dropped = 0;
+        this.runsBad = [];           // the seqs whose meta.runs was refused (rec_format's meta/runs warning)
         this.prevSeq = null;
         this.lastT = null;
-        this.c = { gear: null, amb: null, oil: null, mode: null, prog: null, glong: null, seq: null, off: null };
+        this.first = true;           // the next row starts a stretch
+        this.prevSpeed = undefined;  // no fresh mask: the speed in the row before (a sample is a change)
+        this.c = { gear: null, amb: null, oil: null, mode: null, prog: null, glong: null };
         this.kmh = null;
         this.t0 = null;
         this.coldMs = 0;
@@ -338,14 +266,27 @@ class TripCalc {
         this.prevVal = {};           // no fresh mask: each column's value in the row before (a sample is a change)
     }
 
-    /** One parsed segment (rec_format parseSegment), its trip.json entry ({ seq, ... }) and its utc offset (or null). */
+    /**
+     * One parsed segment (trips.js parseSeg, or rec_format parseSegment: then without runsSent, as from an app 0.30),
+     * its trip.json entry ({ seq, ... }) and its utc offset (or null).
+     */
     segment(p, e, off) {
         const seq = e && isNum(e.seq) ? e.seq : null;
-        if (this.prevSeq === null || seq !== this.prevSeq + 1) this.gap();
+        const meta = p.meta || {};
+        const boot = typeof meta.boot === 'string' ? meta.boot : '';
+        const bad = Array.isArray(p.warnings) && p.warnings.some((w) => w && w.code === 'meta' && w.col === 'runs');
+        if (this.boot !== null && boot !== this.boot) {
+            this.gap();
+            this._forget();
+            this.bootN++;
+        } else if (this.prevSeq === null || seq !== this.prevSeq + 1) this.gap();
+        this.boot = boot;
         this.prevSeq = seq;
         this.segs++;
-        this.c.seq = seq;
-        this.c.off = isNum(off) ? off : null;
+        if (bad && this.runsBad.length < 1000) this.runsBad.push(seq);
+        // the car's own list (a bad one: what is left of it, and the rows' search too)
+        this.cur = { seq, off: isNum(off) ? off : null, timed: p.runsSent === true && !bad, boot, bootN: this.bootN };
+        (Array.isArray(meta.runs) ? meta.runs : []).forEach((r) => this.pend.push({ r, seq, off: this.cur.off, boot, bootN: this.bootN }));
         const cols = p.cols;
         const ix = {};
         Object.keys(COLS).forEach((k) => { ix[k] = cols.indexOf(COLS[k]); });
@@ -357,7 +298,11 @@ class TripCalc {
             const r = rows[ri];
             const t = Number(r[1]);
             if (!isNum(t)) continue;
-            if (this.lastT !== null && (t <= this.lastT || t - this.lastT > TH.gapMs)) this.gap();
+            if (this.lastT !== null && (t <= this.lastT || t - this.lastT > TH.gapMs)) {
+                const back = t < this.lastT;
+                this.gap();
+                if (back) this._forget();             // time back: the rows kept are of another clock
+            }
             const dt = this.lastT === null ? 0 : t - this.lastT;
             this.lastT = t;
             if (this.t0 === null) this.t0 = t;
@@ -374,17 +319,32 @@ class TripCalc {
                 this.prevVal[j] = v;
                 return was === undefined || was !== v;
             };
-            // the conditions: the held values
+            // the conditions: the held values, kept for the runs
             const gear = num(ix.gear); this.c.gear = gear;
             const amb = num(ix.amb); if (amb !== null) this.c.amb = amb;
             const oil = num(ix.oil); this.c.oil = oil;
             this.c.mode = txt(ix.mode);
             this.c.prog = txt(ix.prog);
             this.c.glong = num(ix.glong);
+            this.hist.push({ t, seq, off: this.cur.off, timed: this.cur.timed, gear, amb: this.c.amb, oil, mode: this.c.mode, prog: this.c.prog, glong: this.c.glong });
             [['odo', ix.odo], ['range', ix.range], ['fuel', ix.fuel], ['fuelPct', ix.fuelPct]].forEach((x) => { const v = num(x[1]); if (v !== null) this.last[x[0]] = v; });
             const v = num(ix.speed);
             this.kmh = v;
-            this.runs.row(t, v, isFresh(ix.speed, v), this.c);
+            // the speed's sample at this row (an empty cell with its bit set: the car's "no value"); a stretch's first
+            // row gives its held value
+            if (ix.speed >= 0) {
+                let s;
+                if (masked) { if (F.freshHas(fresh, ix.speed - LEAD)) s = v; } else {
+                    const was = this.prevSpeed;
+                    this.prevSpeed = v;
+                    if (was === undefined ? v !== null : was !== v) s = v;
+                }
+                if (s === undefined && this.first && v !== null) s = v;
+                if (s !== undefined) this.rowRuns.sample(t, s);
+            }
+            this.first = false;
+            this._settle(t);
+            this._trim(t);
             // cold revs: time with the held rpm >= coldRpm while the held oil is known and under coldOilC
             const rpm = num(ix.rpm);
             if (dt > 0 && dt <= TH.gapMs && rpm !== null && rpm >= TH.coldRpm && oil !== null && oil < TH.coldOilC) this.coldMs += dt;
@@ -400,15 +360,111 @@ class TripCalc {
         }
     }
 
-    /** A missing segment, a recorder pause, time going back: the runs start again. */
+    /** A missing segment, a recorder pause, time going back, another boot: the rows' search starts again. */
     gap() {
-        this.runs.reset();
+        this.rowRuns.reset();
         this.lastT = null;
+        this.first = true;
+        this.prevSpeed = undefined;
         this.prevVal = {};
     }
 
-    /** -> { runs, dropped, tyres: { start, end, med, delta, temps_end }, cold_ms, rows, segs, last } */
+    /* ---- the rows kept for the runs' conditions ---- */
+
+    /** Another clock (a boot, time going back): the car's runs waiting take what is kept, then the rows go. */
+    _forget() {
+        this._settle(Infinity);
+        this.hist = [];
+        this.h0 = 0;
+    }
+
+    _trim(t) {
+        const h = this.hist;
+        while (this.h0 < h.length && h[this.h0].t < t - TH.histMs) this.h0++;
+        if (h.length - this.h0 > TH.histN) this.h0 = h.length - TH.histN;
+        if (this.h0 > 4096) { this.hist = h.slice(this.h0); this.h0 = 0; }
+    }
+
+    /** The index of the first row kept at or after mono t (hist.length when none). */
+    _idx(t) {
+        const h = this.hist;
+        let lo = this.h0, hi = h.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (h[mid].t < t) lo = mid + 1; else hi = mid; }
+        return lo;
+    }
+
+    /** The first row kept at or after mono t and not after limit, or null. */
+    _at(t, limit) {
+        const i = this._idx(t);
+        return i < this.hist.length && this.hist[i].t <= limit ? this.hist[i] : null;
+    }
+
+    /** The largest held g_long in the rows from m0 to m1, or null. */
+    _gmax(m0, m1) {
+        let g = null;
+        for (let i = this._idx(m0); i < this.hist.length && this.hist[i].t <= m1; i++) {
+            const x = this.hist[i].glong;
+            if (isNum(x) && (g === null || x > g)) g = x;
+        }
+        return g === null ? null : r3(g);
+    }
+
+    /** A run as the report keeps it, its conditions from the rows: o { kind, t_s, m0, m1, hz, q, source, seq, off, boot, bootN, g0?, g1?, mode? }. */
+    _run(o) {
+        const h0 = this._at(o.m0, o.m1), h1 = this._at(o.m1, o.m1 + 1000);
+        const off = h0 && isNum(h0.off) ? h0.off : o.off;
+        const g0 = isNum(o.g0) ? o.g0 : h0 ? h0.gear : null, g1 = isNum(o.g1) ? o.g1 : h1 ? h1.gear : null;
+        return {
+            kind: o.kind, t_s: o.t_s, at: isNum(off) ? Math.round(o.m0 + off) : null, seq: h0 ? h0.seq : o.seq,
+            gear_start: g0, gear_end: g1, ambient_c: h0 ? h0.amb : null, oil_c: h0 ? h0.oil : null,
+            drive_mode: h0 && h0.mode !== null ? h0.mode : o.mode || null, program: h0 ? h0.prog : null,
+            max_g_long: this._gmax(o.m0, o.m1), rate_hz: o.hz, quality: o.q, source: o.source,
+            m0: o.m0, m1: o.m1, boot: o.boot, bootN: o.bootN, timed: h1 ? h1.timed : this.cur.timed
+        };
+    }
+
+    /** The car's runs whose finish the rows have passed (by mono t; Infinity: all of them, with the rows there are). */
+    _settle(t) {
+        if (!this.pend.length) return;
+        const left = [];
+        this.pend.forEach((x) => {
+            const r = x.r;
+            if (r.m1 > t) { left.push(x); return; }
+            this.carRuns.push(this._run({
+                kind: r.k, t_s: r.t, m0: r.m0, m1: r.m1, hz: r.hz, q: r.q, source: 'car', seq: x.seq, off: x.off, boot: x.boot, bootN: x.bootN,
+                g0: r.g0, g1: r.g1, mode: r.mode === 'other' ? null : r.mode
+            }));
+        });
+        this.pend = left;
+    }
+
+    /** A run of the rows' search (shared/runs.js onRun): kept when its finish is in a segment without the car's list. */
+    _rowRun(x) {
+        if (KINDS.indexOf(x.k) < 0 || !isNum(x.m0) || !isNum(x.m1)) return;
+        const run = this._run({
+            kind: x.k, t_s: x.t, m0: x.m0, m1: x.m1, hz: x.hz, q: x.q, source: 'rows', seq: this.cur.seq, off: this.cur.off,
+            boot: this.cur.boot, bootN: this.cur.bootN
+        });
+        if (!run.timed) this.found.push(run);
+    }
+
+    /** -> { runs, runs_n, dropped, runs_bad, tyres: { start, end, med, delta, temps_end }, cold_ms, rows, segs, last } */
     finish() {
+        this.rowRuns.reset();
+        this._settle(Infinity);
+        const seen = new Set();
+        const car = this.carRuns.filter((r) => {             // the same run sent twice (it never is): once
+            const k = [r.bootN, r.kind, r.m0, r.m1].join(':');
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+        });
+        const all = car.concat(dedup(this.found, car)).sort((a, b) => a.bootN - b.bootN || a.m0 - b.m0);
+        const list = all.map((r) => {
+            const o = Object.assign({}, r);
+            ['m0', 'm1', 'boot', 'bootN', 'timed'].forEach((k) => { delete o[k]; });
+            return o;
+        });
         const by = (f) => { const o = {}; WHEELS.forEach((w) => { const v = f(this.wheels[w]); o[w] = isNum(v) ? r2(v) : null; }); return o; };
         const med = by((x) => x.med());
         const tyres = {
@@ -419,9 +475,10 @@ class TripCalc {
             temps_end: by((x) => x.temp)
         };
         return {
-            runs: keepRuns(this.runs.out),
-            runs_n: this.runs.out.length,
-            dropped: this.runs.dropped,
+            runs: keepRuns(list),
+            runs_n: list.length,
+            dropped: this.dropped,
+            runs_bad: this.runsBad.slice(),
             tyres,
             cold_ms: Math.round(this.coldMs),
             rows: this.rows,
@@ -434,14 +491,13 @@ class TripCalc {
     }
 }
 
-/** The best run of a kind in a list: the fastest 'ok' one, else (unless okOnly) the fastest 'low' one; null when none. */
+/** The best run of a kind in a list by cmpRuns (with okOnly: of the 'ok' ones); null when none. */
 function bestRun(runs, kind, okOnly) {
     let best = null;
-    const rank = (x) => (x.quality === 'ok' ? 0 : 1);
     (runs || []).forEach((r) => {
-        if (r.kind !== kind) return;
+        if (!r || r.kind !== kind) return;
         if (okOnly && r.quality !== 'ok') return;
-        if (!best || rank(r) < rank(best) || (rank(r) === rank(best) && r.t_s < best.t_s)) best = r;
+        if (!best || cmpRuns(r, best) < 0) best = r;
     });
     return best;
 }
@@ -462,4 +518,4 @@ function warnings(view, calc, slow, drop) {
     return out;
 }
 
-module.exports = { TH, WHEELS, PARTNER, KINDS, Runs, Wheel, TripCalc, cross, slope, median, relative, slowWheels, dropWheels, bestRun, warnings, keepRuns };
+module.exports = { TH, WHEELS, PARTNER, KINDS, RowRuns, Wheel, TripCalc, median, relative, slowWheels, dropWheels, cmpRuns, bestRun, warnings, keepRuns, dedup };
