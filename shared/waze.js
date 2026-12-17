@@ -24,15 +24,20 @@
  *    2026) dropped "start" and keeps its status file the same, so we tell by what happens: IGNORED_SENDS sends
  *    taken without the map moving and we stop asking and say an update is needed, trying again every
  *    IGNORED_RETRY_MS.
- * Either way the status file (/run/waze-on-cluster/status.json, 0644, rewritten about once a second:
- * { state: idle|starting|showing|frozen|error|off|unsupported, target, hosted (1 only while hosted), reason, ... }) is
- * read every second. Since Maps on cluster's 2026-12-15 render it also carries its own next turn ("turn", "turn_exit_deg",
+ * Either way the status file (/run/waze-on-cluster/status.json, 0644: { state: idle|starting|showing|frozen|error|off|
+ * unsupported, target, hosted (1 only while hosted), reason, ... }) is read every second. The render writes it when its
+ * line changes (and each second while a turn is held), not on a clock: a steady line (idle with no phone stream, not
+ * supported) keeps its old time. Its folder is the render's runtime folder, made when its service starts and removed
+ * when it stops, so the file being there says the render runs; only a "showing" line, whose frame counts change every
+ * second, goes stale after 10 s (a render that hangs while showing). Since Maps on cluster's 2026-12-15 render it also carries its own next turn ("turn", "turn_exit_deg",
  * "turn_dist", "turn_src", "turn_age_ms"): kept for the nav widget (turnNow(), nav.js fromWoc), whether wanted or not.
  * Its "reason" starting "Stream lost" (stream_health.cpp: the service, restarted in the middle of the phone's stream,
  * missed its one keyframe, or its decoder gave up) is said as such: only reconnecting the phone brings that map back. The
  * HUD map's state ("hud_state"; "hud_why" and "hud_reason" from waze-on-cluster 0.16.10) is kept for the developer
  * details (hudInfo()), never judged here.
- * Never sent: "cluster" (would turn the map off), "guide" (saved by the tool). Never touched: patch.sock (root).
+ * Never sent from here: "cluster" (would turn the map off), "guide" (saved by the tool), and nothing to patch.sock: the
+ * «Карта» section (0.32, page_map.js) does that through woc_ctl.js, only on the owner's press, and reads the map's own
+ * fields of this one file reader (_mapOf: where the map shows, the HUD map's size and place, the copy's state).
  * Facts from the waze-on-cluster 0.9.3 source (main.cpp, control.cpp, map_feed.cpp, the .socket unit), read
  * Nov 7 2026, and 0.14.12 with cluster-render 0.8.11 (PROTOCOL.md, map_feed.cpp, main.cpp), read Nov 24 2026.
  * Plain Node 8 (the car's 8.16.2).
@@ -44,7 +49,7 @@ const path = require('path');
 const STATUS_PATH = '/run/waze-on-cluster/status.json';
 const CONTROL_PATH = '/dev/shm/waze-on-cluster/ctl.sock';
 const POLL_MS = 1000;
-const STALE_MS = 10000;          // a status file older than this: the service isn't running
+const STALE_MS = 10000;          // a "showing" status file older than this: the render hangs (a steady line keeps its time)
 const RETRY_MS = 5000;           // between two sends (busy, error, or waiting for the status to show the switch)
 const LINGER_MS = 800;           // how long we stay connected after the command (its answer, then close)
 const IGNORED_SENDS = 4;         // "start panel" taken this many times running and the map never moved: not supported
@@ -52,6 +57,7 @@ const IGNORED_RETRY_MS = 600000; // then asked again only this often (Waze on Cl
 const DOWN_GRACE_MS = 8000;      // hosting: the window stays open this long after the map left it (a rebuild's gap)
 const OLD_WAZE_MS = 20000;       // hosting: our host live and the map showing this long without "hosted": too old
 const STREAM_LOST = /^Stream lost/;  // the status's "reason" when the phone's stream comes with nothing decoded
+const mono = () => { const t = process.hrtime(); return t[0] * 1000 + t[1] / 1e6; };
 
 class Waze {
     /**
@@ -66,7 +72,8 @@ class Waze {
         this.log = log;
         this.onChange = onChange || (() => {});
         this.wanted = false;
-        this.st = null;              // the last status read (_statusOf): { state, target, hosted, reason, hud } or null (no file / unreadable / stale)
+        this.st = null;              // the last status read (_statusOf): { state, target, hosted, reason, hud, map } or null (no file / unreadable / stale)
+        this.stAt = 0;               // when st was read (steady clock ms)
         this.up = false;             // the map is showing on the panel
         this.sending = false;
         this.nextTry = 0;
@@ -170,7 +177,7 @@ class Waze {
         if (s.state === 'frozen') return { text: 'Map frozen, waiting for the phone', up: false, ok: false, code: 'frozen' };
         if (s.state === 'error') return { text: 'Maps on cluster reports an error', up: false, ok: false, code: 'error' };
         // the stream came with nothing decoded (its one keyframe missed): no waiting brings it back, only the phone
-        if (STREAM_LOST.test(s.reason || '')) return { text: 'Phone\'s map lost — reconnect the phone', up: false, ok: false, code: 'streamLost' };
+        if (STREAM_LOST.test(s.reason || '')) return { text: 'the phone\'s map is lost: reconnect the phone', up: false, ok: false, code: 'streamLost' };
         return { text: 'Waiting for the map', up: false, ok: true, code: 'waitMap' };
     }
 
@@ -182,21 +189,55 @@ class Waze {
 
     _poll() {
         fs.stat(this.statusPath, (err, st) => {
-            if (err || Date.now() - st.mtime.getTime() > STALE_MS) { this.turn = null; return this._update(null); }
+            if (err) { this.turn = null; return this._update(null); }
+            const old = Date.now() - st.mtime.getTime() > STALE_MS;
             fs.readFile(this.statusPath, 'utf8', (e, txt) => {
                 let s = null;
-                try { if (!e) { const j = JSON.parse(txt); s = Waze._statusOf(j); this.turn = Waze._turnOf(j, st.mtime.getTime()); } } catch (x) { s = null; }
+                try { if (!e) { const j = JSON.parse(txt); s = Waze._statusOf(j); this.turn = old ? null : Waze._turnOf(j, st.mtime.getTime()); } } catch (x) { s = null; }
+                // the file there: the render runs; a steady line keeps its old time, only "showing" must be fresh
+                if (s && old && s.state === 'showing') s = null;
                 if (!s) this.turn = null;
                 this._update(s);
             });
         });
     }
 
-    /** The status file's object as kept: what info() and hudInfo() read (strings only, cut short). */
+    /**
+     * The status file's object as kept: what info() and hudInfo() read (strings only, cut short), and since 0.32 the map's
+     * own fields (map: _mapOf) for the «Карта» section (woc_ctl.js, page_map.js), which reads them from here: one reader
+     * of the file for the whole app.
+     */
     static _statusOf(j) {
         const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
         return { state: String(j.state || ''), target: j.target == null ? null : String(j.target), hosted: j.hosted === 1, reason: str(j.reason, 160),
-            hud: typeof j.hud_state === 'string' ? { state: str(j.hud_state, 24), why: str(j.hud_why, 24), reason: str(j.hud_reason, 160) } : null };
+            hud: typeof j.hud_state === 'string' ? { state: str(j.hud_state, 24), why: str(j.hud_why, 24), reason: str(j.hud_reason, 160) } : null,
+            map: Waze._mapOf(j) };
+    }
+
+    /**
+     * The map's fields of a status line (the file's, or the control socket's), strings cut short, numbers and 0 / 1 checked,
+     * anything else null: cluster, hud (where the map shows: 0 | 1), hud_width_pct (the size in effect), hud_max_pct (the
+     * widest that HUD shows), hud_x, hud_y (where it is), hud_width_asked, hud_x_asked, hud_y_asked (the settings),
+     * hud_keep_shown, hud_turn_card, hide_bmw_guidance (0 | 1), hud_why, hud_card, hud_others (strings); mirror: only when
+     * the line has "mirror" (a render that can copy CarPlay's screen): { mode, state, why, screen, crop, crop_now, zoom,
+     * dx, dy, fps, rate, source }, else null.
+     */
+    static _mapOf(j) {
+        const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+        const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+        const bit = (v) => (v === 1 ? 1 : v === 0 ? 0 : null);
+        const m = {
+            cluster: bit(j.cluster), hud: bit(j.hud), hud_width_pct: num(j.hud_width_pct), hud_max_pct: num(j.hud_max_pct), hud_x: num(j.hud_x), hud_y: num(j.hud_y),
+            hud_width_asked: num(j.hud_width_asked), hud_x_asked: num(j.hud_x_asked), hud_y_asked: num(j.hud_y_asked), hud_keep_shown: bit(j.hud_keep_shown),
+            hud_turn_card: bit(j.hud_turn_card), hide_bmw_guidance: bit(j.hide_bmw_guidance), hud_why: str(j.hud_why, 24), hud_card: str(j.hud_card, 16),
+            hud_others: str(j.hud_others, 80), mirror: null,
+        };
+        if (typeof j.mirror === 'string') {
+            m.mirror = { mode: str(j.mirror, 12), state: str(j.mirror_state, 12), why: str(j.mirror_why, 16), screen: str(j.mirror_screen, 12), crop: str(j.mirror_crop, 24),
+                crop_now: str(j.mirror_crop_now, 12), zoom: num(j.mirror_zoom), dx: num(j.mirror_dx), dy: num(j.mirror_dy), fps: num(j.mirror_fps), rate: num(j.mirror_rate),
+                source: str(j.source, 12) };
+        }
+        return m;
     }
 
     /**
@@ -214,6 +255,7 @@ class Waze {
 
     _update(s) {
         this.st = s;
+        this.stAt = s ? mono() : 0;      // when it was read (the steady clock): woc_ctl.js takes the newer of this and its socket's
         if (s && s.target === 'map' && !this.wanted && this.moved) this._setMoved(false);   // it's back
         if (s && s.target === 'panel' && this.problem) this.problem = null;
         if (s && s.target === 'panel') this.ignored = 0;

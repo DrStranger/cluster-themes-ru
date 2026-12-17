@@ -219,7 +219,7 @@ async function wazeReason(wz, file, poll) {
         hud_reason: 'Stream lost: the stream arrives with nothing decoded since 00:18:22' };
     fs.writeFileSync(file, JSON.stringify(night));
     await poll();
-    ok(said() === 'streamLost/false/false/Phone\'s map lost — reconnect the phone', 'waze.js: reason "Stream lost" (idle): streamLost, not ok, "Phone\'s map lost — reconnect the phone"', said());
+    ok(said() === 'streamLost/false/false/the phone\'s map is lost: reconnect the phone', 'waze.js: reason "Stream lost" (idle): streamLost, not ok, "the phone\'s map is lost: reconnect the phone" (0.32: our own words)', said());
     ok(J(wz.hudInfo()) === J({ state: 'idle', why: 'stream_lost', reason: night.hud_reason }), 'waze.js: the HUD map\'s hud_state, hud_why, hud_reason kept (hudInfo)', J(wz.hudInfo()));
     fs.writeFileSync(file, JSON.stringify({ state: 'idle', target: 'map', reason: 'Stream lost: the decoder gave up its sequence at 00:18:22 and waits for a keyframe' }));
     await poll();

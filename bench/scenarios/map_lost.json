@@ -1,0 +1,4 @@
+{"id":"map_lost","title":"Карта пропала","hint":"Стоянка в P, на HUD пропала карта телефона: в «Карте» кнопка «Вернуть карту на HUD»","order":7,
+ "signals":{"rpm":750,"speed":0,"gear":0,"oil":90,"coolant":90,"boost":0,"torque":25,"fuelL":38,"range":310,"ambient":18,"tyreP":2.3,"tyreT":20,"gLat":0,"gLong":0,"program":""},
+ "drive":"comfort","nav":"off","map":false,"alert":"off",
+ "woc":{"cluster":1,"hud":1,"hud_state":"idle","hud_why":"stream_lost","hud_reason":"Stream lost: the stream arrives with nothing decoded since 00:00:00","reason":"Stream lost"}}

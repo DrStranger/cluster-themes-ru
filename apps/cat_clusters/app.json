@@ -1,8 +1,8 @@
 {
   "id": "cat_clusters",
   "title": "Cat Clusters",
-  "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.31.0",
+  "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Maps on cluster's map set from here: where it shows, the HUD map, a lost map brought back. Replaces Cluster Themes RU and HUD Widgets RU",
+  "version": "0.32.0",
   "requires": {
     "cluster-render": "0.8.2",
     "cat-clusters-mirror": "0.2.0"
@@ -65,7 +65,9 @@
     "page_recorder.js",
     "tyres.js",
     "lazy_watch.js",
-    "sig_probe.js"
+    "sig_probe.js",
+    "woc_ctl.js",
+    "page_map.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {

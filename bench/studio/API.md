@@ -904,13 +904,15 @@ The format of `bench/scenarios/<id>.json`, where `<id>` matches `/^[a-z0-9_]+$/`
   "music": true | false | { "title", "artist", "elapsed", "total", "moving" },  // optional
   "nav": "off" | "turn" | "roundabout" | "lanes" | "then" | "uturn" | "woc" | "woc_roundabout",          // optional
   "map": true | false,                           // optional
-  "alert": "off" | "amber" | "red" | "both" }    // optional
+  "alert": "off" | "amber" | "red" | "both",     // optional
+  "woc": { "<status field>": "<string>" | <number>, ... } }   // optional (0.32): laid over the fake Maps on cluster's
+                                                 // status (bench/fake-waze.js reads <dir>/extra.json); absent: none
 ```
 
 The server reads the folder at start and on each `GET /api/scenarios`. A file that fails the schema is skipped, with a
 log error. Exactly one file has `default: true`.
 
-These are the six files exactly:
+These are the seven files exactly (the seventh, `map_lost`, came with 0.32's «Карта»):
 
 ```json
 {"id":"pictures","title":"Как на картинках","hint":"Те же цифры, что на картинках тем: 3-я передача, 98 км/ч, 4200 об/мин","order":1,"default":true,
@@ -945,6 +947,12 @@ These are the six files exactly:
 {"id":"warning","title":"Предупреждение","hint":"Жёлтое сообщение Check Control и красное «Машина впереди»","order":6,
  "signals":{"speed":60,"rpm":2000,"gear":4,"oil":98,"coolant":90,"boost":0.3,"torque":150,"gLat":0,"gLong":-0.2,"program":""},
  "alert":"both"}
+```
+```json
+{"id":"map_lost","title":"Карта пропала","hint":"Стоянка в P, на HUD пропала карта телефона: в «Карте» кнопка «Вернуть карту на HUD»","order":7,
+ "signals":{"rpm":750,"speed":0,"gear":0,"oil":90,"coolant":90,"boost":0,"torque":25,"fuelL":38,"range":310,"ambient":18,"tyreP":2.3,"tyreT":20,"gLat":0,"gLong":0,"program":""},
+ "drive":"comfort","nav":"off","map":false,"alert":"off",
+ "woc":{"cluster":1,"hud":1,"hud_state":"idle","hud_why":"stream_lost","hud_reason":"Stream lost: the stream arrives with nothing decoded since 00:00:00","reason":"Stream lost"}}
 ```
 
 **What the UI says** (B).

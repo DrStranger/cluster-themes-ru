@@ -3,6 +3,8 @@
  * The bench's own fake Waze on Cluster (bench/fake-waze.js), started by server.js when it set WAZE_STATUS and
  * WAZE_CTL itself (bench/studio/API.md §1): data in bench/.data/waze, idle at first. The studio's «Карта Waze» toggle
  * flips it between idle and showing with SIGUSR1 (fake-waze.js flips on each), only when the state has to change.
+ * 0.32: with its stand-in patchd (--patch, patched) for «Карта»; a scenario's "woc" fields are laid over its status
+ * (extra(): <dir>/extra.json; none: the file removed).
  * Bench only.
  */
 const fs = require('fs');
@@ -32,7 +34,7 @@ function make(benchDir, dir, log) {
     function start() {
         try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { /* there */ }
         stopLeftover();
-        proc = spawn(process.execPath, [script, dir, '--state', 'idle'], { stdio: ['ignore', 'pipe', 'pipe'] });
+        proc = spawn(process.execPath, [script, dir, '--state', 'idle', '--patch', '--state', 'patched'], { stdio: ['ignore', 'pipe', 'pipe'] });
         try { fs.writeFileSync(pidFile, String(proc.pid)); } catch (e) { /* no folder: nothing to clean up later either */ }
         ready = false;
         sent = 'idle'; sentAt = Date.now();
@@ -79,7 +81,15 @@ function make(benchDir, dir, log) {
         try { proc.kill('SIGTERM'); } catch (e) { /* gone */ }
         try { if (fs.readFileSync(pidFile, 'utf8').trim() === String(proc.pid)) fs.unlinkSync(pidFile); } catch (e) { /* gone */ }
     }
-    return { start, set, state, stop, running: () => !!proc };
+    /** A scenario's "woc" fields over every status line of the fake (bench/scenarios/map_lost.json), or none (null). */
+    function extra(o) {
+        const f = path.join(dir, 'extra.json');
+        try {
+            if (o && typeof o === 'object' && Object.keys(o).length) fs.writeFileSync(f, JSON.stringify(o));
+            else fs.unlinkSync(f);
+        } catch (e) { /* no folder yet, or nothing to remove */ }
+    }
+    return { start, set, state, stop, extra, running: () => !!proc };
 }
 
 module.exports = { make };

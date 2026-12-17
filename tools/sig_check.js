@@ -993,7 +993,7 @@ function s13() {
     const src = fs.readFileSync(path.join(APP, 'main.js'), 'utf8');
     const at = (s) => src.indexOf(s);
     ok(at('new TripRecorder(') > 0 && at('new SigProbe(') > at('new TripRecorder(') && at('new SigProbe(') < at('const cluster = engines[0].hud') && at('probe.start()') > at('en.hud.start()') &&
-        /new Page\(ctx, list, \{ recorder, clock, sig: probe \}\)/.test(src) && /en\.hud\.onDrive = /.test(src), T + ': main.js: the probe after the recorder in the same pass, started after the engines, onDrive, the page gets it');
+        /new Page\(ctx, list, \{ recorder, clock, sig: probe(, woc)? \}\)/.test(src) && /en\.hud\.onDrive = /.test(src), T + ': main.js: the probe after the recorder in the same pass, started after the engines, onDrive, the page gets it');
     const hud = fs.readFileSync(path.join(SHARED, 'hud.js'), 'utf8');
     ok(/if \(ev\) this\.log\.info\('drive ' [^\n]*\n\s*if \(ev && typeof this\.onDrive === 'function'\) \{ try \{ this\.onDrive\(ev\); \} catch/.test(hud), T + ': hud.js _trip hands each DriveSpan event to onDrive (in a try)');
 }

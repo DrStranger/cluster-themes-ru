@@ -240,6 +240,8 @@ module.exports = function studio(ctx) {
         applyPatch(patch);
         after.forEach((f) => f());
         if (s.drive !== undefined) setDrive(s.drive);
+        // 0.32: Maps on cluster's status fields over the fake's (map_lost: the HUD map's stream lost); none: cleared
+        if (ctx.waze && ctx.waze.extra) ctx.waze.extra(s.woc || null);
         studio.scenario = s.id;
     }
     function loadScenarios() { return scenariosLib.load(scenariosDir, ctx.log); }

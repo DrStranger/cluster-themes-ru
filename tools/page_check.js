@@ -167,6 +167,7 @@ fs.writeFileSync(path.join(TMP, 'render.sock'), '');      // "there": the status
 Object.assign(process.env, {
     HUD_CLUSTER_SOCKET: path.join(TMP, 'render.sock'), MGU_RENDERD_SOCKET: path.join(TMP, 'no-renderd.sock'),
     WAZE_STATUS: path.join(TMP, 'waze.json'), WAZE_CTL: path.join(TMP, 'waze.sock'),
+    WOC_PATCH: path.join(TMP, 'patch.sock'), WOC_PENDING: path.join(TMP, 'activation-pending'), WOC_BOOT_ID: path.join(TMP, 'boot_id'),
     MIRROR_STATUS: path.join(TMP, 'mirror.json'), MIRROR_CTL: path.join(TMP, 'mirror.sock'),
     MGU_HUD_CLAIMS: path.join(TMP, 'claims'), SCREEN_DIR: path.join(TMP, 'screen'), REDLINE_SHARE_DIR: path.join(TMP, 'share'),
     MGU_RENDERER: 'software',
@@ -467,7 +468,10 @@ async function makeWorld(o) {
     const Page = pageClass();
     try {
         w.rec = o.recorder === null ? null : o.recorder || fakeRecorder(o.rec);
-        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec, clock: w.clock });
+        // 0.32: Maps on cluster's link (shared/woc_ctl.js) as main.js makes it; its sockets and files are not there (the
+        // views say "no link") unless a test puts its state in (mapState); o.woc null: none (page_map.js says so)
+        w.woc = o.woc === null ? null : makeWoc(w);
+        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec, clock: w.clock, woc: w.woc });
         await Promise.resolve(w.page.start());
     } catch (e) { problem('page start [' + w.name + ']', e && e.stack || e); w.page = null; }
     await flush();
@@ -491,7 +495,18 @@ function carClock(store, dir, car) {
     if (typeof car === 'number') c.show(car);
     return c;
 }
+/** Maps on cluster's link for a world, as main.js makes it (the cluster's waze.js, the hub, the real car's lever). */
+function makeWoc(w) {
+    let WocCtl;
+    try { WocCtl = require(path.join(SHARED, 'woc_ctl.js')); } catch (e) { problem('woc_ctl.js', e && e.stack || e); return null; }
+    const eng = () => { const e = w.engines.find((x) => x.id === 'cluster' && x.hud) || w.engines.find((x) => x.hud); return e ? e.hud : null; };
+    const real = () => { const h = eng(); return h && h.demo && h.demo.real ? h.demo.real.live : null; };
+    return new WocCtl({ log: logger(w, 'map'), hub: w.signals, waze: () => { const h = eng(); return h && h.waze ? h.waze : null; },
+        motion: { demo: () => { const h = eng(); const d = h && h.car && h.car.data ? h.car.data() : null; return !!(d && d.demo); },
+            stage: () => { const r = real(); return r ? r.stage : undefined; }, gear: () => { const r = real(); return r ? r.gear : undefined; } } });
+}
 function dispose(w) {
+    if (w.woc) { try { w.woc.close(); } catch (e) { /* gone */ } }
     clock.dropWorld(w);
     w.clients.forEach((c) => { try { c.closed = true; c.sock = null; c.ready = false; } catch (e) { /* gone */ } });
     if (CURRENT === w) CURRENT = null;
@@ -709,7 +724,10 @@ function checkFrame(s, meta) {
     let devLines = [];
     try { devLines = require(path.join(SHARED, 'mirror_probe.js')).lines(); } catch (e) { devLines = []; }
     // the mirror helper's lines (Latin, 18 px for the photo), also when cut or wrapped
-    const isDev = (t) => meta.dev || devLines.some((d) => d === t.s || (t.s.length > 12 && d.indexOf(t.s.replace(/(…|\.\.\.)$/, '')) >= 0));
+    // 0.32: the reasons «Карта» shows as they came from Maps on cluster (English, under our words: page_map.js raw())
+    const mapRaw = (s.w && s.w.page && s.w.page._mapRaw) || [];
+    const isDev = (t) => meta.dev || devLines.some((d) => d === t.s || (t.s.length > 12 && d.indexOf(t.s.replace(/(…|\.\.\.)$/, '')) >= 0)) ||
+        mapRaw.indexOf(t.s) >= 0;
     s.texts.forEach((t) => {
         if (t.frame) return;
         counts.texts++;
@@ -821,6 +839,7 @@ function optionLabels(key) { const s = APP_JSON.settings.find((x) => x.key === k
 const THEME_NAMES = optionLabels('c_hudLayout').concat(optionLabels('h_hudLayout')).filter((n) => !/[()]/.test(n) && !/calibration/i.test(n));
 const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
     'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'Apple', 'Google', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
+    'Android Auto',
     'COMFORT', 'SPORT PLUS', 'SPORT+', 'SPORT', 'ECO PRO', 'HYBRID', 'ELECTRIC', 'HUD', 'BMW', 'ALPINA', 'PHEV', 'English', 'DEMO',
     // the recorder (0.29.0): its server's address as typed (the test's), the phone's hotspot path, GPS, https
     // (and the example in «Проверьте адрес: только имя сайта, например rec.example.com»)
@@ -856,6 +875,9 @@ const VIEWS = [
     { name: 'gallery_cluster', parent: 'main', by: 'pic:c' },
     { name: 'gallery_hud', parent: 'main', by: 'pic:h' },
     { name: 'more', parent: 'main', by: /^Ещё/ },
+    // 0.32: the map's card opens «Карта», its «Ещё ›» opens «Карта › Ещё»
+    { name: 'map', parent: 'main', by: /^Карта( |$)/ },
+    { name: 'mapMore', parent: 'map', by: /^Ещё$/ },
 ].concat(TILES.map((t) => ({ name: t[0], parent: 'more', by: t[1] })), [
     { name: 'badge', parent: 'p3', by: /Шильдик/ },
     { name: 'gallery_mode', parent: 'p1', by: /COMFORT|Всегда/ },
@@ -1026,7 +1048,7 @@ function mainChecks(w, s, state) {
         if (JSON.stringify(m.order) !== JSON.stringify(want)) issue('main', where, 'the controller\'s order ' + m.order.join(' ') + ' (spec: ' + want.join(' ') + ')');
     }
     if (w.lang === 'ru') {
-        [/ПРИБОРЫ/, /^HUD$/, /Карта в теме/, /^Ещё$/].forEach((re) => { if (both && !s.has(re)) issue('main', where, 'no ' + re + ' on the main screen'); });
+        [/ПРИБОРЫ/, /^HUD$/, /^Карта$/, /^Ещё$/].forEach((re) => { if (both && !s.has(re)) issue('main', where, 'no ' + re + ' on the main screen'); });
     }
     const phrase = s.texts.filter((t) => !t.frame && t.y > 50 && t.y <= 100 && t.size >= 28);
     if (!phrase.length) issue('main', where, 'no status phrase (28 bold) at y 50-94');
@@ -1054,6 +1076,8 @@ const EXPECT = {
     gallery_cluster: [/ТЕМА ПРИБОРОВ/],
     gallery_hud: [/РАСКЛАДКА HUD/],
     gallery_mode: [/Штатные BMW/],
+    map: [/Показывать на/, /Карта в теме/, /^Ещё$/],
+    mapMore: [/^CarPlay: /, /Перезапуск CarPlay/, /Обновить состояние/, /Android Auto, свои настройки водителей и журналы/],
     details: [/UI language/, /px on the 480 x 240 HUD|px on the 800 x 480 HUD/, /Cat Clusters \d+\.\d+\.\d+/, /^Recorder: car-3f9a2c · off · rec off · up sending · q 2 sent - bad 7 lost 0 · 4\.2 of 32\.0 MiB · HTTP 201 · GPS ok$/],
 };
 function viewChecks(w, s, name) {
@@ -1430,7 +1454,7 @@ async function states(lang) {
                 }
             }
             if (st.state === 'default' && classifyMain(s, w).task >= 0) info(where, 'a task shows by default: ' + clip(statusOf(s)));
-            if (/^map /.test(st.state) && L && !s.has(/Карта в теме/)) issue('words', where, 'no "Карта в теме"');
+            if (/^map /.test(st.state) && L && !s.has(/^Карта$/)) issue('words', where, 'no «Карта» (0.32: the map\'s card where «Карта в теме» was)');
         } catch (e) { issue('views', lang + ' ' + st.state, e.message.split('\n')[0]); }
         if (st.after) st.after(w);
     }
@@ -1641,7 +1665,7 @@ function dictionary(PT) {
         const lost = codes.filter((c) => WAZE_CODES.indexOf(c) < 0 || !Object.prototype.hasOwnProperty.call(W, c));
         ok(codes.length >= 10 && !lost.length, 'check 10: every map code waze.js gives (' + codes.length + ') has its own word in page_text WAZE and a main-screen state here', lost.join(', ') || codes.join(' '));
         const sl = call(PT.wazeText, ['streamLost']);
-        ok(sl === 'карта телефона потеряна — переподключите телефон', 'check 10: streamLost in Russian: «карта телефона потеряна — переподключите телефон» (plan 3)', sl);
+        ok(sl === 'пропала карта телефона: переподключите телефон', 'check 10: streamLost in Russian: «пропала карта телефона: переподключите телефон» (0.32: our own words, C.7)', sl);
     }
     ok(!fn('zoneName') && !fn('zoneOrder'), 'check 10: no time zone names any more (0.30.0: the time is the car\'s, no zone to pick)');
     if (fn('probeWhy')) {
@@ -1740,10 +1764,10 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.31.0', 'app.json: version 0.31.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.32.0', 'app.json: version 0.32.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
     const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js', 'page_recorder.js',
-        'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
+        'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js', 'woc_ctl.js', 'page_map.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
     const notListed = want.filter((f) => shared.indexOf(f) < 0);
     ok(!notListed.length, 'app.json "shared" lists the page\'s and the recorder\'s new files (else the build leaves them out)', notListed.join(', '));
     // 0.29.0, the trip recorder «Самописец»: off by default (GPS privacy), its folder, the upload, the two GPS interfaces
@@ -2821,12 +2845,12 @@ async function wazeHud() {
         feed(w, night);
         await clock.tick(1100);
         const s = await frame(w);
-        const said = lang === 'ru' ? 'карта телефона потеряна — переподключите телефон' : 'phone\'s map lost — reconnect the phone';
+        const said = lang === 'ru' ? 'пропала карта телефона: переподключите телефон' : 'the phone\'s map is lost: reconnect the phone';
         const head = lang === 'ru' ? 'Всё работает, кроме карты: ' : 'Everything works except the map: ';
         ok(statusOf(s) === head + said && s.all.indexOf(said) >= 0, T + ' (' + lang + '): the main screen says it, and the map\'s tile', clip(statusOf(s)) + ' | ' + clip(s.all.filter((x) => /карт|map/i.test(x)).join(' / '), 200));
         if (lang !== 'ru') { dispose(w); continue; }
         let d = await open(w, 'details');
-        ok(devLine(d) === 'Waze: Phone\'s map lost — reconnect the phone · HUD map: idle stream_lost (Stream lost: the stream arrives with nothing decoded since 00:18:22)',
+        ok(devLine(d) === 'Waze: the phone\'s map is lost: reconnect the phone · HUD map: idle stream_lost (Stream lost: the stream arrives with nothing decoded since 00:18:22)',
             T + ': developer details: "Waze: …" then the HUD map\'s state, why and reason', devLine(d));
         const cases = [
             [{ state: 'idle', target: 'map', hud_state: 'showing' }, 'Waze: Waiting for the map · HUD map: showing', 'a 0.16.9 status (hud_state only)'],
@@ -2878,6 +2902,193 @@ async function mapNightRow() {
     const k = s.keys.indexOf('set:mapNight');
     ok(k >= 0 && /Map at night/.test(s.label(k)) && /60 %/.test(s.label(k)), T + ' (en): «Map at night · 60 %»', k >= 0 ? s.label(k) : '');
     dispose(w);
+}
+
+/* ---------------- 0.32: «Карта» and «Карта › Ещё» (page_map.js on shared/woc_ctl.js) ---------------- */
+
+/**
+ * Puts Maps on cluster's state into a world's woc_ctl.js as its sockets would have brought it: o.W the render's status
+ * (waze.js's file, and its socket's last line while ours: o.owner, default true with a W), o.busy (the old app holds the
+ * render's socket), o.ps patchd's status (its socket held), o.M the activation marker, o.installed, o.kmh the car's own
+ * speed now (o.stillMs standing that long), o.lever, o.rs / o.msg (an answer). No socket is opened here (map_check.js
+ * drives the real ones): what is sent goes to w.mapSent.
+ */
+function mapState(w, o) {
+    const wc = w.woc;
+    if (!wc) return;
+    const WocCtl = require(path.join(SHARED, 'woc_ctl.js'));
+    const now = () => { const t = process.hrtime(); return t[0] * 1000 + t[1] / 1e6; };
+    wc._apply = () => {};
+    w.mapSent = w.mapSent || [];
+    const sock = (which) => ({ write: (d) => { String(d).split('\n').filter(Boolean).forEach((l) => w.mapSent.push(which + ' ' + l)); return true; }, end() {}, destroy() {} });
+    const c = eng(w, 'cluster');
+    if (o.W !== undefined && c && c.waze) { c.waze.st = o.W ? WocCtl.statusOf(o.W) : null; c.waze.stAt = now(); }
+    if (o.W && o.owner !== false && !o.busy) { wc.ctl.sock = sock('ctl'); wc.ctl.owner = true; wc.ctl.st = WocCtl.statusOf(o.W); wc.ctl.stAt = now(); }
+    if (o.busy) { wc.ctl.sock = null; wc.ctl.owner = false; wc.ctl.busy = true; }
+    if (o.ps) { wc.pt.sock = sock('patch'); wc.pt.kind = 'hold'; wc.ps = o.ps; wc.psAt = now(); }
+    wc.files = { at: Infinity, reading: false, marker: o.M || null, installed: o.installed !== false };
+    if (o.kmh !== undefined) wc.spd = { sub: null, starting: false, v: o.kmh, at: now(), still: o.kmh < 1 ? now() - (o.stillMs || 10000) : 0, n: 1 };
+    if (o.lever !== undefined) w.engines.forEach((e) => { if (e.hud && e.hud.demo && e.hud.demo.real) e.hud.demo.real.live.stage = o.lever; });
+    if (o.rs) wc.rs = o.rs;
+    if (o.msg) wc.msg = o.msg;
+}
+// the render's and patchd's statuses the map views are drawn in
+const MW = (o) => Object.assign({ ev: 'status', state: 'showing', target: 'map', hosted: 1, reason: '', cluster: 1, hud: 1, hud_state: 'showing', hud_why: '', hud_reason: '',
+    hud_width_pct: 57, hud_max_pct: 100, hud_x: 0, hud_y: 0, hud_width_asked: 0, hud_x_asked: 0, hud_y_asked: 0, hud_keep_shown: 0, hud_turn_card: 1, hud_card: 'on',
+    hide_bmw_guidance: 0 }, o || {});
+const MIRROR = (o) => Object.assign({ source: 'mirror', mirror: 'carplay', mirror_state: 'showing', mirror_why: '', mirror_screen: 'carplay', mirror_crop: 'map', mirror_crop_now: 'route',
+    mirror_zoom: 1, mirror_dx: 0, mirror_dy: -2, mirror_fps: 10, mirror_rate: 9.8 }, o || {});
+const MPS = (o) => Object.assign({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', res: '1088x480', safe: null, mapurl: 'patched', view: 'map', view_applied: 'map',
+    removable: true, busy: null, restart: { state: 'idle' }, aa: { state: 'original' }, wifi: { band: '5', iface: 'p2p0', freq: 5745 }, own_settings: false,
+    carplay_restart: { possible: true, state: 'idle', left: 5 } }, o || {});
+const LOST = { state: 'idle', reason: 'Stream lost', hud_state: 'idle', hud_why: 'stream_lost', hud_reason: 'Stream lost: the stream arrives with nothing decoded since 00:18:22' };
+
+async function mapViews(lang) {
+    const R = lang === 'ru';
+    const S = [
+        { state: 'all well, the HUD on', o: { W: MW(), ps: MPS(), kmh: 0 }, expect: R && [/^в теме Track и на HUD$/, /^HUD: показана$/, /^Размер$/, /стандартный \(57 %\)/, /^Положение$/, /Стрелка манёвра на HUD/, /Поверх окон BMW/] },
+        { state: 'the HUD map moved and sized', o: { W: MW({ hud_width_pct: 70, hud_width_asked: 70, hud_x: 30, hud_y: -20, hud_x_asked: 30, hud_y_asked: -20, hud_keep_shown: 1 }), ps: MPS() }, expect: R && [/^70 %$/] },
+        { state: 'the copy and the HUD', o: { W: MW(MIRROR()), ps: MPS() }, expect: R && [/^HUD$/, /^Копия$/, /В окне темы/] , tab: 'tab:copy', expectTab: R && [/Копия: идёт, 10 к\/с/, /^Обрезка$/, /Только карта \(авто\)/, /^Крупнее$/, /^Мельче$/, /Масштаб 1, сдвиг 0, -2/, /Кадров в секунду/, /^По центру$/],
+            // L-6: one «Сбросить» on the copy's tab (the zoom's); the shift's own is «По центру», as the HUD map's place
+            tabCheck: (s) => s.all.filter((x) => x === 'Сбросить').length === 1 || 'two «Сбросить» on the copy\'s tab' },
+        { state: 'the copy alone, failed', o: { W: MW(Object.assign(MIRROR({ mirror_state: 'failed', mirror_why: 'no_frames' }), { hud: 0, hud_why: 'off' })), ps: MPS() }, expect: R && [/Копия: не работает: кадры не приходят/] },
+        { state: 'the copy, an unknown why', o: { W: MW(Object.assign(MIRROR({ mirror_state: 'retrying', mirror_why: 'brand_new' }), { hud: 0, hud_why: 'off' })), ps: MPS() }, expect: R && [/brand_new/] },
+        { state: 'the HUD map lost, restart possible', o: { W: MW(LOST), ps: MPS(), kmh: 0 }, expect: R && [/пропала карта телефона: «Вернуть карту на HUD» или переподключите телефон/, /^Вернуть карту на HUD$/], key: 'restore' },
+        { state: 'the cluster map lost', o: { W: MW({ state: 'idle', reason: 'Stream lost: the decoder gave up', hud: 0, hud_why: 'off' }), ps: MPS(), kmh: 0 }, expect: R && [/^Вернуть карту$/], key: 'restore' },
+        { state: 'the HUD map lost, woc 0.16.10', o: { W: MW(LOST), ps: MPS({ carplay_restart: undefined }) }, expect: R && [/Обновите «Карты на приборах» или переподключите телефон/], nokey: 'restore' },
+        // O-7: «стоим»'s reasons, each in its own words
+        { state: 'the HUD map lost, moving', o: { W: MW(LOST), ps: MPS(), kmh: 30 }, expect: R && [/^машина едет$/], nokey: 'restore' },
+        { state: 'the HUD map lost, lever in D', o: { W: MW(LOST), ps: MPS(), kmh: 0, lever: 'D' }, expect: R && [/^рычаг не в P$/], nokey: 'restore' },
+        { state: 'the HUD map lost, no speed', o: { W: MW(LOST), ps: MPS() }, expect: R && [/^нет скорости машины$/], nokey: 'restore' },
+        { state: 'the HUD map lost, a restart refused (limit)', o: { W: MW(LOST), ps: MPS(), kmh: 0, rs: { phase: 'failed', code: 'limit', reason: 'restarted 40 s ago; possible again in 80 s', possibleAt: 0 } },
+            pre: (w) => { w.woc.rs.possibleAt = Date.now() + 80000; }, expect: R && [/можно снова через 80 с/, /restarted 40 s ago; possible again in 80 s/], nokey: 'restore' },
+        // O-5: patchd cannot restart CarPlay until iDrive restarts: no button, no button named, one wording in both views
+        { state: 'the HUD map lost, the restart not possible', o: { W: MW(LOST), ps: MPS({ carplay_restart: { possible: false, blocked: 'the test says the restart entry is not loaded this boot', state: 'idle', left: 5 } }), kmh: 0 },
+            expect: R && [/^пропала карта телефона: переподключите телефон$/, /^Перезапуск CarPlay: до перезапуска iDrive нельзя$/], noexpect: [/^Вернуть карту на HUD$/, /больше нельзя/], nokey: 'restore',
+            expectMore: R && [/^Перезапуск CarPlay: до перезапуска iDrive нельзя$/] },
+        // L-4: refused with nothing newer from patchd: the button off under the refusal
+        { state: 'the HUD map lost, refused: not armed', o: { W: MW(LOST), ps: MPS(), kmh: 0, rs: { phase: 'failed', code: 'not-armed', reason: 'the next CarPlay start would come without the map (the test\'s words)', at: 0 } },
+            pre: (w) => { w.woc.rs.at = w.woc.psAt + 1; }, expect: R && [/^после перезапуска карты не будет: перезапустите iDrive$/], nokey: 'restore' },
+        // L-1: patchd's reason longer than its room: cut with «…», never silently
+        { state: 'the HUD map lost, refused: boot limit, a long reason', o: { W: MW(LOST), ps: MPS(), kmh: 0, rs: { phase: 'failed', code: 'boot-limit', at: 0,
+            reason: 'five CarPlay restarts were used since the head unit started; the next one only after a real head-unit start, which switching the car off does not give, as the test says at length here' } },
+            rawWhole: 'five CarPlay restarts were used since the head unit started; the next one only after a real head-unit start, which switching the car off does not give, as the test says at length here' },
+        { state: 'the HUD map lost, restarting', o: { W: MW(LOST), ps: MPS({ busy: 'carplay-restart', carplay_restart: { possible: true, state: 'restarting', left: 4 } }), kmh: 0, rs: { phase: 'restarting' } }, expect: R && [/Перезапускаю CarPlay…/] },
+        { state: 'the map back', o: { W: MW(), ps: MPS(), kmh: 0, rs: { phase: 'back' } }, expect: R && [/Карта вернулась/] },
+        { state: 'the map not back', o: { W: MW(LOST), ps: MPS({ carplay_restart: { possible: true, state: 'done', left: 4, possibleAt: 0 } }), kmh: 0, rs: { phase: 'notBack' } }, expect: R && [/Карта не вернулась: выключите и включите машину/] },
+        { state: 'the old app holds the render', o: { W: MW(), ps: MPS(), busy: true }, expect: R && [/Открыты «Карты на приборах»: закройте их, чтобы менять здесь/], nokey: 'set:show' },
+        { state: 'own driver settings', o: { W: MW(), ps: MPS({ own_settings: true }) }, expect: R && [/Свои настройки водителей включены в «Картах на приборах»: меняйте там/], nokey: 'set:show' },
+        { state: 'a refused save', o: { W: MW(), ps: MPS(), msg: { kind: 'refused', cmd: 'hud-size', reason: 'HUD width must be 0 or 20-100 %' } }, expect: R && [/«Карты на приборах» не сохранили это/, /HUD width must be 0 or 20-100 %/] },
+        { state: 'no patchd', o: { W: MW() }, expect: R && [/нет связи с «Картами на приборах»/] },
+        { state: 'not running', o: { W: null }, expect: R && [/^не запущена$/] },
+        // L-5: the status line says the same as the card: not installed, not «не запущены»
+        { state: 'not installed', o: { W: null, installed: false }, expect: R && [/не установлена: «Карты на приборах» в Store/], main: R && [/^Всё работает, кроме карты: не установлены «Карты на приборах»$/] },
+        { state: 'not supported', o: { W: MW({ state: 'unsupported', cluster: 0, hud: 0 }) }, expect: R && [/эта машина не поддерживается/] },
+        { state: 'a change waits, parked', o: { W: MW(), ps: MPS({ state: 'unknown', reason: 'carplay runs the original binary until the next head-unit start', pending: 'apply', carplay: 'deferred' }), kmh: 0 },
+            expect: R && [/перезапустите iDrive, чтобы закончить/, /^Перезапустить iDrive$/], key: 'reboot' },
+        { state: 'a change waits, possible later', o: { W: MW(), ps: MPS({ pending: 'apply', restart: { state: 'failed', code: 'refused', reason: 'nsm refused', possibleAt: 0 } }), kmh: 0 },
+            pre: (w) => { w.woc.ps.restart.possibleAt = Date.now() + 5 * 60000; }, expect: R && [/можно снова через 5 мин/, /^nsm refused$/], nokey: 'reboot' },
+        { state: 'the marker of this boot, moving', o: { W: MW(), ps: MPS(), M: { action: 'apply', reason: 'x' }, kmh: 40 }, expect: R && [/перезапустите iDrive, чтобы закончить/, /^машина едет$/], nokey: 'reboot' },
+        // K-2 / O-4: turning the patch on or off restarts CarPlay where patchd can: a question, parked only
+        { state: 'the map off in CarPlay', o: { W: MW({ state: 'idle', hud_why: 'no_phone_stream' }), ps: MPS({ state: 'original', removable: false }), kmh: 0 }, expect: R && [/нужно включить карту/, /^Включить карту$/], key: 'apply',
+            press: 'apply', expectPress: R && [/^Включить карту\?$/, /CarPlay сразу перезапустится, где это можно: экран погаснет на 15-20 секунд, телефон подключится сам\./, /Только на стоянке, рычаг в P\./] },
+        { state: 'the map out of date', o: { W: MW(), ps: MPS({ mode: 'fifo' }), kmh: 0 }, expect: R && [/нужно обновить карту/, /^Обновить карту$/], key: 'apply', press: 'apply', expectPress: R && [/^Обновить карту\?$/] },
+        { state: 'the map out of date, moving', o: { W: MW(), ps: MPS({ mapurl: 'outdated' }), kmh: 40 }, expect: R && [/нужно обновить карту/, /^Обновить карту$/, /^машина едет$/], nokey: 'apply',
+            expectMore: R && [/^Выключить карту$/, /^машина едет$/], nokeyMore: 'revert' },
+        { state: 'the map turned off, parked', o: { W: MW(), ps: MPS(), kmh: 0 }, morePress: 'revert',
+            expectMorePress: R && [/^Выключить карту на приборах\?$/, /CarPlay сразу перезапустится, где это можно/, /Если идёт звонок через CarPlay/] },
+        { state: 'recovered', o: { W: MW({ state: 'idle', hud_why: 'no_phone_stream' }), ps: MPS({ state: 'original', recovered: 3, removable: false }), kmh: 0 }, key: 'apply', press: 'apply', expectPress: R && [/Включить карту снова\?/, /iDrive перезапускался с этим патчем, и он был снят сам\./, /CarPlay сразу перезапустится/] },
+        // L-3: patchd's operation on the CarPlay patch said by what it does
+        { state: 'busy carplay, reverting', o: { W: MW(), ps: MPS({ busy: 'carplay', reason: 'reverting' }) }, expect: R && [/^Выключаю карту…$/], noexpect: [/^Включаю карту…$/] },
+        { state: 'busy carplay, applying', o: { W: MW(), ps: MPS({ busy: 'carplay', reason: 'applying' }) }, expect: R && [/^Включаю карту…$/] },
+        { state: 'busy carplay, no reason', o: { W: MW(), ps: MPS({ busy: 'carplay', state: 'busy' }) }, expect: R && [/^Идёт операция…$/] },
+        // L-2: crowded states: nothing below the page (check 5), the actions kept
+        { state: 'crowded: own settings refused, stale, the copy, the cluster map lost', o: { W: MW(Object.assign(MIRROR({ mirror: 'off', mirror_state: 'idle' }), { state: 'idle', reason: 'Stream lost: the decoder gave up', hud: 0, hud_why: 'off' })),
+            ps: MPS({ mapurl: 'outdated' }), kmh: 0, msg: { kind: 'own', cmd: 'hud', reason: 'a driver has map settings of his own in Maps on cluster, as the test says here at some length' } }, key: 'apply' },
+        { state: 'crowded: stale, the copy, lost, a refused restart and a refused save', o: { W: MW(Object.assign(MIRROR(), { state: 'idle', reason: 'Stream lost: the decoder gave up', hud: 0, hud_why: 'off' })),
+            ps: MPS({ mode: 'fifo' }), kmh: 0, rs: { phase: 'failed', code: 'not-patched', at: 0, reason: 'the map patch is not in CarPlay now, the test says: apply it first and try again later' },
+            msg: { kind: 'refused', cmd: 'hud', reason: 'the test\'s refusal of a save, long enough to need two lines in the column here' } }, key: 'apply' },
+        { state: 'crowded: deferred, the copy, lost, refused: not armed, the head-unit restart failed', o: { W: MW(Object.assign(MIRROR(), { state: 'idle', reason: 'Stream lost: the decoder gave up', hud: 0, hud_why: 'off' })),
+            ps: MPS({ carplay: 'deferred', restart: { state: 'failed', code: 'refused', reason: 'the head unit refused the restart, the test says, while something else ran there' } }), kmh: 0,
+            rs: { phase: 'failed', code: 'not-armed', at: 0, reason: 'the next CarPlay start would come without the map (the test\'s words)' } }, key: 'reboot' },
+        { state: 'built in', o: { W: MW({ cluster: 0, hud: 0 }), ps: MPS({ state: 'original', conflict: 'built in on this cluster (ID7 HIGH)' }) }, expect: R && [/карта уже встроена в приборку/], nokey: 'apply' },
+        { state: 'off everywhere', o: { W: MW({ state: 'idle', cluster: 0, hud: 0, hud_why: 'off' }), ps: MPS() }, expect: R && [/^выключена$/, /^Нигде$/] },
+        { state: 'frozen', o: { W: MW({ state: 'frozen', hud_why: 'frozen' }), ps: MPS() }, expect: R && [/картинка застыла: переподключите телефон/] },
+        // L-6: «HUD» said once
+        { state: 'HUD: BMW has it', o: { W: MW({ hud_why: 'slot_stock' }), ps: MPS() }, expect: R && [/^в теме Track · на HUD: сейчас у BMW$/, /^HUD: сейчас у BMW$/] },
+        { state: 'HUD shared', o: { W: MW({ hud_why: 'shared', hud_others: 'Cat Clusters' }), ps: MPS() }, expect: R && [/^HUD: показана вместе с Cat Clusters$/] },
+        { state: 'not hosted', o: { W: MW({ hosted: 0, hud: 0, hud_why: 'off' }), ps: MPS() }, expect: R && [/^на приборке BMW$/] },
+        { state: 'no map from the phone', o: { W: MW({ state: 'idle', hud: 0, hud_why: 'off' }), ps: MPS() }, expect: R && [/нет карты от телефона: включите навигацию в CarPlay/] },
+        { state: 'the restart asked', o: { W: MW(LOST), ps: MPS(), kmh: 0 }, key: 'restore', press: 'restore', expectPress: R && [/^Перезапустить CarPlay\?$/, /Экран CarPlay погаснет на 15-20 секунд, телефон подключится сам\./,
+            /Если идёт звонок через CarPlay, звук уйдёт из машины или звонок прервётся\./, /Только на стоянке, рычаг в P\./, /^Перезапустить$/, /^Отмена$/], yes: true, expectYes: R && [/Спрашиваю…/] },
+    ];
+    const FAILING = ['views', 'size', 'glyph', 'latin', 'cut', 'target', 'main', 'back', 'cyrillic', 'chips', 'literal', 'words'];
+    const found = () => Array.from(issues.values()).filter((x) => FAILING.indexOf(x.check) >= 0).length;
+    const before = found();
+    let drawn = 0, sentEarly = 0;
+    for (const st of S) {
+        const w = await makeWorld({ name: lang + ' map ' + st.state, lang, values: { c_mapInTheme: true, c_hudLayout: 'track', c_byMode: false } });
+        try {
+            mapState(w, st.o);
+            if (st.pre) st.pre(w);
+            await clock.tick(200);
+            const where = lang + ' map [' + st.state + ']';
+            if (st.main) {
+                const m0 = await frame(w);
+                st.main.forEach((re) => { if (!re.test(statusOf(m0))) issue('words', where + ' main', 'the status line is not ' + re + ' (' + clip(statusOf(m0), 200) + ')'); });
+            }
+            let s = await open(w, 'map');
+            drawn++;
+            checkFrame(s, { view: 'map', state: st.state });
+            (st.expect || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
+            (st.noexpect || []).forEach((re) => { if (s.has(re)) issue('words', where, 'a line ' + re + ' (it should not be there)'); });
+            if (st.rawWhole) {
+                const raw = (w.page._mapRaw || []).slice();
+                const whole = raw.join(' ').indexOf(st.rawWhole) >= 0, marked = raw.length > 0 && /…$/.test(raw[raw.length - 1]);
+                if (!whole && !marked) issue('words', where, 'patchd\'s reason cut with no «…»: ' + clip(raw.join(' | '), 200));
+            }
+            if (st.key && s.keys.indexOf(st.key) < 0) issue('words', where, 'no target ' + st.key + ' (' + s.keys.join(' ') + ')');
+            if (st.nokey && s.keys.indexOf(st.nokey) >= 0) issue('words', where, 'a target ' + st.nokey + ' (it should not take a press here)');
+            if (s.targets.length > 30) issue('target', where, s.targets.length + ' targets');
+            if (st.tab) {
+                s = await pressKey(w, s, st.tab);
+                checkFrame(s, { view: 'map', state: st.state + ' ' + st.tab });
+                (st.expectTab || []).forEach((re) => { if (!s.has(re)) issue('words', where + ' ' + st.tab, 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
+                const tc = st.tabCheck && R ? st.tabCheck(s) : true;
+                if (tc !== true) issue('words', where + ' ' + st.tab, String(tc));
+            }
+            if (st.press) {
+                const n = w.mapSent.length;
+                s = await pressKey(w, s, st.press);
+                checkFrame(s, { view: 'map', state: st.state + ' (asked)' });
+                (st.expectPress || []).forEach((re) => { if (!s.has(re)) issue('words', where + ' asked', 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
+                if (w.mapSent.length !== n) { sentEarly++; issue('words', where + ' asked', 'sent before the answer: ' + w.mapSent.slice(n).join(' | ')); }
+                if (st.yes) {
+                    s = await pressKey(w, s, 'confirm:yes');
+                    checkFrame(s, { view: 'map', state: st.state + ' (yes)' });
+                    (st.expectYes || []).forEach((re) => { if (!s.has(re)) issue('words', where + ' yes', 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
+                }
+            }
+            s = await open(w, 'mapMore');
+            checkFrame(s, { view: 'mapMore', state: st.state });
+            (st.expectMore || []).forEach((re) => { if (!s.has(re)) issue('words', where + ' more', 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
+            if (st.nokeyMore && s.keys.indexOf(st.nokeyMore) >= 0) issue('words', where + ' more', 'a target ' + st.nokeyMore + ' (it should not take a press here)');
+            if (st.morePress) {
+                const n = w.mapSent.length;
+                if (s.keys.indexOf(st.morePress) < 0) issue('words', where + ' more', 'no target ' + st.morePress);
+                else {
+                    s = await pressKey(w, s, st.morePress);
+                    checkFrame(s, { view: 'mapMore', state: st.state + ' (asked)' });
+                    (st.expectMorePress || []).forEach((re) => { if (!s.has(re)) issue('words', where + ' more asked', 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
+                    if (w.mapSent.length !== n) { sentEarly++; issue('words', where + ' more asked', 'sent before the answer: ' + w.mapSent.slice(n).join(' | ')); }
+                }
+            }
+        } catch (e) { issue('views', lang + ' map ' + st.state, e.message.split('\n')[0]); }
+        dispose(w);
+    }
+    ok(drawn === S.length, lang + ' 0.32 «Карта» and «Карта › Ещё»: drawn in ' + drawn + ' of ' + S.length + ' states (their checks with the views above)', String(drawn));
+    ok(!sentEarly, lang + ' 0.32 «Карта»: a question first, nothing sent before its answer', String(sentEarly));
+    ok(found() === before, lang + ' 0.32 «Карта»: every state\'s own words where C.6 puts them, and nothing cut, Latin or out of place', (found() - before) + ' new findings, listed with the checks below');
 }
 
 /* ---------------- 0.31.0: the developer details' two tabs, «Сигналы» (the signal probe, shared/sig_probe.js) ---------------- */
@@ -3164,6 +3375,9 @@ async function main() {
     try { await recorderDocs(); } catch (e) { fail('Самописец docs', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await wazeHud(); } catch (e) { fail('map: the phone\'s stream lost', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await mapNightRow(); } catch (e) { fail('map at night', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    for (const lang of ['ru', 'en']) {
+        try { await mapViews(lang); } catch (e) { fail('0.32 «Карта» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    }
     try { await sigDetails(); } catch (e) { fail('0.31.0 developer details', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await settingsRestored(); } catch (e) { fail('I2 settings restored', e.stack.split('\n').slice(0, 3).join(' | ')); }
     return finish(t0);

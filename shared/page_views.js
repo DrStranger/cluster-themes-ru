@@ -283,6 +283,8 @@ const clusterLook = {
             const mn = p.get(e, 'mapNight'), MN = [[100, '100 %'], [80, '80 %'], [60, '60 %']], lbl = (MN.find((o) => o[0] === mn) || MN[0])[1];
             y = p.pickRow(cv, X, y, cw, L('Map at night'), lbl, () => p.pick({ title: L('Map at night'), options: MN, value: mn, set: (x) => p.set(e, 'mapNight', x) }), 'set:mapNight');
         }
+        // 0.32: «Карта ›», the map's own view (page_map.js: where it shows, the HUD map, the copy, CarPlay's patch)
+        if (p.mapPage) y = p.pickRow(cv, X, y, cw, L('Map'), '', () => p.open({ v: 'map' }), 'open:map');
         y = p.note(cv, X, y + 10, L('The map window is in themes: {0}.', names(p, e, layoutsWith(p, e, 'map'))), cw);
         p.note(cv, X, y + 6, L('The map comes from the Maps on cluster app.'), cw);
         // right: what else the theme draws
@@ -328,7 +330,7 @@ const badge = {
         });
         // right: what shows, the lettering, none, where
         const rx = X + lw + 24, rw = X1 - rx, shown = badges.text(model, p.get(e, 'badgeBMW') === true);
-        p.label(cv, rx, 76, L('ON THE CLUSTER'), rw);
+        p.label(cv, rx, 76, L('SHOWN ON THE CLUSTER'), rw);
         cv.card(rx, 88, rw, 110, 16, [[0, '#000000'], [1, '#05070a']]);
         cv.strokeRoundRect(rx, 88, rw, 110, 16, 1, C.line);
         p.tx(cv, shown || L('No badge'), rx + rw / 2, 156, shown ? 34 : 24, shown ? '#ffffff' : C.dim, { align: 'center', font: 'bold', maxW: rw - 24 });

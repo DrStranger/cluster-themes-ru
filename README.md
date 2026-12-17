@@ -19,6 +19,12 @@ process, and one simple page on the center screen shows both displays (in Russia
   corner, from BMW's guidance or else Maps on cluster's own turn; since 0.30.0 the arrival in its header while a route
   runs, `ARRIVE 18:42 · 23 MIN · 12 KM`, and «Карта ночью» dims it at night);
   amber only on the speed and the music, grey headers elsewhere; at night headers and bars dim too;
+- «Карта» (since 0.32.0): Maps on cluster's map set from Cat Clusters, which talks to that app (GPL, installed on its
+  own) only through its sockets and files and takes none of its code (`docs/CONTROL.md`): where the map shows (cluster,
+  HUD, both, nowhere), the HUD map's size and place, the copy of CarPlay in the theme's window, the CarPlay map patch on
+  or off, and «Вернуть карту на HUD» when the phone's map is lost (CarPlay restarted alone; needs Maps on cluster 0.17),
+  each only on your press; whatever restarts CarPlay or iDrive (turning the patch on or off included) only parked and
+  after a question. Not yet checked on a car;
 - BMW's Check Control messages and collision warnings as the theme's own notifications in every built-in cluster theme
   (since 0.27.0; Track only before; an own `my_*` layout made before 0.27.0 has none), in Russian; «Ещё › Демо ›
   Показать уведомления BMW» shows each kind in a minute, parked with the lever in P. Not yet checked on a car;
@@ -110,6 +116,8 @@ The original README follows, its app sections changed to this fork's one app.
 
 **Runs:** every drive's 0-100 and 80-120 km/h are timed by themselves, on the car's own speed signal; a quick one shows its time for 6 s in the cluster theme's warnings box (with BMW's warnings in the theme on) and on the HUD's Daily (480x240), with your best in that drive mode.
 
+**Map:** the card «Карта» says how Maps on cluster's map is, and its view sets where it shows, the HUD map and the copy of CarPlay, turns the CarPlay map patch on or off, and brings back a phone's map the HUD lost by restarting CarPlay alone (Maps on cluster 0.17, parked, after a question). [More](apps/cat_clusters/README.md#map-карта)
+
 Pick a theme and a layout on the center screen, or let each follow the SPORT / COMFORT / ECO PRO buttons. [Read more](apps/cat_clusters/README.md)
 
 <p align="center"><img src="docs/images/cluster-gt3-shift.png" width="900" alt="GT3 theme at the shift point"></p>
@@ -134,7 +142,7 @@ Pick a theme and a layout on the center screen, or let each follow the SPORT / C
 
 ## Setting up
 
-The app has one page on the center screen, opened from the apps menu. Its main screen shows both displays: a card for the cluster and one for the HUD, each with its theme's picture, arrows that change the theme at once, the picture opening a gallery of all of them, and an On / Off switch; under them the Waze map in the theme, and **More** («Ещё») for everything else: themes per drive mode, what every readout shows, how the cluster and the HUD look, where the HUD sits, warnings and shift lights, the G-meter, the car and units (set once for both), the demo, one-off checks, and the whole settings list. A line at the top says how things are, and turns amber with a task while something waits for you. The page speaks Russian when iDrive does, English otherwise (More › Car and units › Page language fixes either). [The page in detail](apps/cat_clusters/README.md#the-page)
+The app has one page on the center screen, opened from the apps menu. Its main screen shows both displays: a card for the cluster and one for the HUD, each with its theme's picture, arrows that change the theme at once, the picture opening a gallery of all of them, and an On / Off switch; under them the card «Карта» (Maps on cluster's map: how it is, and its view), and **More** («Ещё») for everything else: themes per drive mode, what every readout shows, how the cluster and the HUD look, where the HUD sits, warnings and shift lights, the G-meter, the car and units (set once for both), the demo, one-off checks, and the whole settings list. A line at the top says how things are, and turns amber with a task while something waits for you. The page speaks Russian when iDrive does, English otherwise (More › Car and units › Page language fixes either). [The page in detail](apps/cat_clusters/README.md#the-page)
 
 <p align="center"><img src="docs/images/page-main.png" width="900" alt="The page's main screen"></p>
 <p align="center"><img src="docs/images/page-main-ru.png" width="900" alt="The main screen on a Russian iDrive"></p>
@@ -165,7 +173,7 @@ The Store builds the app on the car from this repo. No BMW code is in it. The tw
 These are unofficial apps made by hobbyists. They are not made, approved or supported by BMW, and the people who wrote them are not responsible for anything that happens to your car or to you while using them.
 
 - Installing apps that don't come from BMW on your head unit is done at your own risk and may affect your warranty.
-- The apps only read data from the car. They never write to or change any control unit.
+- The apps only read data from the car. They never write to or change any control unit. Since 0.32.0 Cat Clusters can ask Maps on cluster, a separate app, to turn its CarPlay map patch on or off, to restart CarPlay alone or to restart iDrive: only when you press for it, and each of these (turning the patch on or off restarts CarPlay too) only parked and after a question (`docs/CONTROL.md`).
 - A cluster theme or HUD layout draws over BMW's own displays. Readouts are for information only: don't rely on them for safety, and always follow BMW's own warnings. If anything looks wrong, turn that display's switch off on the main screen and BMW's display comes back.
 - Don't set up or change the apps while driving. Keep your eyes on the road.
 - The apps are provided as is, without any warranty, under the MIT licence. You use them entirely at your own risk.

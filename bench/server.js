@@ -82,6 +82,9 @@ const OWN_WAZE = process.env.WAZE_STATUS === undefined && process.env.WAZE_CTL =
 if (OWN_WAZE) {
     process.env.WAZE_STATUS = path.join(WAZE_DIR, 'status.json');
     process.env.WAZE_CTL = path.join(WAZE_DIR, 'ctl.sock');
+    // 0.32: the fake's patchd (fake-waze.js --patch) and its activation marker, for «Карта» (shared/woc_ctl.js)
+    process.env.WOC_PATCH = path.join(WAZE_DIR, 'patch.sock');
+    process.env.WOC_PENDING = path.join(WAZE_DIR, 'activation-pending');
 }
 if (process.env.BENCH_HOST_LAYERS === undefined) process.env.BENCH_HOST_LAYERS = '1';
 // What the driver sees of each target (hood curve, BMW's gear box and belt light, the HUD window):

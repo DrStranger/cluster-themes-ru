@@ -4,6 +4,121 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 17 2026
 
+- **Cat Clusters 0.32.0: «Карта», Maps on cluster's map set from Cat Clusters, and a lost HUD map brought back.**
+  - **The card «Карта»** on the main screen, in the place of «Карта в теме» (the controller still goes through ten
+    places): one line of how the map is, the first that applies: «не установлена: «Карты на приборах» в Store», «не
+    запущена», «эта машина не поддерживается», «перезапустите iDrive, чтобы закончить», «нужно включить карту» or «нужно
+    обновить карту», «карта уже встроена в приборку», «выключена», «пропала карта телефона: «Вернуть карту на HUD» или
+    переподключите телефон», «картинка застыла: переподключите телефон», green «в теме Track и на HUD» («копия CarPlay в
+    теме Track», «на приборке BMW», «… · на HUD: <why>»), «нет карты от телефона: включите навигацию в CarPlay». A press
+    opens «Карта». The «Карта в теме» switch moved into it; «Ещё › Вид приборов» has a «Карта ›» row too. «нужно
+    включить карту» / «нужно обновить карту» come from patchd's last status whether «Карта» holds its socket or the main
+    screen only had its short look; where patchd cannot restart CarPlay this boot, the lost map's line names no button
+    («пропала карта телефона: переподключите телефон»).
+  - **«Карта»**, two columns as «Вид приборов». Left, the actions first: the line; «Вернуть карту на HUD» (amber, only
+    while the phone's map is lost on the HUD; «Вернуть карту» when the cluster's map lost it); «Включить карту» or
+    «Обновить карту» when the patch needs it (off, with why, while the car is not parked); «Перезапустить iDrive» while
+    a change waits for it (or why not yet: «можно снова через N мин»); then «Показывать на» (Приборке · HUD · Приборке и
+    HUD · Нигде); «Карта в теме»; «В окне темы» (Карта телефона · Копия CarPlay, with a render that copies CarPlay's
+    screen and the map on the cluster); «Прятать стрелку BMW»; «Ещё ›». Nothing goes below the screen: in a crowded
+    state Maps on cluster's own reasons get shorter first (one line, then none; a cut one ends in «…»), then «Прятать
+    стрелку BMW» and «В окне темы» wait, then our words take one line. Right, while the HUD map is on: «HUD: <why>»,
+    «Размер» (steps of 5 % from 30 to the widest the HUD shows, «стандартный (57 %)», «Сбросить»), «Положение» (10 px a
+    press, «По центру»), «Стрелка манёвра на HUD», «Поверх окон BMW» («HUD: сейчас у BMW» and the like say «HUD» once);
+    while the copy is chosen: its state, «Обрезка», «Крупнее» / «Мельче» / «Сбросить», the shift with «По центру»,
+    «Кадров в секунду» 5 · 10 · 15 (chips «HUD · Копия» when both). Under the title it says why the rows are off:
+    «Открыты «Карты на приборах»: закройте их, чтобы менять здесь», «Свои настройки водителей включены в «Картах на
+    приборах»: меняйте там» or «нет связи с «Картами на приборах»».
+  - **«Карта › Ещё»:** «CarPlay: карта включена» (or «не включена», «устарела», with patchd's own reason), «Wi-Fi CarPlay:
+    5 ГГц» (at 2,4 a word on why 5 is better), «Перезапуск CarPlay: можно, осталось N» or «до перезапуска iDrive нельзя»
+    (with patchd's why; no button then) or «нужна новая версия «Карт на приборах»», the button «Перезапустить CarPlay»
+    (the check of the CarPlay restart in the car, with or without a lost map), «Выключить карту» (when there is a patch
+    to take off), «Обновить состояние» (at most once in 10 s) and a note: Android Auto, drivers' own settings and the
+    logs stay in «Карты на приборах».
+  - **What talks to what** (`shared/woc_ctl.js`, `shared/page_map.js`, `docs/CONTROL.md`): Cat Clusters stays MIT and
+    takes nothing of Maps on cluster (GPL) but the facts of its protocol, in our own words. Its render's `ctl.sock` has
+    one owner: Cat Clusters holds it only while «Карта» is on top and the screen is seen, and lets go within a second of
+    leaving; while Maps on cluster's own page holds it, the answer is "busy" and Cat Clusters tries again after 1 s, then
+    every 5 s, writing nothing. patchd's `patch.sock` is held while «Карта» or «Карта › Ещё» is seen; when the main
+    screen comes into view and patchd's last status is over 5 minutes old, a short look (connect, its first status,
+    close). While `ctl.sock` is ours its last line is the render's status however old (the render sends its owner only
+    changes): before, «Карта» dropped it 10 s after the last change and said «не запущена». `status.json` is read once a
+    second by waze.js alone; the render writes it only when its line changes, so a steady line (idle with no phone
+    stream, not supported) now counts while the file is there (its folder goes when the render's service stops), and
+    only a «showing» line over 10 s old counts as none: an idle render no longer reads as «не запущены «Карты на
+    приборах»» after 10 s, on the card and in the status line. `activation-pending` with the boot id at most once in
+    5 s. With the screen hidden: no connection, no timer. `requires` is unchanged: without Maps on cluster the card says
+    «не установлена» and the status line «не установлены «Карты на приборах»», and nothing else changes.
+  - **The safety rules of the CarPlay patch** (what patchd may get from Cat Clusters): `apply` (always `"mode":"avb"`,
+    without it the map stops; `"view":"map"` over a saved wide or classic view), `revert`, `reboot`, the five map saves
+    (no `profile`), `carplay-restart`, and `status` only on «Обновить состояние». Never Android Auto, capture, profile,
+    logs or anything that runs `systemctl`; never by itself, on a timer or on a change of state: one press, one line. A
+    map setting is a pair, the render's line then patchd's (the render applies it, patchd keeps it for the render's next
+    start), and not a byte to either unless both sockets are ours and no driver has own settings; patchd's `ok: false`
+    puts the render back to the settings patchd keeps (only what differs). A refusal is shown as it came (our words,
+    patchd's reason small under them) and never sent again by itself; an answer goes after 30 s, when the views are
+    left, or when patchd's next status makes it moot. «Включить карту» only while patchd runs nothing, nothing waits
+    for an iDrive restart and no conflict it cannot pass stands (built in, not supported), with the patch off, out of
+    date, taken off by you, or taken off by boot recovery. patchd turns the patch on or off by restarting CarPlay at
+    once where it can, so «Включить карту», «Обновить карту» and «Выключить карту» are parked only and ask first, with
+    the CarPlay restart's warning (screen dark 15-20 s, a call may drop); stricter than the plan, which had no such
+    rule for them. «Перезапустить iDrive» asks first; only while a change waits for it, past patchd's own 10 minutes,
+    parked. `apply`, `revert` and `reboot` go once a press: the same is not sent again before patchd's next status or
+    its refusal.
+  - **«Вернуть карту на HUD» / «Перезапустить CarPlay»** (Maps on cluster 0.17's `carplay-restart`): patchd restarts
+    CarPlay by itself, with the same kill and start as its apply (never a `systemctl restart` or `stop`, the head unit
+    stays up), and the phone's map that the render dropped comes back. Only while patchd may restart CarPlay on this car
+    (`possible`), its 2 minutes since the last one have passed and some of its 5 a head-unit start are left, nothing
+    runs or waits, the patch is on, no demo plays, and the car is parked: its own speed (Vehicle2, read every second
+    while a «Карта» view is open: a car standing still sends none by itself) no older than 2 s and under 1 km/h, the
+    lever in P when the car tells it, else no gear in and standing still at least 5 s, counted only from what the open
+    view saw (a stop seen before the views were left, or before a gap in the samples, counts for nothing). A question
+    first («Перезапустить CarPlay?»: the CarPlay screen dark for 15-20 s, a call through CarPlay may leave the car's
+    speakers or drop, parked only), and every rule again on «Перезапустить». The request says `lever` "P" (or null when
+    the car does not tell it), `speed_kmh` 0 and `call` null: Cat Clusters cannot see a call, and patchd believes what
+    it is told. Then «Перезапускаю CarPlay…», «CarPlay перезапущен, ждём карту…», «Карта вернулась» (the HUD map shown
+    again within 60 s) or «Карта не вернулась: выключите и включите машину»; no answer in 5 s: «нет ответа от «Карт на
+    приборах»», not asked again (the button off until patchd says something, a minute at most; a first answer that comes
+    later is still taken; when «Карта» was left during the restart, patchd's status at the next look says how it ended;
+    an end shows 10 min at most). Each refusal in a few words: «можно снова через N с», «больше нельзя до перезапуска
+    iDrive» (patchd's 5 a start: the car's sleep does not end a start), «здесь CarPlay отдельно не перезапустить: нужен
+    перезапуск iDrive», «сначала перезапустите iDrive», «поставьте рычаг в P» and the rest, and the button stays off
+    under it until patchd says more. Why the button is off, each in its words: «машина едет», «рычаг не в P», «стоим,
+    ещё N с», «нет скорости машины», «идёт демо». The log: `map: carplay-restart asked (lever P|unknown, 0 km/h)`, a
+    line for each answer, and a line each time the button turns on or off (`map: the CarPlay restart button off
+    (moving)`) while «Карта» is open; never a position.
+  - **Maps on cluster 0.17 or 0.16.10:** the button needs **0.17** (patchd's status field `carplay_restart`). With 0.16.10
+    the rest works; where the button would be, «Обновите «Карты на приборах» или переподключите телефон», and «Карта ›
+    Ещё» says «нужна новая версия «Карт на приборах»».
+  - **Words:** 0.29.1's «карта телефона потеряна — переподключите телефон», word for word the old app's, is now «пропала
+    карта телефона: переподключите телефон» (and its English twin, on the developer line, our own too), and the HUD
+    slot probe's «нет связи с Cluster renderer» is «Cluster renderer не на связи» (its English as well). Every line of
+    «Карта», Russian and English, is our own: map_check compares both with the old app's Russian texts and English keys,
+    case and punctuation aside, when given its folder (`MAPS_APP_DIR`; the step is skipped without it): no phrase of
+    three words or more in common but «Только карта (авто)», a name from the owner's own plan.
+  - **Bench:** `bench/fake-waze.js --patch` stands in for patchd 0.17 (logs every line it gets, answers as 0.17 does,
+    written from the protocol in `docs/CONTROL.md`, not from patchd's code); the Studio's scenario `map_lost` (`hud_why`
+    `stream_lost`).
+  - **Checks:** new `tools/map_check.js` (213: both sockets and their timers on a virtual clock, the bytes of every
+    command, the rules for each state of patchd, «стоим» on the car's samples, the restart's steps and words, a late
+    answer, an end read after the view was away; its licence step is skipped without the old app's folder,
+    `MAPS_APP_DIR`), `tools/page_check.js` 399 → 405 (both views in en and ru at both HUD sizes, 47 states, crowded ones
+    held to the page's bottom), `tools/es2017_check.js` 273 → 282; all suites on Node 20 and in Node 8.16.2. Outside the
+    repo, woc_ctl.js against the real patchd of Maps on cluster 0.17 (run with its own test's stand-ins, on Node 20 and
+    8.16.2) and a render stand-in built from the fork's protocol notes: every line to either, byte for byte as planned,
+    and every answer of patchd's read as it comes.
+  - **Known:** Maps on cluster's refusal «после перезапуска карты не будет: перезапустите iDrive» (`not-armed`) comes
+    with no iDrive button, as nothing waits for an iDrive restart that patchd's reboot would take.
+  - **Still to check in the car:** woc's log saying `control: owner connected` on opening «Карта» and `owner disconnected`
+    within a second of leaving; at most one `second connection refused (busy)` per switch to the old app and back; the
+    map settings kept over «Перезапустить iDrive»; «Карта › Ещё» saying «Перезапуск CarPlay: можно» on the F40 and
+    «Перезапустить CarPlay» in P bringing CarPlay and the HUD map back in about 20 s (patchd's log: who asked, done,
+    4 left); a real lost map (an install of Maps on cluster 0.17 during a CarPlay session) and «Вернуть карту на HUD»;
+    parked in D with the brake held, the button off with «рычаг не в P»; on the move, only from our log after the drive
+    (`map: the CarPlay restart button off (moving)` lines while «Карта» was open: nobody reads the screen while
+    driving); whether the F40 tells the lever and how its speed reads at a standstill; what a call through CarPlay does
+    during the restart.
+
 - **Receiver 0.31.1: the trip report takes the car's own 0-100 and 80-120.** The runs Cat Clusters 0.31 lists in each
   segment (`meta.runs`) are taken as the car timed them, come first for the records and are marked «машина» in the
   message and on the pages (`0–100 4,9 с (машина, рекорд)`). Older apps' trips and a broken list are searched with the

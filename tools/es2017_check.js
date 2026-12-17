@@ -8,7 +8,7 @@
  * What it reads (unless files are given): every file app.json "shared" lists (shared/), every kit/runtime/*.js, and
  * apps/cat_clusters/main.js; then the car-side checks that are meant to run under node:8.16.2 too (tools/rec_check.js,
  * tools/upload_check.js, tools/rec_e2e_check.js, tools/lib/test_pki.js; 0.31.0: tools/runs_check.js, tools/sig_check.js,
- * kit/tools/test_settings.js). The receiver (server/) is Node 24 and not read, but for shared/rec_format.js, which both
+ * kit/tools/test_settings.js; 0.32: tools/map_check.js). The receiver (server/) is Node 24 and not read, but for shared/rec_format.js, which both
  * run.
  *
  * Per file:
@@ -475,7 +475,7 @@ function carFiles() {
     return shared.concat(kit, [path.join(ROOT, 'apps', 'cat_clusters', 'main.js')]);
 }
 const TESTS = ['tools/rec_check.js', 'tools/upload_check.js', 'tools/rec_e2e_check.js', 'tools/lib/test_pki.js', 'tools/es2017_check.js',
-    'tools/runs_check.js', 'tools/sig_check.js', 'kit/tools/test_settings.js'].map((f) => path.join(ROOT, f));
+    'tools/runs_check.js', 'tools/sig_check.js', 'kit/tools/test_settings.js', 'tools/map_check.js'].map((f) => path.join(ROOT, f));
 
 let acorn = null;
 if (process.env.ACORN) {

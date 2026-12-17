@@ -9,9 +9,10 @@
  *   ], { recorder }).start();                                       // the trip recorder (shared/recorder.js) or null
  *
  * The main screen: a line of state (page_status.js), a card per display (its picture, the arrows change the theme at
- * once, the picture opens the gallery, an on / off switch), the map in the theme, and More. More's tiles open the
- * sub-pages (page_views.js), the Recorder (page_recorder.js, loaded with care) and Checks (page_checks.js); the last
- * one opens the kit's own settings list.
+ * once, the picture opens the gallery, an on / off switch), the map's card «Карта» (page_map.js, loaded with care, 0.32:
+ * it opens «Карта» and «Карта › Ещё»; Maps on cluster's sockets through opts.woc, shared/woc_ctl.js), and More. More's
+ * tiles open the sub-pages (page_views.js), the Recorder (page_recorder.js, loaded with care) and Checks
+ * (page_checks.js); the last one opens the kit's own settings list.
  *
  * Views are a stack here: main > gallery | More > sub-page > (gallery | badge | calibration | details); a list of
  * choices (picker) or a question (confirm) goes over any view. "‹ Back" is each view's first place (the HMI's own
@@ -63,6 +64,21 @@ Object.assign(themes.THEMES.m_tricolour, { sel: C.blue, selText: '#ffffff', acce
 const VIEWS = Object.assign({}, views.VIEWS, checks.VIEWS);
 
 /**
+ * «Карта» (page_map.js, 0.32): the main screen's map card and the views «Карта» and «Карта › Ещё», loaded here with care
+ * as the recorder's are: null when it did not load (the main screen then keeps 0.31's «Карта в теме» row).
+ */
+function mapPage(log) {
+    try {
+        const m = require('./page_map');
+        if (m && m.VIEWS) Object.keys(m.VIEWS).forEach((k) => { VIEWS[k] = m.VIEWS[k]; });
+        return m && typeof m.card === 'function' ? m : null;
+    } catch (e) {
+        try { log.error('page: page_map.js did not load: ' + (e && e.stack || e)); } catch (x) { /* no log */ }
+        return null;
+    }
+}
+
+/**
  * The trip recorder's tile and view (page_recorder.js), loaded here with care: a file that does not load must never stop
  * the page (an uncaught throw ends the app, and the car then wipes its data). null when it did not load; its tile then
  * says so. require() keeps a module that loaded, and tries again one that did not.
@@ -89,7 +105,11 @@ class Page {
         this.rec = (opts && opts.recorder) || null;
         this.clock = (opts && opts.clock) || null;
         this.sig = (opts && opts.sig) || null;
+        // Maps on cluster's link (shared/woc_ctl.js, made once by main.js), null when it did not start
+        this.woc = (opts && opts.woc) || null;
         this.recPage = recorderPage(ctx.log);
+        this.mapPage = mapPage(ctx.log);
+        this.seen = true;                // the screen is seen (ctx.ui.onVisible 'MAIN'): «Карта» holds its sockets only then
         this.E = {};
         (engines || []).filter(Boolean).forEach((e) => {
             const id = e.id === 'cluster' ? 'cluster' : 'hud';
@@ -133,15 +153,23 @@ class Page {
         // bar keeps its "All settings" button on the picture path)
         if (ctx.hideButton) ctx.hideButton('BTN_SETTINGS');
         if (ctx.onBack) ctx.onBack(() => this.back());
+        // Maps on cluster's link: what it hears redraws the page
+        if (this.woc && typeof this.woc.listen === 'function') {
+            try { this.woc.listen(() => this.kick()); } catch (e) { ctx.log.warn('page: map link: ' + e); }
+        }
+        if (ctx.ui && typeof ctx.ui.isVisible === 'function') { try { this.seen = ctx.ui.isVisible('MAIN') !== false; } catch (e) { this.seen = true; } }
         // the screen closed (the app left, another screen over it): a HUD probe step never runs on unseen
         // (and the view on top hears it: the recorder's polls the server faster only while its view is seen)
         if (ctx.ui && ctx.ui.onVisible) ctx.ui.onVisible((name, v) => {
             if (name !== 'MAIN') return;
+            this.seen = !!v;
             if (!v && this.probe) this.probe.stop();
             const top = this.top(), def = VIEWS[top.v];
             if (def && def.shown) { try { def.shown(this, top, !!v); } catch (e) { this.ctx.log.warn('page shown ' + top.v + ': ' + e); } }
+            if (v && top.v === 'main') this._mapPeek();
         });
         this.status.start();
+        if (this.seen) this._mapPeek();
         this.render();
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
@@ -165,10 +193,22 @@ class Page {
         if (this.stack.length > 1) {
             const v = this.stack.pop();
             this._leaving(v);
+            this._resumed(this.top());
             this.kick();
             return true;
         }
         return false;
+    }
+    /** A view is the one shown again (the one over it closed): its resume hook; the main screen: the map's peek. */
+    _resumed(v) {
+        const def = v && VIEWS[v.v];
+        if (def && def.resume) { try { def.resume(this, v); } catch (e) { this.ctx.log.warn('page resume ' + v.v + ': ' + e); } }
+        if (v && v.v === 'main' && this.seen) this._mapPeek();
+    }
+    /** The main screen in view: patchd's status looked at, if the last is old (page_map.js peek: at most once in 5 min). */
+    _mapPeek() {
+        if (!this.mapPage || !this.woc) return;
+        try { this.mapPage.peek(this); } catch (e) { this.ctx.log.warn('page: map peek: ' + e); }
     }
     /** A view stops being the one shown (closed, or another opened over it). */
     _leaving(v) {
@@ -329,7 +369,10 @@ class Page {
         if (this.get(e, 'mapInTheme') === true && h.activeName && h.activeName !== 'off' && !h.mapLayout) {
             return { ok: false, up: false, code: 'noWindow', text: PT.wazeText('noWindow', this.themeName(e, h.activeName)) };
         }
-        return { ok: info.ok !== false, up: !!info.up, code: info.code, text: PT.wazeText(info.code || 'waiting') };
+        // no render and no patchd's socket either: not installed, as the map's card says (page_map.js), not "not running"
+        let code = info.code || 'waiting';
+        if (code === 'notRunning' && this.woc) { try { if (this.woc.installed() === false) code = 'notInstalled'; } catch (e) { /* as it was */ } }
+        return { ok: info.ok !== false, up: !!info.up, code, text: PT.wazeText(code) };
     }
 
     /* ---------------- drawing ---------------- */
@@ -380,7 +423,7 @@ class Page {
             if (alive) this.card(cv, alive, 16, 102, 1568, 318, dead || null);
         }
         if (gpu) {
-            if (c && c.hud) this.mapButton(cv, 16, 428, 852, 80);
+            if (c && c.hud) this.mapCard(cv, 16, 428, 852, 80);
             this.moreButton(cv, 884, 428, 700, 80);
         } else {
             this.tx(cv, L('To change: the All settings button under the screen'), W / 2, 478, SZ.note, C.dim, { align: 'center', maxW: 1500 });
@@ -461,7 +504,14 @@ class Page {
         }
     }
 
-    /** The map in the theme: the switch (c_mapInTheme) and what the map does now. */
+    /** «Карта» (page_map.js card: its line, a tap opens the view); without page_map.js, 0.31's row with its switch. */
+    mapCard(cv, x, y, w, h) {
+        if (this.mapPage) {
+            try { this.mapPage.card(this, cv, x, y, w, h); return; } catch (e) { this.ctx.log.warn('page: map card: ' + e); }
+        }
+        this.mapButton(cv, x, y, w, h);
+    }
+    /** The map in the theme: the switch (c_mapInTheme) and what the map does now (0.31; kept for a page_map.js that did not load). */
     mapButton(cv, x, y, w, h) {
         const e = this.E.cluster, on = this.get(e, 'mapInTheme') === true;
         glass(cv, x, y, w, h, false);

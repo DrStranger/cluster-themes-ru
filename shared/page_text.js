@@ -19,6 +19,9 @@
  *   sensorName(s), catName(cat)     a sensor (shared/sensors.js, its id or entry) and a sensor group
  *   sensorShort(s)         the sensor's short name, for a narrow cell (Dyno's 13 cells in two columns)
  *   wazeText(code, theme)  the map-in-the-theme status, by waze.js info().code ('noWindow': the theme has no map)
+ *   hudWhy(code, others), restartCode(code, n), mapWhy(why, n), mirrorWhy(code)   the Map section (0.32,
+ *                          page_map.js): the HUD map's hud_why, a CarPlay restart's refusal, why a button waits, why
+ *                          the copy of CarPlay's screen does not run
  *   probeWhy(reason)       cluster-render's reason for a HUD probe step that did not run, in a few words
  *   alertStep(id)          a step of the BMW warnings demo (alerts_demo.js ids: carEarly, car, person, ...)
  *   missing()              the keys L() was asked for in Russian and RU does not have (tools/page_check.js)
@@ -200,7 +203,7 @@ const RU = {
     'Badge': 'Шильдик',
     'SERIES': 'СЕРИЯ',
     'MODEL': 'МОДЕЛЬ',
-    'ON THE CLUSTER': 'НА ПРИБОРАХ',
+    'SHOWN ON THE CLUSTER': 'НА ПРИБОРАХ',
     'No badge': 'Без шильдика',
     'Written in the theme\'s font.': 'Пишется шрифтом темы.',
     'top left': 'слева вверху',
@@ -834,6 +837,7 @@ function catName(cat) { return L(cat); }
 const WAZE = {
     off: 'off: the map shows in BMW\'s own map view',
     notRunning: 'Maps on cluster is not running',
+    notInstalled: 'Maps on cluster is not installed',
     unsupported: 'this car is not supported',
     wazeOff: 'turned off in Maps on cluster',
     waitCluster: 'waiting for the cluster',
@@ -848,7 +852,7 @@ const WAZE = {
     waitDraw: 'waiting for the theme',
     waiting: 'waiting for the map from the phone',
     waitMap: 'waiting for the map from the phone',
-    streamLost: 'phone\'s map lost — reconnect the phone',
+    streamLost: 'the phone\'s map is lost: reconnect the phone',
     frozen: 'picture frozen, waiting for the phone',
     error: 'error in Maps on cluster',
     noWindow: 'the {0} theme has no window for the map',
@@ -856,6 +860,7 @@ const WAZE = {
 Object.assign(RU, {
     'off: the map shows in BMW\'s own map view': 'выключена: карта в штатном окне BMW',
     'Maps on cluster is not running': 'не запущены «Карты на приборах»',
+    'Maps on cluster is not installed': 'не установлены «Карты на приборах»',
     'this car is not supported': 'машина не поддерживается',
     'turned off in Maps on cluster': 'выключена в «Картах на приборах»',
     'waiting for the cluster': 'ждёт приборы',
@@ -868,7 +873,7 @@ Object.assign(RU, {
     'another app is showing the map': 'карту показывает другое приложение',
     'waiting for the theme': 'ждёт тему',
     'waiting for the map from the phone': 'ждёт карту с телефона',
-    'phone\'s map lost — reconnect the phone': 'карта телефона потеряна — переподключите телефон',
+    'the phone\'s map is lost: reconnect the phone': 'пропала карта телефона: переподключите телефон',
     'picture frozen, waiting for the phone': 'картинка зависла, ждёт телефон',
     'error in Maps on cluster': 'ошибка в «Картах на приборах»',
     'the {0} theme has no window for the map': 'в теме {0} нет окна для карты',
@@ -876,6 +881,268 @@ Object.assign(RU, {
 /** The status under "Map in the theme"; theme: the theme's name for 'noWindow'. Unknown codes: waiting. */
 function wazeText(code, theme) {
     return L(WAZE[code] || WAZE.waiting, theme);
+}
+
+/* ---- the Map section (0.32, page_map.js and woc_ctl.js): Maps on cluster's map, our own words throughout ---- */
+// the HUD map's hud_why (the render's status) said in a few words; 'shared' takes the other apps' names ({0})
+const HUD_WHY = {
+    '': 'shown',
+    shared: 'shown, with {0}',
+    off: 'not shown on the HUD',
+    disabled: 'disabled in Cluster renderer',
+    no_renderer: 'Cluster renderer is not answering',
+    refused: 'Cluster renderer refused the layer',
+    no_phone_stream: 'the phone sends no map',
+    stream_lost: 'the phone\'s map is lost',
+    no_picture: 'waiting for a picture',
+    blank: 'the picture is blank',
+    frozen: 'the picture froze',
+    host_hidden: 'the map window is hidden',
+    slot_stock: 'BMW has it now',
+    slot_foreign: 'another app has it',
+    under_alert: 'under a BMW warning',
+    waiting: 'waiting its turn',
+    stalled: 'the stream stalled',
+};
+// a CarPlay restart's refusal or failure (patchd's code), the owner's words; its own reason goes under them
+const RESTART_CODE = {
+    confirm: 'confirmation needed',
+    lever: 'put the lever in P',
+    moving: 'the car is moving',
+    call: 'a call is on',
+    busy: 'Maps on cluster is busy, try later',
+    unsupported: 'this iDrive is not supported',
+    pending: 'restart iDrive first',
+    limit: 'allowed again in {0} s',
+    'boot-limit': 'no more until iDrive restarts',
+    blocked: 'CarPlay cannot restart on its own here: iDrive has to restart',
+    'not-patched': 'the map is not on: press Turn the map on',
+    'not-armed': 'after a restart the map would be gone: restart iDrive',
+    lock: 'an install or a recovery is under way, try in a minute',
+    record: 'it did not work, try later',
+    error: 'CarPlay did not restart: switch the car off and on',
+    stock: 'CarPlay came back without the map: restart iDrive',
+};
+// why a button of the section can't be pressed now (woc_ctl.js can().why)
+const MAP_WHY = {
+    noLink: 'no link to Maps on cluster',
+    old: 'needs a newer Maps on cluster',
+    impossible: 'not until iDrive restarts',
+    unknown: 'still checking whether it can here',
+    busy: 'Maps on cluster is busy',
+    pending: 'waits for an iDrive restart',
+    notPatched: 'the map is not on: press Turn the map on',
+    // «стоим» (woc_ctl.js parked()): each reason its own words
+    noSpeed: 'no speed from the car',
+    hold: 'standing, {0} s more',
+    notP: 'the lever is not in P',
+    moving: 'the car is moving',
+    demo: 'a demo is on',
+    wait: 'allowed again in {0} s',
+    waitMin: 'allowed again in {0} min',
+    limit: 'no more until iDrive restarts',
+    conflict: 'Maps on cluster cannot put the map on this car',
+};
+// the copy of CarPlay's screen: why it does not run (the render's mirror_why)
+const MIRROR_WHY = {
+    other: 'CarPlay is not on the screen',
+    unknown: 'what is on the screen is not known',
+    not_hosted: 'the map is not in the theme',
+    cluster_off: 'the cluster map is off',
+    no_grabber: 'nothing to take the picture with',
+    no_access: 'the screen cannot be captured',
+    no_wayland: 'the screen cannot be captured',
+    exited: 'the picture taking stopped',
+    no_frames: 'no pictures come',
+    decoder: 'the picture cannot be read',
+    blank: 'the picture is blank',
+    crash: 'the picture taking crashed',
+    too_many: 'the picture taking crashed too often',
+    resources: 'out of resources',
+};
+Object.assign(RU, {
+    'Map': 'Карта',
+    'Map › More': 'Карта › Ещё',
+    'Where Maps on cluster shows the phone\'s map.': 'Где «Карты на приборах» показывают карту телефона.',
+    'CarPlay and the map\'s patch.': 'CarPlay и патч карты.',
+    // the card on the main screen (C.6.1)
+    'not installed: Maps on cluster is in the Store': 'не установлена: «Карты на приборах» в Store',
+    'not running': 'не запущена',
+    'not supported on this car': 'эта машина не поддерживается',
+    'restart iDrive to complete the change': 'перезапустите iDrive, чтобы закончить',
+    'the map needs turning on': 'нужно включить карту',
+    'the map needs an update': 'нужно обновить карту',
+    'the map is built into the cluster already': 'карта уже встроена в приборку',
+    'turned off': 'выключена',
+    'the phone\'s map is lost: press Restore the HUD map or reconnect the phone': 'пропала карта телефона: «Вернуть карту на HUD» или переподключите телефон',
+    'the phone\'s map is lost: press Restore the map or reconnect the phone': 'пропала карта телефона: «Вернуть карту» или переподключите телефон',
+    'the picture froze: reconnect the phone': 'картинка застыла: переподключите телефон',
+    'in the {0} theme': 'в теме {0}',
+    'a copy of CarPlay in the {0} theme': 'копия CarPlay в теме {0}',
+    'on BMW\'s cluster': 'на приборке BMW',
+    'on the HUD': 'на HUD',
+    '{0} and on the HUD': '{0} и на HUD',
+    '{0} · on the HUD: {1}': '{0} · на HUD: {1}',
+    'no map from the phone: start the navigation in CarPlay': 'нет карты от телефона: включите навигацию в CarPlay',
+    // the view (C.6.2)
+    'Restore the HUD map': 'Вернуть карту на HUD',
+    'Restore the map': 'Вернуть карту',
+    'Update Maps on cluster or reconnect the phone': 'Обновите «Карты на приборах» или переподключите телефон',
+    'Show on': 'Показывать на',
+    'the cluster': 'Приборке',
+    'the cluster and HUD': 'Приборке и HUD',
+    'nowhere': 'Нигде',
+    'In the theme\'s window': 'В окне темы',
+    'The phone\'s map': 'Карта телефона',
+    'A copy of CarPlay': 'Копия CarPlay',
+    'Hide BMW\'s turn arrow': 'Прятать стрелку BMW',
+    'Turn the map on': 'Включить карту',
+    'Update the map': 'Обновить карту',
+    'Restart iDrive': 'Перезапустить iDrive',
+    'Maps on cluster is open there: close it to change things here': 'Открыты «Карты на приборах»: закройте их, чтобы менять здесь',
+    'Drivers\' own settings are on in Maps on cluster: change things there': 'Свои настройки водителей включены в «Картах на приборах»: меняйте там',
+    'connecting…': 'подключаюсь…',
+    'Copy': 'Копия',
+    'HUD: {0}': 'HUD: {0}',
+    'Size {0}': 'Размер {0}',
+    'standard (57 %)': 'стандартный (57 %)',
+    'Position': 'Положение',
+    'Manoeuvre arrow on the HUD': 'Стрелка манёвра на HUD',
+    'Over BMW\'s windows': 'Поверх окон BMW',
+    'Copy: running, {0} fps': 'Копия: идёт, {0} к/с',
+    'Copy: waiting for CarPlay on the screen': 'Копия: ждёт CarPlay на экране',
+    'Copy: not working: {0}': 'Копия: не работает: {0}',
+    'Crop': 'Обрезка',
+    'Only the map (auto)': 'Только карта (авто)',
+    'With Google\'s cards': 'С карточками Google',
+    'The whole screen': 'Весь экран',
+    'Larger': 'Крупнее',
+    'Smaller': 'Мельче',
+    'Zoom {0}, shift {1}, {2}': 'Масштаб {0}, сдвиг {1}, {2}',
+    'Frames a second': 'Кадров в секунду',
+    // Map > More (C.6.3)
+    'CarPlay: {0}': 'CarPlay: {0}',
+    'the map is on': 'карта включена',
+    'the map is off': 'карта не включена',
+    'the map is out of date': 'карта устарела',
+    'state not known': 'состояние неизвестно',
+    'an error': 'ошибка',
+    'an operation is running': 'идёт операция',
+    'no link': 'нет связи',
+    'CarPlay Wi-Fi: {0} GHz': 'Wi-Fi CarPlay: {0} ГГц',
+    'At 2.4 GHz the phone\'s picture may stutter: 5 GHz is better if the phone and the car can.': 'На 2,4 ГГц картинка с телефона может дёргаться: лучше 5 ГГц, если телефон и машина могут.',
+    'CarPlay restart: possible, {0} left': 'Перезапуск CarPlay: можно, осталось {0}',
+    'CarPlay restart: not until iDrive restarts': 'Перезапуск CarPlay: до перезапуска iDrive нельзя',
+    'CarPlay restart: {0}': 'Перезапуск CarPlay: {0}',
+    'Restart CarPlay': 'Перезапустить CarPlay',
+    'Turn the map off': 'Выключить карту',
+    'Read the state again': 'Обновить состояние',
+    'Android Auto, drivers\' own settings and the logs are in Maps on cluster.': 'Android Auto, свои настройки водителей и журналы — в «Картах на приборах».',
+    // the questions (C.6.4)
+    'Restart CarPlay?': 'Перезапустить CarPlay?',
+    'The CarPlay screen goes dark for 15-20 seconds; the phone connects again by itself.': 'Экран CarPlay погаснет на 15-20 секунд, телефон подключится сам.',
+    'A call through CarPlay may leave the car\'s speakers or drop.': 'Если идёт звонок через CarPlay, звук уйдёт из машины или звонок прервётся.',
+    'Parked only, lever in P.': 'Только на стоянке, рычаг в P.',
+    'Restart': 'Перезапустить',
+    'Restart iDrive?': 'Перезапустить iDrive?',
+    'The screen goes dark for about a minute.': 'Экран погаснет примерно на минуту.',
+    'Parked only.': 'Только на стоянке.',
+    'Turn the map on the cluster off?': 'Выключить карту на приборах?',
+    'CarPlay stops giving the map until you press Turn the map on.': 'CarPlay перестанет отдавать карту, пока вы не нажмёте «Включить карту».',
+    'Turn off': 'Выключить',
+    'Turn the map on again?': 'Включить карту снова?',
+    'Turn the map on?': 'Включить карту?',
+    'Update the map?': 'Обновить карту?',
+    'CarPlay restarts at once where it can: its screen goes dark for 15-20 seconds, the phone connects again by itself.': 'CarPlay сразу перезапустится, где это можно: экран погаснет на 15-20 секунд, телефон подключится сам.',
+    'iDrive restarted with this patch and took it off by itself.': 'iDrive перезапускался с этим патчем, и он был снят сам.',
+    'Turn on': 'Включить',
+    // answers (C.8)
+    'Asking…': 'Спрашиваю…',
+    'Restarting CarPlay…': 'Перезапускаю CarPlay…',
+    'CarPlay restarted, waiting for the map…': 'CarPlay перезапущен, ждём карту…',
+    'The map is back': 'Карта вернулась',
+    'The map did not come back: switch the car off and on': 'Карта не вернулась: выключите и включите машину',
+    'no answer from Maps on cluster': 'нет ответа от «Карт на приборах»',
+    'Maps on cluster did not save it': '«Карты на приборах» не сохранили это',
+    'Maps on cluster said no': '«Карты на приборах» отказали',
+    'Restarting iDrive…': 'Перезапускаю iDrive…',
+    'Turning the map on…': 'Включаю карту…',
+    'Turning the map off…': 'Выключаю карту…',
+    'An operation is running…': 'Идёт операция…',
+    // HUD_WHY, RESTART_CODE, MAP_WHY, MIRROR_WHY
+    'shown': 'показана',
+    'shown, with {0}': 'показана вместе с {0}',
+    'not shown on the HUD': 'на HUD не показывается',
+    'disabled in Cluster renderer': 'отключён в Cluster renderer',
+    'Cluster renderer refused the layer': 'Cluster renderer не дал слой',
+    'the phone sends no map': 'телефон не шлёт карту',
+    'the phone\'s map is lost': 'пропала карта телефона',
+    'waiting for a picture': 'ждём первую картинку',
+    'the picture is blank': 'картинка пустая',
+    'the picture froze': 'картинка застыла',
+    'the map window is hidden': 'окно карты скрыто',
+    'BMW has it now': 'сейчас у BMW',
+    'another app has it': 'у другого приложения',
+    'under a BMW warning': 'под предупреждением BMW',
+    'waiting its turn': 'ждёт очереди',
+    'the stream stalled': 'поток встал',
+    'confirmation needed': 'нужно подтверждение',
+    'put the lever in P': 'поставьте рычаг в P',
+    'the car is moving': 'машина едет',
+    'a call is on': 'идёт звонок',
+    'Maps on cluster is busy, try later': '«Карты на приборах» заняты, попробуйте позже',
+    'this iDrive is not supported': 'этот iDrive не поддерживается',
+    'restart iDrive first': 'сначала перезапустите iDrive',
+    'allowed again in {0} s': 'можно снова через {0} с',
+    'no more until iDrive restarts': 'больше нельзя до перезапуска iDrive',
+    'CarPlay cannot restart on its own here: iDrive has to restart': 'здесь CarPlay отдельно не перезапустить: нужен перезапуск iDrive',
+    'the map is not on: press Turn the map on': 'карта не включена: нажмите «Включить карту»',
+    'after a restart the map would be gone: restart iDrive': 'после перезапуска карты не будет: перезапустите iDrive',
+    'an install or a recovery is under way, try in a minute': 'идёт установка или восстановление, попробуйте через минуту',
+    'it did not work, try later': 'не получилось, попробуйте позже',
+    'CarPlay did not restart: switch the car off and on': 'CarPlay не перезапустился: выключите и включите машину',
+    'CarPlay came back without the map: restart iDrive': 'CarPlay поднялся без карты: перезапустите iDrive',
+    'needs a newer Maps on cluster': 'нужна новая версия «Карт на приборах»',
+    'still checking whether it can here': 'ещё проверяю, можно ли здесь',
+    'Maps on cluster is busy': '«Карты на приборах» заняты',
+    'waits for an iDrive restart': 'ждёт перезапуска iDrive',
+    'not until iDrive restarts': 'до перезапуска iDrive нельзя',
+    'no speed from the car': 'нет скорости машины',
+    'standing, {0} s more': 'стоим, ещё {0} с',
+    'the lever is not in P': 'рычаг не в P',
+    'a demo is on': 'идёт демо',
+    'allowed again in {0} min': 'можно снова через {0} мин',
+    'Maps on cluster cannot put the map on this car': '«Карты на приборах» не ставят карту на этой машине',
+    'CarPlay is not on the screen': 'на экране не CarPlay',
+    'what is on the screen is not known': 'неясно, что на экране',
+    'the map is not in the theme': 'карта не в теме',
+    'the cluster map is off': 'карта на приборке выключена',
+    'nothing to take the picture with': 'нечем снимать экран',
+    'the screen cannot be captured': 'экран закрыт для съёмки',
+    'the picture taking stopped': 'съёмка экрана остановилась',
+    'no pictures come': 'кадры не приходят',
+    'the picture cannot be read': 'кадры не читаются',
+    'the picture taking crashed': 'съёмка экрана упала',
+    'the picture taking crashed too often': 'съёмка экрана падала слишком часто',
+    'out of resources': 'мало ресурсов',
+});
+/** The HUD map's hud_why in words (others: the other apps on the HUD, for 'shared'); an unknown code as it is. */
+function hudWhy(code, others) {
+    const c = code == null ? '' : String(code);
+    return Object.prototype.hasOwnProperty.call(HUD_WHY, c) ? L(HUD_WHY[c], others || '') : c;
+}
+/** A CarPlay restart's code in words ('limit': n seconds); an unknown code: null (the page shows patchd's reason). */
+function restartCode(code, n) {
+    return Object.prototype.hasOwnProperty.call(RESTART_CODE, code) ? L(RESTART_CODE[code], n == null ? '' : n) : null;
+}
+/** Why a button of the Map section can't be pressed (woc_ctl.js can().why; n: seconds or minutes), or ''. */
+function mapWhy(why, n) {
+    return why && Object.prototype.hasOwnProperty.call(MAP_WHY, why) ? L(MAP_WHY[why], n == null ? '' : n) : '';
+}
+/** Why the copy of CarPlay's screen does not run; an unknown code as it is. */
+function mirrorWhy(code) {
+    const c = code == null ? '' : String(code);
+    return Object.prototype.hasOwnProperty.call(MIRROR_WHY, c) ? L(MIRROR_WHY[c]) : c;
 }
 
 /* ---- the BMW warnings demo's steps (alerts_demo.js ids), as More > Demo names them (never "Check Control") ---- */
@@ -912,7 +1179,7 @@ const PROBE_WHY = [
     [/ended by the client/, 'stopped'],
     [/which is in use/, 'the cluster uses this scene now'],
     [/less than \d+ ms|still finding its slot|a probe of .* runs/, 'too soon, waiting'],
-    [/disconnected|not connected|client is gone/, 'no link to Cluster renderer'],
+    [/disconnected|not connected|client is gone/, 'Cluster renderer is not answering'],
     [/^no answer/, 'Cluster renderer did not answer'],
     [/heartbeat replies stop/, 'the cluster stopped answering'],
     [/pop-up/, 'a BMW message is on the HUD'],
@@ -935,7 +1202,7 @@ Object.assign(RU, {
     'stopped': 'остановлено',
     'too soon, waiting': 'рано, жду',
     'the cluster uses this scene now': 'эту сцену сейчас занимают приборы',
-    'no link to Cluster renderer': 'нет связи с Cluster renderer',
+    'Cluster renderer is not answering': 'Cluster renderer не на связи',
     'Cluster renderer did not answer': 'Cluster renderer не ответил',
     'the cluster stopped answering': 'приборы перестали отвечать',
     'a BMW message is on the HUD': 'на HUD сообщение BMW',
@@ -974,4 +1241,5 @@ function missing() { return Array.from(missed); }
 module.exports = {
     L, N, lang, num, int, where, themeName, themeTag, sensorName, sensorShort, catName, wazeText,
     probeWhy, alertStep, missing, RU, RU_PLURAL, TAGS, NAMES, WAZE, WHERE, WHERE_SHORT, SENSOR_SHORT, ALERT_STEPS,
+    hudWhy, restartCode, mapWhy, mirrorWhy, HUD_WHY, RESTART_CODE, MAP_WHY, MIRROR_WHY,
 };

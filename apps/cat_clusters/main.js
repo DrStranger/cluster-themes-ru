@@ -28,6 +28,10 @@
  * runs on UTC), read by both engines (ctx.clock: the clock, night colours, holidays), the trip recorder (tz_min) and the
  * page («Машина и единицы»). Made first, in the same pass, so its KombiIF field joins the engines' one subscription.
  *
+ * One link to Maps on cluster for the process (shared/woc_ctl.js, 0.32): the page's «Карта» section talks to that app's
+ * render (ctl.sock, one owner: held only while the view is seen) and its patch daemon (patch.sock), only on the owner's
+ * presses (docs/CONTROL.md). Made with the engines, after them; it does nothing until the page shows the map.
+ *
  * One run timer for the process (shared/runs.js, 0.31.0): 0-100 and 80-120 km/h timed on the car's own speed samples
  * by the monotonic clock, made in the same pass (its Vehicle2 field joins the engines' subscription). Both engines read
  * it (ctx.runs: the Drag theme, the card in the cluster's warnings box, the HUD's run card); its conditions at a start
@@ -131,6 +135,8 @@ let clock = null;
 let recorder = null;
 /** The run timer (shared/runs.js), one for the process, made with the engines; null when it did not start (Drag: 0.00). */
 let runs = null;
+/** Maps on cluster's link (shared/woc_ctl.js, 0.32) for the page's «Карта»; null when it did not start (the card says so). */
+let woc = null;
 /**
  * Both engines, made once per process: by background() when the car starts the app (app.json "autostart"), or by
  * start() when it was opened first. Returns [{ id, name, hud, settings, cfg }] in ORDER for the page; hud is null for
@@ -267,6 +273,30 @@ function startEngines(base) {
             probe = null;
         }
     }
+    // Maps on cluster's link for the page's «Карта» (shared/woc_ctl.js, 0.32): made once here, idle until the page shows the
+    // map (no socket, no timer, no file read before that). Required here, not at the top: a broken module never stops
+    // the engines. The car's speed for its «parked» rule comes through the hub (read every second only while a «Карта»
+    // view is seen); the lever and the gear from the engine's real Car (never the drive demo's); its log lines start
+    // with 'map: ', untagged.
+    try {
+        const WocCtl = require('./woc_ctl');
+        const eng = () => (engines[0] && engines[0].hud) || (engines[1] && engines[1].hud) || null;
+        const real = () => { const h = eng(); return h && h.demo && h.demo.real && h.demo.real.live ? h.demo.real.live : null; };
+        woc = new WocCtl({
+            log: base.log, hub,
+            waze: () => { const c = engines[0] && engines[0].hud; return c && c.waze ? c.waze : null; },
+            motion: {
+                demo: () => { const h = eng(); if (!h) return false; const d = h.car && h.car.data ? h.car.data() : null; return !!(d && d.demo) || !!(h.demoPlaying && h.demoPlaying()); },
+                stage: () => { const r = real(); return r ? r.stage : undefined; },
+                gear: () => { const r = real(); return r ? r.gear : undefined; },
+            },
+        });
+        const wc = woc;
+        process.on('exit', () => { try { wc.close(); } catch (err) { /* exiting anyway */ } });
+    } catch (err) {
+        base.log.error('[map] the map link failed to start: ' + (err && err.stack || err));
+        woc = null;
+    }
     // after the engines: the recorder's timer and store (only while "recOn" is on); its open segment is written
     // synchronously at the process's exit
     if (recorder) {
@@ -294,7 +324,8 @@ mgu.run({
         if (!list.some((en) => en.hud)) return;
         // the page drops an engine that failed: with one left it shows that one without the Cluster / HUD switch.
         // recorder: «Ещё › Самописец» (null when it did not start: the tile then says so); clock: «Машина и единицы»;
-        // sig: the developer details' «Сигналы» tab (null: it says the probe did not start)
-        new Page(ctx, list, { recorder, clock, sig: probe }).start();
+        // sig: the developer details' «Сигналы» tab (null: it says the probe did not start); woc: «Карта» (Maps on
+        // cluster's sockets, null: the card says it has no link)
+        new Page(ctx, list, { recorder, clock, sig: probe, woc }).start();
     },
 });

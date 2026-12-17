@@ -26,8 +26,11 @@ tools/            bake_fonts.py re-bakes each target's fonts from tools/fonts-sr
                   page_check.js checks the centre-screen page in English and Russian (below),
                   alerts_check.js BMW's warnings in the cluster themes and the «Показать уведомления BMW» demo,
                   the trip recorder's checks (below), runs_check.js and sig_check.js (the run timer and the
-                  signal probe, below) and es2017_check.js (every file the car runs: ES2017, Node 8)
+                  signal probe, below), map_check.js («Карта» and Maps on cluster's sockets, below) and
+                  es2017_check.js (every file the car runs: ES2017, Node 8)
 scripts/          deploy.sh pushes layout files to the car over SSH
+docs/             DEVELOPING.md (this), F_SERIES_HUD.md (the 480x240 HUD), CONTROL.md (how «Карта» talks to Maps on
+                  cluster: its sockets, the exact bytes, what is never sent)
 docs/images/      the screenshots and GIFs in the READMEs, taken from the bench
 mgu-repo.json     tells the Store how to build the apps
 ```
@@ -135,6 +138,36 @@ kit/tools/test_settings) are themselves ES2017 and Node 8, meant to run under `n
 there, make the certificates elsewhere with `node tools/lib/test_pki.js --out DIR` and set `TEST_PKI_DIR=DIR`;
 rec_e2e_check then runs the receiver in a child process of `RECV_NODE` (a Node 20+ binary). The receiver itself is
 `node server/receiver.js` with the settings of `server/.env.example`; `server/.env` and `server/data/` are gitignored.
+
+## «Карта»: Maps on cluster's map (0.32.0)
+
+Maps on cluster (waze-on-cluster) is GPL and an app of its own: nothing of `idrive-apps/apps/robertn_waze_cluster` or
+`idrive-apps/native/waze-on-cluster` (code, comments, texts, translations, README) comes into this repo. Only the
+facts of its protocol do, in our own words: [CONTROL.md](CONTROL.md) is the protocol as we use it (the paths and
+their owners, every line we send, byte for byte, what we never send, the pair rule, the one owner of `ctl.sock`,
+`carplay-restart`, the `hud_extras.json` schema planned for 0.33). A change Maps on cluster itself needs is made in
+its fork.
+
+- `shared/woc_ctl.js` (WocCtl): the sockets (`ctl.sock` only while the view «Карта» is on top and the screen is seen;
+  `patch.sock` while «Карта» or «Карта › Ещё» is; a peek from the main screen at most once in 5 min), the activation
+  marker with the boot id, the rules for each button (`can(kind)`: the contract's table, plain functions map_check
+  calls too), the car's speed for «parked» (Vehicle2 through the hub, every second while a view is seen) and the
+  exact bytes. Made once in `apps/cat_clusters/main.js` after the engines (a module that fails to load leaves
+  `woc` null; the card then says it has no link), handed to the page as `opts.woc`, closed at the exit.
+- `shared/page_map.js`: the main screen's card and the views `map` and `mapMore`; `shared/page.js` loads it with care
+  (the 0.31 «Карта в теме» row stays when it does not load) and tells it the screen is seen (`ctx.ui.onVisible`) and
+  that a view is shown again (the `resume` hook). The words are in `shared/page_text.js` (`hudWhy`, `restartCode`,
+  `mapWhy`, `mirrorWhy`).
+- `shared/waze.js` stays the one reader of `status.json`; its `_mapOf` keeps the map's own fields for both. The render
+  writes that file only when its line changes, so a steady line counts while the file is there (the render's runtime
+  folder goes with its service) and only a `showing` line goes stale after 10 s; while `ctl.sock` is ours, its last
+  line is the render's status (woc_ctl.js `W()`).
+
+```sh
+node tools/map_check.js                      # sockets, timers, bytes, the rules state by state, the restart's steps
+MAPS_APP_DIR=<idrive-apps>/apps/robertn_waze_cluster node tools/map_check.js   # plus the licence step (no shared phrase, RU or EN)
+node bench/fake-waze.js <dir> --patch --state patched   # a stand-in render and patchd for the bench (bench/README.md)
+```
 
 ## The run timer and the signal probe (0.31.0)
 
