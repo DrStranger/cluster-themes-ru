@@ -2,6 +2,8 @@
 
 Cat Clusters 0.29.0 «Самописец» (trip recorder): what the car (`shared/rec_upload.js`) and the receiver
 (`server/receiver.js`) agree on. The segment format itself is `shared/rec_format.js`, the same file on both sides.
+Receiver 0.31.0 adds the camera packs (`/api/v1/cams*`, the pack format `shared/cams_pack.js`, server/CAMS.md); the car
+reads them from Cat Clusters 0.35 on.
 
 ## Common rules
 
@@ -142,6 +144,55 @@ The car's app log, gzip, for the first drives (P1). Headers: `Authorization`, `C
 - 400 `bad_header` (`detail`: the header), 401, 403 `wrong_car` / `pending`, 411, 413, 415, 422 `bad_checksum` /
   `not_gzip`, 429, 507: as for segments.
 
+## GET /api/v1/cams/index (Bearer)
+
+The camera packs the server has (server/CAMS.md). Counts against the car's limits like an upload.
+
+- 200 `{"ok":true,"format":1,"on":true,"sets":[{"set":"balkans","serial":57,"etag":"\"57-1a2b3c4d\"","count":5120,"bytes":29657,"built":"2026-12-16T02:41:12.000Z"},...],"cc":{"RS":["warn",0],"FR":["zone",0],"NO":["warn",1],"DE":["off",0],...}}`.
+  `cc`: every country's mode (`warn`, `zone`, `off`) and flags (bit 0: mobile zones may not be warned about there), as
+  the owner set them on `/cams`. With `RECV_CAMS=off`: `"on":false` and no sets.
+- 401 `no_token` / `bad_token` (later, 1800), 403 `pending` (later, 60), 429 `too_many_failures` / `rate_limited`
+  (backoff), 405 `method_not_allowed` (Allow: GET).
+
+## GET /api/v1/cams?set=<set>&f=1 (Bearer)
+
+One pack: `set` is a country in lower case (`rs`, `hr`, ...), `balkans` or `europe`; `f` the pack format the car reads
+(1; missing means 1). Send `If-None-Match` with the ETag you have.
+
+- 200: the body is the pack's gzip as stored (`Content-Type: application/gzip`), with `ETag: "<serial>-<sha8>"`,
+  `X-Sha256` (hex SHA-256 of the body: check it before you keep the pack), `X-Cams-Serial`, `X-Cams-Count`,
+  `Content-Length`. Unpack with a cap (`shared/cams_pack.js` `gunzipCapped`, 2 MiB is enough for any set) and read it
+  with `decode()`. A country that is `off` is never in a pack; a `zone` country (France) has zones, never exact places.
+- 304 with the same `ETag`: `If-None-Match` names the current ETag (`W/"..."` and lists are accepted).
+- 400 `bad_set` (never): `set` is not `^[a-z]{2}$`, `balkans` or `europe`; 400 `bad_request` (never): `f` is not a
+  number.
+- 404 `none_yet` (later, 3600): no such pack yet (the builder has not built it, the country has no data or is off),
+  or `RECV_CAMS=off`.
+- 422 `format_unsupported` (later, 86400): `f` is newer than the server's packs.
+- 401 / 403 `pending` / 429 / 405 (Allow: GET) as above.
+
+## POST /api/v1/cams/marks (Bearer)
+
+The driver's marks: «здесь камера», «камеры нет», «мобильный пост». They wait on `/cams` until the owner accepts or
+rejects them; nothing is ever sent to OpenStreetMap. `Content-Type: application/json`, `Content-Length` ≤ 16 KiB (not
+chunked), at most 50 marks:
+
+```
+{"marks":[{"id":"m-20261216-0001","t":1765880520000,"lat":44.814935,"lon":20.45028,"hdg":86,"kmh":52.3,
+           "kind":"camera","k":123456789,"trip":"20261216-034500-ab12"}]}
+```
+`id` `^[a-z0-9-]{8,40}$`, unique for the car (sending the same id again is not an error); `t` UTC ms; `lat`, `lon`
+degrees (kept to 6 decimals); `hdg` 0..359 or null; `kmh` 0..400; `kind` `camera` | `not_here` | `mobile`; `k`
+(optional) the camera key `k` of the pack row the warning was about (for `not_here`); `trip` (optional) the trip id.
+
+- 201 `{"ok":true,"stored":1,"dup":0}`.
+- 400 `bad_marks` (never), `detail` names the field: `marks` (not JSON, no array, 0 or more than 50), `id`, `t`, `lat`,
+  `lon`, `hdg`, `kmh`, `kind`, `k`, `trip`.
+- 411 `length_required` (never), 413 `too_large` (never, `Connection: close`), 415 `bad_content_type` (never).
+- 507 `marks_full` (later, 86400): 2 000 marks already wait for the owner's decision.
+- 404 `none_yet` (later, 3600) with `RECV_CAMS=off`.
+- 401 / 403 `pending` / 429 `too_many_failures` / `rate_limited` / 405 (Allow: POST) as above.
+
 ## GET /healthz (no auth)
 
 `{"ok":true}`, or 503 `{"ok":false}` when the data folder cannot be written or the disk has less than
@@ -162,7 +213,8 @@ while it has a lease, a server and an open trip, whatever its upload state. It i
 | what | default |
 |---|---|
 | body | 1 MiB (`RECV_MAX_BODY`); unpacked 16 MiB; 36000 rows, 128 columns, lines ≤ 8 KiB (rec_format) |
-| per car | 4 uploads in flight; 20 requests/s, burst 200 (`rate_limited`) |
+| per car | 4 uploads in flight; 20 requests/s, burst 200 (`rate_limited`); the camera routes count too |
+| camera marks | 16 KiB and 50 marks a request; 2 000 waiting for the owner (`marks_full`) |
 | all cars | 32 uploads in flight |
 | pairing | 30 pending, one per address (IPv6: per /64), 10 new codes per address per 10 min, a code lives 10 min, the window 10 min |
 | variants | 3 per seq |
@@ -179,11 +231,31 @@ RECV_DATA/cars/<car>/trips/<trip>/seg/SSSSSS~xxxxxxxx.*  another version of the 
 RECV_DATA/cars/<car>/trips/<trip>/trip.json            derived, rebuilt from seg/*.json when missing
 RECV_DATA/cars/<car>/logs/<utc>_<name>.gz              app logs, newest 20
 RECV_DATA/tmp/                                         writes in progress, emptied at start
+RECV_DATA/cams/in/, cams/tmp-r/                        the receiver's: the owner's camera settings, own records, the car's marks
+RECV_DATA/cams/out/                                    the camera builder's (cams container): caches, the base, the packs, status
+RECV_DATA/reports/<car>/                               the receiver's: a report per trip, index, records, tyres, the last state
+RECV_DATA/reports/tmp/                                 tmp of what the receiver writes in reports/ and tg/
+RECV_DATA/tg/in/, tg/queue/                            the receiver's: the binding code's hash, /status and /last texts, messages to send
+RECV_DATA/tg/out/                                      the Telegram bridge's (tg container): status, the bound chat, what was sent
 ```
 
 Every file is written tmp (`wx`, 0600) → fsync → rename → fsync of the folder; folders are 0700. The trip pages read
 only the summaries, and the CSV and GPX are streamed segment by segment, so a 3 h trip needs no more memory than a short
 one. Derived views use each seq's first version; variants are kept and counted.
+
+- `cams/` — the camera base. `cams/in/` is written by the receiver: `settings.json` (the owner's modes, sources,
+  decisions), `manual.json` (own records), `marks.json` (the car's marks with the car id, time, place, heading, speed,
+  and the owner's decisions; decided marks older than 180 days are dropped, at most 2 000 waiting). `cams/out/` is
+  written by the builder (`cams` container): per-source caches, the merged base per country, the packs (5 newest per
+  set), status and summaries for `/cams`. No key, no trip, no password is in `cams/`.
+- `reports/` — the receiver's alone (server/REPORTS.md): per car `index.json`, `<trip>.json` (distance, times, speeds,
+  the runs with their conditions, temperatures, tyre pressures, warnings; no coordinates), `records.json`,
+  `tyres.json` (the last 20 trips), `state.json` (odometer, range, fuel, tyres at the last switch-off). A report is
+  made again from the segments whenever they change.
+- `tg/` — the Telegram bridge's exchange with the receiver: `in/control.json` (the SHA-256 of the binding code, never
+  the code), `in/answers.json` (the texts of /status and /last), `queue/` (messages waiting, deleted once sent or
+  refused), `out/` (written by the bridge: its status, the bound chat's id, the last 200 sends without their text).
+  The bot's token is in no file.
 
 **utc back-fill:** a segment written before the car's clock was set (meta `clock` `unset`) takes `off_ms` from the
 nearest segment (by seq) of the same trip and boot whose clock was set; with none, the trip's time is unknown.
@@ -192,7 +264,9 @@ nearest segment (by seq) of the same trip and boot whose clock was set; with non
 
 `/` trips, `/t/<car>/<trip>` a trip, `/t/<car>/<trip>.csv` (`?excel=1`: `;`, decimal commas, BOM, CRLF, and
 `fresh` as `0x<hex>`: bare, Excel would read a mask like `00000000000000e5` as a number and lose its bits),
-`/t/<car>/<trip>.gpx`, `/cars` pairing and keys, `/cars/<car>/logs/<file>`. Its POSTs (`/cars/open`, `close`,
-`approve`, `reject`, `revoke`) must come from the page itself: `Sec-Fetch-Site: same-origin`, or an `Origin` naming
-this host, else 403. The merged CSV's header is `utc_ms,time,mono_ms,fresh,` then every format-1 column in order, then
+`/t/<car>/<trip>.gpx`, `/cars` pairing and keys, `/cars/<car>/logs/<file>`, `/cams` the camera base, `/records`
+the records, `/tg` Telegram. Its POSTs (`/cars/open`, `close`, `approve`, `reject`, `revoke`; `/cams/modes`,
+`sources`, `refresh`, `accept_held`, `manual_add`, `manual_del`, `mark_accept`, `mark_reject`, `unhide`; `/tg/code`,
+`unbind`, `test`) must come from the page itself: `Sec-Fetch-Site: same-origin`, or an `Origin` naming this host,
+else 403; a module's form is `application/x-www-form-urlencoded` of at most 4096 bytes. The merged CSV's header is `utc_ms,time,mono_ms,fresh,` then every format-1 column in order, then
 later columns sorted by name; `fresh` is re-numbered for that header.

@@ -127,4 +127,4 @@ function describe(cfg) {
     };
 }
 
-module.exports = { load, describe, LIMITS, cfgError };
+module.exports = { load, describe, LIMITS, cfgError, int, choice, tzOk };

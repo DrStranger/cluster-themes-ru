@@ -1,8 +1,9 @@
-# The receiver with Caddy in front (HTTPS from Let's Encrypt). Variant B, behind a proxy you already run:
-# compose.proxy.yaml. Setup: server/README.md («Быстрый старт»).
+# The receiver with Caddy in front (HTTPS from Let's Encrypt), the camera builder (cams) and the Telegram bridge (tg):
+# four containers, three of them from one image. Variant B, behind a proxy you already run: compose.proxy.yaml.
+# Setup: server/README.md («Быстрый старт»).
 #
 #   cd server && cp .env.example .env    # then set RECV_DOMAIN and RECV_UI_PASS
-#   mkdir -p data && sudo chown 1000:1000 data
+#   mkdir -p data/cams/in data/tg && sudo chown -R 1000:1000 data
 #   docker compose up -d --build
 name: catrec
 
@@ -17,6 +18,8 @@ services:
       RECV_DATA: /data
       PORT: "8080"
       RECV_TRUST_PROXY: "1"
+      # the bot's token is the tg container's alone: emptied here, so the internet-facing process never holds it
+      RECV_TG_TOKEN: ""
     volumes:
       - ./data:/data
     expose:
@@ -29,6 +32,79 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 256m
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The camera builder (server/CAMS.md): the same image, outbound https only (Overpass, the official feeds), sees
+  # ./data/cams and nothing else (its in/ read-only). It writes data/cams/out (the base, the packs); the receiver hands
+  # the packs to the car.
+  cams:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    command: ["node", "--max-old-space-size=160", "server/cams/main.js"]
+    restart: unless-stopped
+    depends_on:
+      - receiver
+    # only its own settings: never env_file .env here (no password, no Telegram token)
+    environment:
+      CAMS_DATA: /data/cams
+      RECV_TZ: ${RECV_TZ:-UTC}
+      RECV_CAMS: ${RECV_CAMS:-on}
+      RECV_CAMS_OVERPASS: ${RECV_CAMS_OVERPASS:-}
+    volumes:
+      - ./data/cams:/data/cams
+      # in/ is the receiver's (the owner's settings, records and the car's marks): the builder only reads it
+      - ./data/cams/in:/data/cams/in:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    # the image's HEALTHCHECK asks the receiver's :8080, which this one does not run
+    healthcheck:
+      disable: true
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The Telegram bridge (server/REPORTS.md): the same image, outbound https to api.telegram.org only, sees ./data/tg and
+  # nothing else. The only one that gets RECV_TG_TOKEN; empty: it sleeps and makes no request at all.
+  tg:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    command: ["node", "server/tg/main.js"]
+    restart: unless-stopped
+    depends_on:
+      - receiver
+    # only its own settings: never env_file .env here (no password)
+    environment:
+      TG_DATA: /data/tg
+      RECV_TG_TOKEN: ${RECV_TG_TOKEN:-}
+    volumes:
+      - ./data/tg:/data/tg
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    # the image's HEALTHCHECK asks the receiver's :8080, which this one does not run
+    healthcheck:
+      disable: true
     stop_grace_period: 15s
     logging:
       driver: json-file

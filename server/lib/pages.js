@@ -84,7 +84,8 @@ function make(ctx) {
     function page(title, body, extraHead) {
         return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
             '<meta name="robots" content="noindex"><title>' + esc(title) + '</title><style>' + CSS + '</style>' + (extraHead || '') + '</head><body>' +
-            '<header><a href="/">Поездки</a><a href="/cars">Машины и сопряжение</a></header><main>' + body + '</main></body></html>';
+            '<header><a href="/">Поездки</a>' + (ctx.nav || []).map((n) => '<a href="' + esc(n.href) + '">' + esc(n.label) + '</a>').join('') +
+            '<a href="/cars">Машины и сопряжение</a></header><main>' + body + '</main></body></html>';
     }
 
     function notFound(res) {
@@ -180,6 +181,11 @@ function make(ctx) {
         else if (v.clock === 'partial') b += '<p class="muted">Часть сегментов записана до того, как машина выставила часы; их время досчитано по соседним.</p>';
         if (v.lost) b += '<p class="warn">Машина потеряла ' + v.lost + ' ' + plural(v.lost, 'сегмент', 'сегмента', 'сегментов') + ' этой поездки: на флеше кончилось место.</p>';
         if (v.warn) b += '<p class="muted">В ' + v.warn + ' ' + plural(v.warn, 'сегменте', 'сегментах', 'сегментах') + ' были испорченные ячейки — они оставлены пустыми.</p>';
+        // the modules' boxes (server/receiver.js MODULE_FILES): a module that throws is logged, the page still shows
+        for (const mod of ctx.mods || []) {
+            if (typeof mod.tripBox !== 'function') continue;
+            try { b += (await mod.tripBox(car, tripId, v)) || ''; } catch (e) { ctx.log.error('trip_box', { name: mod.name, msg: String(e && (e.code || e.message) || e) }); }
+        }
         const base = '/t/' + esc(car) + '/' + esc(tripId);
         b += '<p><a href="' + base + '.csv">CSV</a> · <a href="' + base + '.csv?excel=1">CSV для Excel</a>' + (pts.length ? ' · <a href="' + base + '.gpx">GPX</a>' : '');
         if (pts.length) {

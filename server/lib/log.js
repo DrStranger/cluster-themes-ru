@@ -12,8 +12,11 @@ const FIELDS = new Set([
     'car', 'trip', 'seq', 'bytes', 'rows', 'result', 'status', 'code', 'retry', 'ms', 'ip', 'kind', 'app', 'n', 'why',
     'detail', 'port', 'host', 'data', 'tz', 'pair', 'proxy', 'tokens', 'maxBytes', 'minFree', 'onFull', 'maxBody',
     'used', 'free', 'pct', 'route', 'msg', 'version', 'node', 'trips', 'segs', 'keys', 'fp', 'name', 'until', 'warnings',
-    'rebuilt', 'removed', 'reason'
+    'rebuilt', 'removed', 'reason', 'mods'
 ]);
+/** Names a module may never allow: they could carry a key, a code, a chat or a position (allow() below). */
+const NEVER = new Set(['key', 'token', 'code', 'chat', 'chat_id', 'pass', 'password', 'auth', 'authorization', 'lat', 'lon', 'latitude', 'longitude',
+    'pos', 'position', 'coords', 'text', 'body', 'url', 'query', 'header', 'headers', 'secret']);
 const FREE = new Set(['msg', 'detail', 'reason']);   // free text: cleaned (below)
 const LEVELS = { info: 1, warn: 2, error: 3 };
 
@@ -53,4 +56,17 @@ function make(sink) {
     };
 }
 
-module.exports = { make, FIELDS };
+/**
+ * allow(names): a module (lib/cams_web.js, lib/report_web.js, cams/, tg/) adds its own field names to FIELDS once at
+ * load. Only plain names ([a-z][a-z0-9_]{0,23}) and never one of NEVER; -> the names refused (a test asserts []).
+ */
+function allow(names) {
+    const refused = [];
+    (Array.isArray(names) ? names : []).forEach((n) => {
+        if (typeof n === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(n) && !NEVER.has(n)) FIELDS.add(n);
+        else refused.push(String(n));
+    });
+    return refused;
+}
+
+module.exports = { make, FIELDS, allow, NEVER };

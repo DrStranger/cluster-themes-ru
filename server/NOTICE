@@ -1,0 +1,53 @@
+Receiver (server/) - data sources and their licences
+=====================================================
+
+The receiver's own code is MIT, Copyright (c) 2026 bimmer-lab (LICENSE in the repository).
+
+The camera builder (server/cams/, the "cams" container) downloads speed-camera data at run time from the open
+sources below and merges it into a base kept on your own server (data/cams). None of that data is in the image. The
+base and the packs made from it are for your own car only: do not publish them. Every pack carries the attribution
+of the sources it holds (its "attr" and "lic" fields), and the page «Камеры» lists them with their licences.
+
+The checks (tools/cams_check.js) use small trimmed samples of the same sources, downloaded on 16.12.2026, in
+tools/fixtures/cams/; tools/fixtures/cams/SOURCES.md gives each file's address, date and how it was cut.
+
+1. OpenStreetMap - camera nodes, enforcement relations, their roads, Serbia's toll booths (source "osm", and the
+   toll plazas of "rs_toll").
+   © OpenStreetMap contributors. Licence: Open Data Commons Open Database License (ODbL) 1.0,
+   https://opendatacommons.org/licenses/odbl/1-0/ ; https://www.openstreetmap.org/copyright
+   Fetched through public Overpass API servers. The base built from it (data/cams/out) and the fixtures
+   tools/fixtures/cams/osm/*.json are derived from OpenStreetMap and are under the ODbL too; the OSM fields user,
+   uid and changeset are never kept.
+
+2. Serbia's average-speed corridors (source "rs_toll", server/cams/seed/rs_corridors.json): which toll plazas form
+   the four measured corridors is a fact reported by the Serbian press in July 2025; no press text is copied. The
+   plazas' positions come from OpenStreetMap (1.). Marked unofficial everywhere.
+
+3. Poland - GITD CANARD speed and red-light devices (source "pl_canard"), dane.gov.pl dataset 4364.
+   Główny Inspektorat Transportu Drogowego. Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+
+4. France - "Liste des radars fixes en France" (source "fr_radars"), data.gouv.fr.
+   Ministère de l'Intérieur. Licence Ouverte / Open Licence 2.0 (Etalab),
+   https://www.etalab.gouv.fr/licence-ouverte-open-licence/ ; the sample in tools/fixtures/cams/fr_radars/ is the
+   file of 30.12.2025, trimmed. France runs in zone mode by default: the packs hold zones, not exact places.
+
+5. Norway - NVDB object types 162 "ATK, punkt" and 823 "Streknings-ATK" (source "no_nvdb").
+   Contains data under the Norwegian licence for Open Government data (NLOD) 2.0 made available by Statens vegvesen
+   (the Norwegian Public Roads Administration), https://data.norge.no/nlod/en/2.0
+
+6. Luxembourg - fixed speed cameras and sections (source "lu_radar"), data.public.lu / geoportail.lu.
+   Administration des ponts et chaussées. Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+
+7. Belgium, Brussels - speedcameras and controletrajet (source "be_bxl"), data.mobility.brussels.
+   Bruxelles Mobilité. Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+
+8. Italy, South Tyrol - the day's mobile speed checks (source "it_bz"), data.civis.bz.it.
+   Provincia autonoma di Bolzano - Alto Adige. Licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+
+9. Finland - traffic signs "Kameravalvonta" (source "fi_vayla"), avoinapi.vaylapilvi.fi.
+   Väylävirasto (Finnish Transport Infrastructure Agency). Licence: CC BY 4.0,
+   https://creativecommons.org/licenses/by/4.0/ . Changed: each sign is turned into a 2 km zone of low confidence.
+
+Not used, on purpose: Waze, Google, SCDB, Radarbot, Blitzer.de and other closed bases (their terms forbid this use).
+Speed-camera warnings from a base of places are not a radar detector, and a country's mode on «Камеры» is not legal
+advice: check the law of each country you drive in.

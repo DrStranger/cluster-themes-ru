@@ -227,7 +227,7 @@ function make(ctx) {
         H.sendJson(res, h.ok ? 200 : 503, { ok: h.ok });
     }
 
-    return { segments, logs, pair, ping, healthz, early };
+    return { segments, logs, pair, ping, healthz, early, authCar };
 }
 
-module.exports = { make, contentLength };
+module.exports = { make, contentLength, mediaType };

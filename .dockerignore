@@ -1,10 +1,14 @@
-# The repo root as a Docker build context (server/Dockerfile, the trip recorder's receiver): only what the receiver
-# runs, server/receiver.js, server/lib/ and the shared segment format. The classic builder (DOCKER_BUILDKIT=0,
-# docker-compose v1) reads only this file; BuildKit prefers server/Dockerfile.dockerignore, which holds the same list.
+# The repo root as a Docker build context (server/Dockerfile: the trip recorder's receiver, the camera builder and the
+# Telegram bridge): only what the image runs, server/receiver.js, server/lib/, server/cams/, server/tg/, the shared
+# segment format and the shared camera pack format. The classic builder (DOCKER_BUILDKIT=0, docker-compose v1) reads
+# only this file; BuildKit prefers server/Dockerfile.dockerignore, which holds the same list.
 *
 !server/receiver.js
 !server/lib
+!server/cams
+!server/tg
 !shared/rec_format.js
+!shared/cams_pack.js
 # never the secrets, the data or anything local
 server/.env
 server/.env.*

@@ -5,19 +5,36 @@ in 60-second segments and sends them, when iDrive has internet, to **your own se
 a small Node program in Docker that keeps the segments and shows the trips on a Russian web page (charts, the GPS
 track, CSV and GPX downloads). Nothing goes anywhere else.
 
+Since receiver 0.31.0 the same image runs two helpers next to it, each in its own container: the **camera builder**
+(`cams`), which collects speed-camera places from open sources (OpenStreetMap and official lists, never Waze, Google
+or paid bases) and makes packs for the car, and the **Telegram bridge** (`tg`), which sends you one message per trip.
+The receiver itself also makes a report of every finished trip (runs 0–100 and 80–120, temperatures, tyres) and keeps
+records.
+
 - `receiver.js`, `lib/`: the server (Node 24, only Node's own modules). It uses `../shared/rec_format.js`, the same
-  segment format file the car runs.
+  segment format file the car runs. `lib/cams_*.js` (the page «Камеры» and the cameras' API) and `lib/report_*.js`
+  (trip reports, «Рекорды», «Telegram») are modules it loads by itself.
+- `cams/`: the camera builder (`CAMS.md`); `../shared/cams_pack.js` is the pack format the car will read.
+- `tg/`: the Telegram bridge (`REPORTS.md`).
 - `API.md`: what the car and the server say to each other.
 - `compose.yaml` + `Caddyfile`: the server with Caddy in front, which gets a Let's Encrypt certificate by itself.
-- `compose.proxy.yaml`: the server alone on 127.0.0.1:8080, for a host that already runs a proxy.
+- `compose.proxy.yaml`: the same without Caddy, the receiver on 127.0.0.1:8080, for a host that already runs a proxy.
 - `Dockerfile` (+ `Dockerfile.dockerignore`, and the repo root's `.dockerignore` for Docker's classic builder):
-  built from the repo root; it copies `receiver.js`, `lib/` and `shared/rec_format.js` only, so the image never holds
-  `.env` or `data/`, whichever builder runs.
-- Tests: `node tools/receiver_check.js` from the repo root (Node 20 or later).
+  built from the repo root; it copies `receiver.js`, `lib/`, `cams/`, `tg/`, `shared/rec_format.js` and
+  `shared/cams_pack.js` only, so the image never holds `.env`, `data/` or the docs, whichever builder runs.
+- `NOTICE`: the licences of the camera data and whose it is.
+- Tests: `node tools/receiver_check.js`, `node tools/cams_check.js` and `node tools/report_check.js` from the repo root
+  (Node 20 or later, offline).
 
 ## Быстрый старт
 
-Нужны: любой VPS с Linux и Docker (хватит 1 ядра и 512 МБ), свой домен.
+Нужны: VPS с Linux и Docker, 1 ядро и 1 ГБ памяти, свой домен. На VPS с 512 МБ — только со swap-файлом на 1 ГБ:
+четыре контейнера вместе с Docker в 512 МБ без swap не помещаются (раз в неделю сборщик камер берёт до 256 МБ).
+Swap-файл (один раз):
+```sh
+sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
 
 1. **DNS.** Сделайте у домена A-запись на IPv4-адрес VPS, например `rec.example.com`. Откройте на VPS порты 80 и 443.
 2. **Файлы.** На VPS:
@@ -31,19 +48,23 @@ track, CSV and GPX downloads). Nothing goes anywhere else.
    cp .env.example .env
    nano .env
    ```
-   Впишите `RECV_DOMAIN` (ваш домен), `RECV_UI_PASS` (пароль от страницы, не короче 12 символов) и, если нужно,
-   `RECV_TZ` (например `Europe/Moscow`). Логин — `RECV_UI_USER`, по умолчанию `owner`.
+   Впишите `RECV_DOMAIN` (ваш домен), `RECV_UI_PASS` (пароль от страницы, не короче 12 символов) и `RECV_TZ`
+   (ваш часовой пояс, например `Europe/Belgrade`; без него даты на страницах будут по UTC). Логин — `RECV_UI_USER`,
+   по умолчанию `owner`.
    Не используйте в пароле символ `$` — или возьмите значение в одинарные кавычки: `RECV_UI_PASS='…'`. Иначе Docker
    Compose примет `$` за начало переменной и обрежет пароль (сервер тогда не запустится или войти не получится).
-4. **Папка для поездок.**
+4. **Папки для данных.**
    ```sh
-   mkdir -p data && sudo chown 1000:1000 data
+   mkdir -p data/cams/in data/tg && sudo chown -R 1000:1000 data
    ```
+   `data/` — поездки и ключи, `data/cams` — база камер, `data/tg` — Telegram. Их хозяин — пользователь 1000 из
+   контейнеров. Если Docker сам создаст папку (от root), контейнер не сможет в неё писать.
 5. **Запуск.**
    ```sh
    docker compose up -d --build
    ```
-   Проверка: `curl https://rec.example.com/healthz` отвечает `{"ok":true}`.
+   Проверка: `curl https://rec.example.com/healthz` отвечает `{"ok":true}`, а `docker compose ps` показывает четыре
+   контейнера: `receiver`, `cams`, `tg`, `caddy`.
    Если хотите заранее убедиться, что машина (Node 8) примет сертификат:
    ```sh
    docker run --rm node:8.16.2-alpine node -e "const t=require('tls');require('https').get({host:'rec.example.com',path:'/healthz',checkServerIdentity:(h,c)=>t.checkServerIdentity(h,c&&!c.subject?Object.assign({},c,{subject:{}}):c)},r=>console.log(r.statusCode,r.socket.getCipher().name)).on('error',e=>console.log('ERR',e.code||e.message))"
@@ -57,6 +78,10 @@ track, CSV and GPX downloads). Nothing goes anywhere else.
    машина не покажет код.
 8. **Подтверждение.** На телефоне обновите страницу «Машины и сопряжение»: там тот же код. Нажмите **«Принять»**.
 9. Поездки появляются на `https://rec.example.com/` после каждой поездки, когда у iDrive есть интернет.
+10. **Telegram** (по желанию): отчёт о каждой поездке в Telegram — см. «Telegram по шагам» ниже.
+
+Камеры настраивать не нужно: сборщик начнёт сам после запуска. Через несколько минут на странице «Камеры» появится
+Сербия, через час — остальная Европа (см. «Камеры» ниже).
 
 **Если данные приложения стёрлись** (например, после сбоя): в машине снова включите «Записывать поездки», нажмите
 «Сервер» и наберите домен; на странице «Машины и сопряжение» — «Открыть сопряжение» и «Принять». Машина вернётся
@@ -65,7 +90,8 @@ track, CSV and GPX downloads). Nothing goes anywhere else.
 
 **Отключить ключ** (например, продали машину): «Машины и сопряжение» → «Отключить ключ».
 
-**Резервная копия.** Поездки — это папка `data/`, пароль — файл `.env`. Копируйте их, например:
+**Резервная копия.** Поездки, отчёты, свои камеры и привязка Telegram — это папка `data/`, пароль и токен бота —
+файл `.env`. Копируйте их, например:
 ```sh
 sudo tar czf ~/catrec-$(date +%F).tgz -C ~/dash/server data .env
 ```
@@ -74,10 +100,100 @@ sudo tar czf ~/catrec-$(date +%F).tgz -C ~/dash/server data .env
 
 **Обновление.**
 ```sh
-cd ~/dash && git pull && cd server && docker compose up -d --build
+cd ~/dash && git pull && cd server
+mkdir -p data/cams/in data/tg && sudo chown -R 1000:1000 data
+docker compose up -d --build
 ```
+Вторая строка нужна при переходе на сервер 0.31.0 (появились папки `data/cams`, `data/cams/in` и `data/tg`); повторять
+её можно всегда. Если её пропустить, Docker создаст папки от root, и на страницах «Камеры» и «Telegram» будет «нет
+доступа к папке» — тогда выполните её и `docker compose restart`.
 
-**Журнал сервера:** `docker compose logs -f receiver`. Ключей, паролей и координат в нём нет.
+**Журнал сервера:** `docker compose logs -f receiver` (сборщик камер — `cams`, Telegram — `tg`). Ключей, паролей,
+токена и координат в нём нет.
+
+## Камеры
+
+Сервер сам собирает базу камер скорости из открытых источников и готовит её для машины. Waze, Google и платные базы
+не используются: их условия запрещают такой сбор.
+
+**Откуда данные.** Основа — OpenStreetMap (по всем странам). Для Сербии ещё участки средней скорости между пунктами
+оплаты на четырёх платных автострадах: их нет в открытых данных, они построены по сообщениям прессы и помечены
+«неофициально». Для поездок дальше — официальные списки Польши, Франции, Норвегии, Люксембурга, Брюсселя, Финляндии и
+Южного Тироля. Источники, лицензии и даты последнего прихода — на странице «Камеры».
+
+**Когда обновляется.** Сербия — каждую ночь между 03:00 и 05:00 (по `RECV_TZ`), соседи — раз в 3 дня, остальная
+Европа и официальные списки — раз в неделю. После первого запуска база собирается постепенно, с паузами между
+запросами: Сербия — за несколько минут, вся Европа — примерно за час. Кнопка «Обновить сейчас» внеочередно собирает
+Сербию и соседей.
+
+**Страница «Камеры»** (ссылка в шапке):
+- Вверху — когда база обновлялась и сколько камер в пакете. «Сейчас: OSM, Россия, попытка 3» — сборщик ждёт ответа
+  источника, это нормально (большая страна при занятом Overpass собирается до часа). Если там «Сборщик камер не
+  отвечает» — на сервере: `docker compose ps cams` и `docker compose logs cams`.
+- «Страны» — режим для каждой страны: «Предупреждать», «Только зона» (в машине нет точных мест, только участок дороги
+  вокруг камеры — так во Франции), «Выключено» (данных страны в машине нет вовсе — так в Германии, Швейцарии, Турции).
+  По умолчанию Босния и Северная Македония выключены: закон там неясен. «Мобильные» — можно ли предупреждать о
+  мобильных постах (в Норвегии нельзя). «Собирать» — скачивать ли страну. Изменения — кнопкой «Сохранить».
+- «Внимание» — если источник вдруг прислал намного меньше камер, чем раньше, сервер не берёт новое и оставляет старую
+  базу. Если уверены, что камеры правда убрали, — «Принять новое».
+- «Отметки из машины» — то, что водитель отметил кнопкой: «здесь камера», «камеры нет», «мобильный пост». «Принять»
+  добавляет камеру в базу (место уже сдвинуто назад на 2 секунды хода — водитель жмёт, когда проехал) или скрывает
+  камеру, которой нет. «Отклонить» — ничего не меняет. Скрытую камеру можно «Вернуть».
+- «Свои записи» — свои камеры и участки: место вставкой «44.81234, 20.45678», лимит, направление (градусы, «оба» или
+  пусто), страна. Сюда удобно вносить камеры Белграда и «суперрадары» из новостей. Если место у границы, выберите
+  страну из списка.
+
+**Важно.** База только для вашей машины: не публикуйте её и не выкладывайте пакеты (лицензия OpenStreetMap и законы
+стран). Предупреждения по базе мест — не радар-детектор; режимы стран — не юридическая консультация.
+
+**Настройки в `.env`:** `RECV_CAMS=off` выключает камеры целиком (сборщик не ходит в сеть, машина получает «пакетов
+нет»). `RECV_CAMS_OVERPASS` — свои зеркала Overpass через запятую (только https), обычно не нужно.
+
+## Отчёты о поездках и Telegram
+
+После каждой поездки сервер сам делает короткий отчёт: путь, время, средняя и наибольшая скорость, разгоны 0–100 с
+места и 80–120, температуры масла, антифриза и КПП, давление в шинах. Строка с ⚠ появляется, только если что-то не
+так: перегрев, высокие обороты на холодном масле, колесо три поездки подряд ниже соседнего на той же оси.
+
+- Отчёт — на странице поездки (блок «Отчёт») и на странице «Рекорды»: лучшие разгоны с условиями (передача, снаружи,
+  масло, режим), десятка лучших, наибольшая скорость и перегрузки, шины за последние поездки.
+- Отчёт появляется, когда пришёл последний сегмент поездки. Если он не пришёл (машина потеряла связь или сегменты),
+  отчёт делается через 6 часов по тому, что есть (`RECV_REPORT_WAIT_H`). Досланные позже сегменты отчёт уточняют;
+  второго сообщения не будет.
+- «Неточно» у разгона: скорость приходила реже 8 раз в секунду; в рекорды такие не идут.
+- Время в сообщениях — по часам машины; на страницах — по `RECV_TZ`. Впишите в `.env` `RECV_TZ=Europe/Belgrade`,
+  иначе на страницах будет UTC.
+
+### Telegram по шагам
+
+1. В Telegram откройте **@BotFather**, отправьте `/newbot`, придумайте имя бота и его адрес (должен кончаться на
+   `bot`). BotFather пришлёт токен вида `123456789:AAE…`. Никому его не показывайте.
+2. На сервере впишите токен в `.env`:
+   ```sh
+   cd ~/dash/server
+   nano .env
+   ```
+   строка `RECV_TG_TOKEN=123456789:AAE…` (без кавычек и пробелов).
+3. Примените: `docker compose up -d`.
+4. На странице сервера откройте **«Telegram»**. Там должно быть «Бот: @имя_бота». Нажмите **«Получить код»**.
+5. Нажмите **«Открыть бота с кодом»** на телефоне — или отправьте боту `/start` и код из 8 цифр. Код действует 10
+   минут; после 5 неверных попыток получите новый.
+6. Бот ответит «Готово…», страница «Telegram» покажет «Отчёты приходят в чат ••••1234». Кнопка **«Проверить»**
+   пришлёт пробное сообщение.
+
+Команды бота: `/status` — пробег, запас хода, бак и шины на момент выключения; `/last` — последняя поездка. Бот
+отвечает только привязанному чату. Отвязать — кнопка «Отвязать» на странице «Telegram». Выключить Telegram совсем —
+очистите `RECV_TG_TOKEN` в `.env` и `docker compose up -d`.
+
+Сообщение приходит, если поездка не короче 0,5 км или минуты в движении и кончилась не раньше чем сутки назад. Если
+машина была без связи больше часа, сообщение придёт без звука. Каждая поездка — одно сообщение.
+
+Если что-то не так:
+- «Telegram не принял токен» — токен вписан неверно: поправьте `RECV_TG_TOKEN`, затем `docker compose up -d`.
+- «Мост Telegram не отвечает» — `docker compose ps tg`, `docker compose logs tg`.
+- «Мост запущен, но связи с Telegram пока нет» — сервер не достучался до api.telegram.org (сеть, DNS, сбой у Telegram).
+  Сообщения ждут и уйдут, когда связь появится (поездки не старше суток). Если надолго — `docker compose logs tg`.
+- «Нет доступа к папке data/tg» — `sudo chown -R 1000:1000 data`.
 
 ## Settings (.env)
 
@@ -86,19 +202,25 @@ cd ~/dash && git pull && cd server && docker compose up -d --build
 | `RECV_DOMAIN` | (required for Caddy) | the domain; Caddy gets its certificate, the page's POSTs are checked against it |
 | `RECV_UI_USER` | `owner` | the page's login |
 | `RECV_UI_PASS` | (required) | the page's password, 12+ characters; without it the receiver does not start |
-| `RECV_TZ` | `UTC` | time zone of the dates on the page and in the CSV |
+| `RECV_TZ` | `UTC` | time zone of the dates on the page and in the CSV; Serbia's camera update runs between 03:00 and 05:00 in it; a trip's Telegram message uses it when the car gave no zone |
 | `RECV_MAX_BYTES` | `4294967296` (4 GiB) | how much the trips may take; then 507 (the car keeps its segments) |
 | `RECV_MIN_FREE` | `1073741824` (1 GiB) | free disk space to keep; below it 507 and /healthz 503 |
 | `RECV_ON_FULL` | `refuse` | `prune`: delete the oldest trips down to 90 % instead of refusing |
 | `RECV_PAIR` | `on` | `off`: no new cars at all. Even `on` pairs only while «Открыть сопряжение» is open |
+| `RECV_CAMS` | `on` | `off`: the camera builder sleeps and makes no request at all, «Камеры» says so, the car gets 404 `none_yet`. Read by the receiver and the `cams` container |
+| `RECV_CAMS_OVERPASS` | (the built-in list) | your own Overpass mirrors, https only, comma-separated; usually not needed. Read by the `cams` container |
+| `RECV_REPORT_WAIT_H` | `6` | hours to wait for a trip's last segment before its report is made from what came (1-72) |
+| `RECV_TG_TOKEN` | (empty) | the Telegram bot's token from @BotFather; empty: Telegram off. Read by the `tg` container only |
 | `RECV_TOKENS` | (none) | tests only: static keys `car:token,...` for curl; the car always pairs |
 | `RECV_MAX_BODY` | `1048576` | the largest upload |
 | `RECV_TRUST_PROXY` | `1` in compose | take the client address from the proxy's X-Forwarded-For (rightmost entry) |
 | `RECV_DATA`, `PORT`, `RECV_HOST` | `/data`, `8080`, `0.0.0.0` | set by compose (tests listen on 127.0.0.1) |
+| `CAMS_DATA`, `TG_DATA` | `/data/cams`, `/data/tg` | set by compose for the `cams` and `tg` containers |
 
 ## Behind your own proxy
 
-Use `docker compose -f compose.proxy.yaml up -d --build`: the receiver listens on 127.0.0.1:8080 only. nginx example:
+Use `docker compose -f compose.proxy.yaml up -d --build` (after the same `mkdir`/`chown` as in step 4): the receiver
+listens on 127.0.0.1:8080 only; `cams` and `tg` run as with Caddy and listen on nothing. nginx example:
 
 ```nginx
 server {
@@ -129,3 +251,18 @@ Never a TLS-1.3-only ("modern") profile: the car's Node 8 has OpenSSL 1.0.2.
 - Ids from the car must match strict patterns, so a path never leaves `data/`; every value shown is escaped.
 - The container runs as uid 1000, read-only, without capabilities, with 256 MB of memory; a 3-hour trip's page and
   downloads need about 20 MB.
+- Three processes, one image, each in its own container (uid 1000, read-only, no capabilities, `no-new-privileges`):
+  `receiver` takes requests only (through Caddy) and makes no outbound connection; `cams` (256 MB) only fetches from
+  Overpass and the official open-data portals over https and sees only `data/cams`; `tg` (128 MB) is below. Neither
+  helper gets `.env` (no password, no car keys), sees a trip or listens on a port. They talk to the receiver through
+  files only, each file with one writer: the receiver writes `data/cams/in` (mounted read-only into `cams`), the builder
+  `data/cams/out`. The receiver treats the builder's files as untrusted too: folders must be real folders, files are
+  opened without following links and with a size cap that also bounds what parsing them takes (1-2 MiB, read one after
+  the other), its tmp files there are cleaned by name only, and every value shown is escaped. The builder refuses an
+  answer that would take more memory to parse than it has, and a job that killed it is not run again at once.
+- The Telegram bridge is its own container (`tg`): it sees only `data/tg`, talks only to api.telegram.org, and is the
+  only one that gets `RECV_TG_TOKEN` (compose sets it empty for the receiver, so the process that faces the internet
+  never holds it). The token is in no log line and no file. The receiver writes `data/tg/in` and `data/tg/queue`, the bridge
+  `data/tg/out`; the receiver treats the bridge's files as untrusted (no links followed, at most 1 MiB, its own tmp in
+  `data/reports/tmp`, never in `data/tg`). Messages carry no coordinates, places or addresses, and link previews are off
+  (Telegram does not fetch the trip page).

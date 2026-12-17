@@ -1,0 +1,13 @@
+Rodzaj urz¹dzenia;Gmina;Powiat;Województwo;Miejscowoœæ;Ulica i numer posesji;Nr drogi;Km drogi;Hm drogi;Kategoria drogi;kod lokalizacji;Typ urz¹dzenia;Numer seryjny;D³ugoœæ odcinka kierunek P-T [m];D³ugoœæ odcinka kierunek T-P[m];Szerokoœæ geograficzna - pocz¹tek;D³ugoœæ geograficzna - pocz¹tek;Szerokoœæ geograficzna - koniec;D³ugoœæ geograficzna - koniec
+punktowe;Czechowice-Dziedzice;bielski;ŒL¥SKIE;Czechowice-Dziedzice; ;1;593;865;DK;SLA.1.054;MultaRadar CD;593-072-73284;;;49,90248333;18,9916;;
+punktowe;Czechowice-Dziedzice;bielski;ŒL¥SKIE;Czechowice-Dziedzice; ;1;594;67;DK;SLA.1.055;MultaRadar CD;593-072/71967;;;49,9007;18,99211667;;
+punktowe;Zalesie;bialski;LUBELSKIE;Horbów; ;2;649;300;DK;WSC.2.042;MultaRadar CD;593-072-73281;;;52,03493333;23,32455;;
+punktowe;Terespol;bialski;LUBELSKIE;Kobylany; ;2;666;136;DK;WSC.1.046;MESTA Fusion RN;23136FU10003683;;;52,05405;23,5634;;
+punktowe;Miêdzyrzec Podlaski;bialski;LUBELSKIE;RogoŸniczka; ;2;617;688;DK;WSC.2.065;MultaRadar CD;593-072-73282;;;52,02861111;22,88;;
+punktowe;Warszawa;Warszawa;MAZOWIECKIE;Warszawa;Trakt Brzeski ;2;0;0;DK;CAN.3.066;Fotorapid CM;087;;;52,22419444;21,21036111;;
+odcinkowy pomiar prêdkoœci;Kolbuszowa;kolbuszowski;PODKARPACKIE;Kolbuszowa Górna; ;9;167;490;DK;PDW.O.2.001;Unicam VELOCITY3;CAM15001385;2525,5;2524,6;50,2315;21,78805556;50,21472222;21,8145
+odcinkowy pomiar prêdkoœci;Nowa Dêba;tarnobrzeski;PODKARPACKIE;Nowa Dêba;ks. £agockiego 119;9;141;843;DK;PDW.O.2.008;Unicam VELOCITY3;CAM22010785;1830,4;1827,9;50,43845556;21,75051389;50,42238056;21,752775
+odcinkowy pomiar prêdkoœci;Tarnowskie Góry;tarnogórski;ŒL¥SKIE;Tarnowskie Góry;Obwodnica ;11;572;700;DK;SLA.O.2.005;Unicam VELOCITY3;CAM15001379;991,4;990,5;50,4345;18,84947222;50,43197222;18,86291667
+czerwone œwiat³o;Pszczyna;pszczyñski;ŒL¥SKIE;Pszczyna;Górnoœl¹ska | Mêczenników Oœwiêcimskich ;1;584;746;DK;SLA.C.005;NeuroCar Terminal RedLight 3;ncar-h-cpu-06b00130;;;49,97644444;18,95841667;;
+czerwone œwiat³o;Jelenia Góra;Jelenia Góra;DOLNOŒL¥SKIE;Jelenia Góra;Grunwaldzka | Al. Ja Paw³a II ;3;465;900;DK;PDZ.C.007;NeuroCar Terminal RedLight 3;ncar-h-cpu-06b00203;;;50,90852778;15,73626667;;
+czerwone œwiat³o kolejowe;£êka Opatowska;kêpiñski;WIELKOPOLSKIE;Piaski;Piaski ;11;;;DK;WLK.C.007;VITRONIC SSP-X;0220501;;;51,23272222;18,06472222;;

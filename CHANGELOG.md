@@ -2,6 +2,65 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 17 2026
+
+- **Receiver 0.31.0: cameras from open sources, a report of every trip, Telegram.** Server side only (`server/`,
+  `shared/cams_pack.js`, `tools/`); the car app does not change, and reads the camera packs from Cat Clusters 0.35 on.
+  - **Cameras** (`server/cams/`, `server/CAMS.md`): a new container, `cams`, from the same image, outbound https only,
+    seeing only `data/cams`. It collects speed cameras, red-light cameras and average-speed sections from
+    OpenStreetMap through Overpass (five mirrors in turn, one request at a time, pauses between them, the last good
+    answer kept per source and country) and from official open lists: Poland (GITD CANARD, CC0), France (data.gouv,
+    Licence Ouverte 2.0), Norway (NVDB, NLOD), Luxembourg, Brussels, South Tyrol's mobile checks of the day (CC0) and
+    Finland's camera signs as zones (CC BY 4.0). Serbia also gets unofficial average-speed sections between the toll
+    plazas of its four motorway corridors (OSM plazas; the corridors after the press of July 2025). Never Waze, Google,
+    SCDB or other closed bases. Serbia every night between 03:00 and 05:00 `RECV_TZ`, its neighbours every 3 days,
+    the rest of Europe and the official lists weekly. Sources are merged by place, family and direction (two cameras
+    facing each other stay two), with a confidence per record; a source or a country that suddenly shrinks is held
+    until the owner accepts it. Each country has a mode, by default from the legality survey: warn (Serbia and most
+    neighbours), zone only (France, Monaco: no exact place in the car), off (Germany, Switzerland, Turkey, Bosnia and
+    North Macedonia while their law is unclear, ...: no data of theirs in the car at all); Norway without mobile zones.
+  - **Packs for the car** (`shared/cams_pack.js`, ES2017, runs on Node 8): column JSON in gzip per country, `balkans`
+    and `europe`, with a serial and an ETag (`GET /api/v1/cams/index`, `GET /api/v1/cams?set=...`, 304 when nothing
+    changed), the attribution of every source in the pack. `POST /api/v1/cams/marks` keeps the driver's «здесь
+    камера» / «камеры нет» / «мобильный пост» for the owner to accept or reject (from Cat Clusters 0.36 on).
+  - **Page «Камеры»** (`/cams`): the builder's state, the countries with their mode, mobile zones and collecting, the
+    sources with their licences, held shrinks, the car's marks, own records (Belgrade's cameras, the press's
+    «суперрадары»), hidden cameras, the packs.
+  - **Trip reports** (`server/lib/report_*.js`, `server/REPORTS.md`): once a trip's last segment is in (or after
+    `RECV_REPORT_WAIT_H` hours, 6 by default), the receiver finds the 0-100 and 80-120 runs by itself (with gear,
+    outside and oil temperature, drive mode; «неточно» below 8 Hz), the temperatures, the tyres (a wheel lower than
+    its axle partner three trips in a row, a wheel losing pressure in a trip) and warns only when something is wrong
+    (oil, coolant or gearbox hot, high revs on cold oil). A block «Отчёт» on the trip page and a page «Рекорды».
+  - **Telegram** (`server/tg/`): a new container, `tg`, outbound to api.telegram.org only, seeing only `data/tg`, the
+    only one that reads `RECV_TG_TOKEN`. Bound on the page «Telegram» with an 8-digit code (`/start <code>`); one
+    plain message per trip (no coordinates, no link preview), silent when the car was offline over an hour; `/status`
+    and `/last`; only the bound chat gets answers. Empty token: off, not one request.
+  - **Deployment:** four containers (`receiver`, `cams`, `tg`, `caddy`); the helpers get no `.env`, only their own
+    settings and folder (`cams` gets `data/cams/in` read-only), and the receiver's `RECV_TG_TOKEN` is set empty, so
+    the bot's token is only in `tg`. Before `docker compose up -d --build`: `mkdir -p data/cams/in data/tg && sudo
+    chown -R 1000:1000 data` (README «Обновление»). A VPS needs 1 GB of memory now, or 512 MB with a 1 GB swap file
+    (README «Быстрый старт»). New settings: `RECV_CAMS`, `RECV_CAMS_OVERPASS`, `RECV_REPORT_WAIT_H`, `RECV_TG_TOKEN`.
+    `server/NOTICE` names every data source and its licence.
+  - **After the reviews of 17.12.2026:** a camera with maxspeed relations from both sides (all of Croatia's import,
+    much of Slovenia) is both ways, not one; a camera on a node tagged `enforcement=traffic_signals` is a red-light
+    camera; average-speed «sections» of a few metres and gantry corridors are not sections; Norway's sections in
+    several parts (Lærdalstunnelen, Bømlafjord) and in pieces (Eiksund) are taken whole; a camera of a crossing street
+    no longer vanishes into a section starting there; Luxembourg's and Brussels' official points meet their OSM twins
+    (75 m, 40 m); France's zone circles never centre on the camera; South Tyrol's day list is never held as a
+    «shrink»; 80–120 counts from the last crossing of 80 (holding 80 first no longer adds seconds). The builder
+    survives what used to kill it (answers over 24 MiB or too dense for its heap are refused), never retries a job
+    that killed it more than once an hour, keeps its bases on disk (heap 10 MB after a pass instead of 40), keeps its
+    pulse during long jobs and takes the owner's changes between tries, runs Serbia when its window opens even mid-pass
+    and keeps the window's minute across restarts. The receiver caps what it reads from the builder at 1-2 MiB. The
+    Telegram bridge is «on, connecting» while Telegram is out of reach, and messages wait instead of being skipped.
+  - **Checks:** `tools/cams_check.js` (countries and modes, the pack format and its sizes, OSM rules, every adapter on
+    real trimmed samples of 16.12.2026, merging, the shrink guard, mirrors and schedule against fake servers, the API,
+    the page, one writer per file, privacy, crashes and memory in child processes under the container's heap),
+    `tools/report_check.js` (runs to 2 ms on synthetic 10 Hz data, reports
+    through the real receiver, tyres, warnings, the queue, the bridge against a fake Bot API, the token in no log or
+    file, a 3 h trip under a 40 MB heap), `tools/receiver_check.js` §15 (the four services of both compose files, the
+    six COPY lines, what the build context and the image hold). All offline. Not yet run on the VPS.
+
 ## Dec 16 2026
 
 - **Cat Clusters 0.30.0: the car's own time, fewer settings, one drive in THIS TRIP, Serbian letters, a warm-up line,

@@ -1,0 +1,726 @@
+'use strict';
+/**
+ * main.js - the camera builder, a process of its own (compose service "cams", server/CAMS.md): outbound requests only,
+ * ./data/cams mounted and nothing else, no key and no trip ever seen. It fetches the open sources on a schedule, keeps
+ * the last good answer of each source per country, merges them with the owner's own records into one base per country
+ * and builds the packs the receiver hands to the car (data/cams/out/packs, shared/cams_pack.js).
+ *
+ *   node --max-old-space-size=160 server/cams/main.js      settings from the environment:
+ *       CAMS_DATA (/data/cams), RECV_TZ (UTC), RECV_CAMS (on | off), RECV_CAMS_OVERPASS (own mirrors, https, comma-separated)
+ *   const C = require('./server/cams/main');               tests: const c = await C.start({ env, over, sink }); await c.pass(); await c.close();
+ *       over: now, sleep, random, endpoints (Overpass mirrors), allowHttpLocal, urls ({ source: { key: url } }), dataDir,
+ *             timeouts ({ connect, overpass, other } ms), noTimer
+ *
+ * A loop, not cron: a pass every 30 s (cheap: due dates and the mtimes of in/). Serbia once a day at a random minute
+ * between 03:00 and 05:00 RECV_TZ (the minute's seed is kept in status.json: stable across restarts); the neighbours
+ * (tier 2) every 3 days; the rest of Europe every 7 days; the official feeds every 7 days, South Tyrol's day list every
+ * 6 h. The first pass after a start takes whatever is older than its term or was never fetched. A change of in/ (the
+ * owner's page) rebuilds from the cache without the network, also between the tries of a long job. Writes only
+ * data/cams/out/ and its own tmp-b/; reads data/cams/in/ (the receiver's; mounted read-only in compose).
+ *
+ * Crashes and restarts (review S-1, O-2 of 17.12.2026): a job's try is written to status.json before its first
+ * request, so a job that killed the process (memory, docker's SIGKILL, a reboot) counts as tried: it runs again an hour
+ * after that try, and after a second unfinished start only at its next term (shown on /cams). The pulse (status.json
+ * every 5 min) goes on during a job, with the job and its try (review O-3). close() cuts the request on the wire.
+ * Memory (review O-1): the bases stay on disk (out/db); a rebuild reads one country at a time.
+ */
+const path = require('path');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const util = require('util');
+const Log = require('../lib/log');
+const FS = require('./fsafe');
+const S = require('./settings');
+const G = require('./geo');
+const NET = require('./net');
+const OSM = require('./osm');
+const OVP = require('./overpass');
+const M = require('./merge');
+const PUB = require('./publish');
+const P = require('../../shared/cams_pack');
+const RST = require('./adapters/rs_toll');
+
+const VERSION = '0.31.0';
+const gzip = util.promisify(zlib.gzip);
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const ADAPTERS = {};
+['pl_canard', 'fr_radars', 'no_nvdb', 'lu_radar', 'be_bxl', 'it_bz', 'fi_vayla'].forEach((id) => { ADAPTERS[id] = require('./adapters/' + id); });
+const DAY = 86400000;
+const PASS_MS = 30000;
+const PULSE_MS = 5 * 60000;
+const RETRY_CUT_MS = 3600000;    // a job cut short (crash, kill, stop) runs again this long after its try ...
+const CUT_MAX = 2;               // ... unless it was cut this many times in a row: then at its next term
+const JOB_MAX_BYTES = 24 * 1048576;     // a feed's job: all its answers together (pages)
+const KEEP_PACKS = 5;
+const MARKS_VIEW_MAX = 2000;
+const REFUSED = Log.allow(['source', 'cc', 'endpoint', 'count', 'prev', 'set', 'serial', 'tries', 'jobs']);
+
+function tzOk(tz) {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(0); return true; } catch (e) { return false; }
+}
+
+/** Offset (ms) of the time zone at utc ms. */
+function tzOffset(dtf, ms) {
+    const p = {};
+    dtf.formatToParts(new Date(Math.floor(ms / 60000) * 60000)).forEach((x) => { p[x.type] = x.value; });
+    return Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute)) - Math.floor(ms / 60000) * 60000;
+}
+
+function config(env, over) {
+    const e = env || {};
+    const o = over || {};
+    const cfgErr = (msg) => Object.assign(new Error(msg), { code: 'config' });
+    const tz = e.RECV_TZ === undefined || String(e.RECV_TZ).trim() === '' ? 'UTC' : String(e.RECV_TZ).trim();
+    if (!tzOk(tz)) throw cfgErr('RECV_TZ is not a time zone');
+    const onRaw = e.RECV_CAMS === undefined || String(e.RECV_CAMS).trim() === '' ? 'on' : String(e.RECV_CAMS).trim().toLowerCase();
+    if (onRaw !== 'on' && onRaw !== 'off') throw cfgErr('RECV_CAMS must be on or off');
+    const mirrors = o.endpoints || OVP.mirrors(e);
+    return {
+        dir: o.dataDir || (e.CAMS_DATA ? String(e.CAMS_DATA) : '/data/cams'),
+        tz, on: onRaw === 'on', mirrors,
+        now: o.now || Date.now,
+        sleep: o.sleep || ((ms) => new Promise((r) => setTimeout(r, ms))),
+        random: o.random || Math.random,
+        allowHttpLocal: !!o.allowHttpLocal,
+        urls: o.urls || {},
+        timeouts: o.timeouts || null,
+        caps: o.caps || null,
+        parseBudget: o.parseBudget || null,
+        noTimer: !!o.noTimer
+    };
+}
+
+async function start(opts) {
+    const op = opts || {};
+    const log = Log.make(op.sink);
+    const cfg = config(op.env || process.env, op.over);
+    const dtf = new Intl.DateTimeFormat('en-US', { timeZone: cfg.tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const D = {
+        in: path.join(cfg.dir, 'in'), out: path.join(cfg.dir, 'out'), tmp: path.join(cfg.dir, 'tmp-b')
+    };
+    const F = (...p) => path.join(D.out, ...p);
+    const net = NET.make({ now: cfg.now, sleep: cfg.sleep, version: VERSION, allowHttpLocal: cfg.allowHttpLocal, timeouts: cfg.timeouts, caps: cfg.caps });
+    const st = {
+        on: cfg.on, why: cfg.on ? null : 'off', started: cfg.now(), at: 0, pass_at: 0, version: VERSION, jobs: {}, endpoint: null,
+        applied: { refresh_n: null }, warnings: [], country_held: {}, pub: {}, errors_dir: null, next_expiry: null, job: null,
+        seed: crypto.randomBytes(8).toString('hex')        // the night window's minute per day (kept: review O-5)
+    };
+    const ovpState = { last: null };
+    const caches = new Map();       // 'source/CC' -> { count, at } of out/src (the records stay on disk)
+    const meta = new Map();         // CC -> { n, hash } of out/db/<CC>.json.gz (the records stay on disk: review O-1)
+    let current = { v: 1, serial: 0, sets: {} };
+    let seen = {};
+    let inp = null;                  // the owner's files as last read
+    const acceptedNow = new Set();   // countries whose held drop the owner just accepted: no country guard on their next build
+    let inSig = null, ready = false, closing = false, busy = null, timer = null, pulseTimer = null, lastDirLog = 0, lastStatusWrite = 0, first = true;
+    let statusChain = Promise.resolve();
+    const today = () => new Date(cfg.now()).toISOString().slice(0, 10);
+
+    log.info('cams_start', { version: VERSION, tz: cfg.tz, n: cfg.mirrors.length, why: cfg.on ? 'on' : 'off' });
+
+    /* ---------------- files ---------------- */
+
+    async function ensureDirs() {
+        try {
+            await FS.mkdirs(D.out);
+            for (const d of [F('db'), F('src'), F('held'), F('packs')]) await FS.mkdirs(d);
+            await FS.clearTmp(D.tmp);
+            st.errors_dir = null;
+            return true;
+        } catch (e) {
+            st.errors_dir = e.code || 'error';
+            if (cfg.now() - lastDirLog >= 60000) {
+                lastDirLog = cfg.now();
+                log.error('cams_dir', { code: e.code || 'error', why: e.code === 'EACCES' || e.code === 'EPERM' ? 'на сервере: sudo chown -R 1000:1000 data' : 'data/cams' });
+            }
+            return false;
+        }
+    }
+
+    /** A view for the receiver (out/<name>.json), warned about when over the cap the receiver reads it with. */
+    async function writeView(name, cap, obj, file) {
+        const text = JSON.stringify(obj);
+        if (text.length > cap) log.warn('cams_write', { name, code: 'too_big', bytes: text.length });
+        await FS.writeAtomic(file || F(name + '.json'), text, D.tmp);
+    }
+
+    /** status.json now (one write at a time: the pulse timer and the pass may ask together). */
+    function writeStatus() {
+        st.at = cfg.now();
+        lastStatusWrite = st.at;
+        const out = JSON.stringify(Object.assign({}, st, { v: 1, serial: current.serial }));
+        if (out.length > S.OUT_MAX.status) log.warn('cams_write', { name: 'status', code: 'too_big', bytes: out.length });
+        const p = statusChain.then(() => FS.writeAtomic(F('status.json'), out, D.tmp))
+            .catch((e) => { log.error('cams_write', { code: e.code || 'error', name: 'status' }); });
+        statusChain = p;
+        return p;
+    }
+
+    /** The pulse: status.json when the last write is PULSE_MS old (during a long job too: review O-3). */
+    async function pulse() {
+        if (cfg.now() - lastStatusWrite >= PULSE_MS) await writeStatus();
+    }
+
+    async function loadState() {
+        const s = await FS.readJson(F('status.json'), 1048576);
+        if (s && s.jobs && typeof s.jobs === 'object') {
+            Object.keys(s.jobs).forEach((k) => { const j = s.jobs[k]; if (j && typeof j === 'object' && /^[a-z_]+:[A-Z]{2}$/.test(k)) st.jobs[k] = j; });
+            if (s.applied && Number.isInteger(s.applied.refresh_n)) st.applied.refresh_n = s.applied.refresh_n;
+            if (s.pub && typeof s.pub === 'object') st.pub = s.pub;
+            if (typeof s.endpoint === 'string' && cfg.mirrors.indexOf(s.endpoint) >= 0) { st.endpoint = s.endpoint; ovpState.last = s.endpoint; }
+            if (typeof s.seed === 'string' && /^[0-9a-f]{16}$/.test(s.seed)) st.seed = s.seed;
+            if (s.job && typeof s.job === 'object' && typeof s.job.key === 'string') log.warn('cams_cut', { source: String(s.job.key).split(':')[0].slice(0, 12), cc: String(s.job.key).split(':')[1] || '', tries: Number(s.job.try) || 0 });
+        }
+        const c = await FS.readJson(F('packs', 'current.json'), S.OUT_MAX.current);
+        if (c && Number.isInteger(c.serial) && c.sets && typeof c.sets === 'object') current = { v: 1, serial: c.serial, sets: c.sets };
+        const sn = await FS.readGzJson(F('seen.json.gz'), 64 * 1048576);
+        if (sn && sn.cc && typeof sn.cc === 'object') seen = sn.cc;
+    }
+
+    /** The last good answer of a source for a country: its count in memory, its records read from out/src when asked (heap). */
+    async function cache(source, cc, withRecords) {
+        const k = source + '/' + cc;
+        if (caches.has(k) && !withRecords) return caches.get(k);
+        const c = await FS.readGzJson(F('src', source, cc + '.json.gz'));
+        const v = c && Array.isArray(c.records) ? { count: c.records.length, at: c.at || 0 } : null;
+        caches.set(k, v);
+        return v && withRecords ? Object.assign({ records: c.records }, v) : v;
+    }
+
+    async function readIn() {
+        const settings = S.cleanSettings(await FS.readJson(path.join(D.in, 'settings.json'), 1048576));
+        const manual = S.cleanManual(await FS.readJson(path.join(D.in, 'manual.json'), 4 * 1048576));
+        const marks = S.cleanMarks(await FS.readJson(path.join(D.in, 'marks.json'), 16 * 1048576));
+        return { settings, eff: S.effective(settings), manual, marks };
+    }
+
+    async function inSignature() {
+        const parts = [];
+        for (const f of ['settings.json', 'manual.json', 'marks.json']) {
+            const s = await FS.stamp(path.join(D.in, f));
+            parts.push(s ? s.mtimeMs + ':' + s.size : '-');
+        }
+        return parts.join('|');
+    }
+
+    /* ---------------- schedule ---------------- */
+
+    function localDayStart(ms) {
+        const off = tzOffset(dtf, ms);
+        const l = new Date(ms + off);
+        const mid = Date.UTC(l.getUTCFullYear(), l.getUTCMonth(), l.getUTCDate());
+        return { mid: mid - tzOffset(dtf, mid - off), key: l.toISOString().slice(0, 10) };
+    }
+
+    /** The night window's moment of the local day holding ms: 03:00 + a random minute up to 05:00. */
+    function windowAt(ms) {
+        const d = localDayStart(ms);
+        const h = crypto.createHash('sha256').update(st.seed + d.key).digest().readUInt32BE(0) / 4294967296;
+        return d.mid + 3 * 3600000 + Math.floor(h * 120) * 60000;
+    }
+
+    function periodOf(job) {
+        if (job.source === 'osm') {
+            const t = S.BY_CC[job.cc].tier;
+            return t === 1 ? DAY : t === 2 ? 3 * DAY : 7 * DAY;
+        }
+        const s = S.SRC[job.source];
+        return s.everyHours ? s.everyHours * 3600000 : (s.everyDays || 7) * DAY;
+    }
+
+    /**
+     * When the job is due next (ms). Never fetched: now. Cut short once (the process died or stopped in it): an hour after
+     * that try; cut short CUT_MAX times in a row: its next term. The first pass after a start: whatever is older than its
+     * term (unless it was tried within the hour: a restart loop must not hammer the sources). Else a term after the last
+     * try, good or not; Serbia (tier 1): the night window of the day after the last try.
+     */
+    function dueAt(job, j, first) {
+        const per = periodOf(job);
+        const ok = j && j.last_ok || 0, tr = j && j.last_try || 0;
+        const cut = j && Number.isInteger(j.unfinished) ? j.unfinished : 0;
+        if (!ok && !tr) return 0;
+        if (cut > 0 && cut < CUT_MAX) return tr + RETRY_CUT_MS;
+        if (cut === 0 && first && cfg.now() - ok >= per && cfg.now() - tr >= RETRY_CUT_MS) return 0;
+        const last = Math.max(ok, tr);
+        if (job.source === 'osm' && S.BY_CC[job.cc].tier === 1) {
+            const w = windowAt(last);
+            return w > last ? w : windowAt(last + DAY);
+        }
+        return last + per;
+    }
+
+    function jobsOf(eff) {
+        const out = [];
+        if (eff.sources.osm) S.COUNTRIES.forEach((c) => { if (eff.countries[c.cc].fetch) out.push({ key: 'osm:' + c.cc, source: 'osm', cc: c.cc }); });
+        Object.keys(ADAPTERS).forEach((id) => {
+            const cc = ADAPTERS[id].countries[0];
+            if (eff.sources[id] && eff.countries[cc].fetch) out.push({ key: id + ':' + cc, source: id, cc });
+        });
+        return out;
+    }
+
+    /* ---------------- one job: fetch, parse, guard ---------------- */
+
+    const urlsOf = (id) => Object.assign({}, S.SRC[id].urls || {}, cfg.urls[id] || {});
+
+    /** A parsed result of a source for a country: accept it into the cache, or hold it (shrink guard). -> 'ok' | 'held' | 'error' */
+    async function take(source, cc, res, ms, bytes, endpoint) {
+        const j = st.jobs[source + ':' + cc] || (st.jobs[source + ':' + cc] = { source, cc });
+        if (!res.records.length && res.errors > 0) {
+            j.err = 'parse';
+            log.warn('fetch', { source, cc, status: 'error', code: 'parse', ms, bytes, count: 0 });
+            return 'error';
+        }
+        const prev = await cache(source, cc);
+        const n = res.records.length;
+        const pn = prev ? prev.count : 0;
+        // a day list (it_bz: lifetimeH) is a new list each time, often empty: never held (review D-8)
+        const daily = !!(S.SRC[source] && S.SRC[source].lifetimeH);
+        const hold = !daily && ((pn >= 20 && n < 0.7 * pn) || (pn >= 5 && pn < 20 && n === 0));
+        if (hold) {
+            const id = source + '-' + cc.toLowerCase() + '-' + cfg.now();
+            await FS.mkdirs(F('held', source));
+            await FS.writeGzJson(F('held', source, cc + '.json.gz'), { v: 1, id, source, cc, at: cfg.now(), count: n, prev: pn, records: res.records }, D.tmp);
+            j.held = { id, count: n, prev: pn, at: cfg.now() };
+            log.warn('held', { source, cc, count: n, prev: pn });
+            log.info('fetch', { source, cc, status: 'held', ms, bytes, count: n, endpoint });
+            return 'held';
+        }
+        await FS.mkdirs(F('src', source));
+        const c = { v: 1, source, cc, at: cfg.now(), fetched: today(), feed: res.feedDate || null, count: n, errors: res.errors, dropped: res.dropped, records: res.records };
+        await FS.writeGzJson(F('src', source, cc + '.json.gz'), c, D.tmp);
+        caches.set(source + '/' + cc, { count: n, at: c.at });
+        if (j.held) { await FS.remove(F('held', source, cc + '.json.gz')); j.held = null; }
+        j.count = n;
+        j.errors = res.errors;
+        j.last_ok = cfg.now();
+        j.err = null;
+        log.info('fetch', { source, cc, status: 'ok', ms, bytes, count: n, endpoint });
+        return 'ok';
+    }
+
+    /** Between the tries of a job: the pulse, and the owner's changes of in/ (a long job must not keep them waiting). */
+    async function between() {
+        await pulse();
+        if (closing || !ready) return;
+        const sig = await inSignature();
+        if (sig === inSig) return;
+        inSig = sig;
+        inp = await readIn();
+        await promoteAccepted(inp);
+        await rebuild(inp);
+        await writeStatus();
+    }
+
+    async function runJob(job) {
+        const j = st.jobs[job.key] || (st.jobs[job.key] = { source: job.source, cc: job.cc });
+        const t0 = Date.now();
+        // the try is on disk before the first request: a crash or a kill in the job still counts (review S-1, O-2)
+        j.last_try = cfg.now();
+        j.unfinished = (Number.isInteger(j.unfinished) ? j.unfinished : 0) + 1;
+        st.job = { key: job.key, since: j.last_try, try: 1 };
+        await writeStatus();
+        const fetched = today();
+        let changed = false;
+        try {
+            if (job.source === 'osm') {
+                const row = S.BY_CC[job.cc];
+                const r = await OVP.run({
+                    net, sleep: cfg.sleep, list: cfg.mirrors, state: ovpState, closing: () => closing, budget: cfg.parseBudget,
+                    beforeTry: async (n) => { st.job.try = n; await between(); },
+                    onTry: (ep, code, ms, bytes) => log.warn('fetch', { source: 'osm', cc: job.cc, status: 'retry', code, ms, bytes, endpoint: ep })
+                }, OSM.query(row, { tolls: job.cc === 'RS' }));
+                if (!r.ok) throw Object.assign(new Error('overpass'), { code: r.code });
+                st.endpoint = ovpState.last;
+                const res = OSM.parse(r.json, { cc: job.cc, now: cfg.now(), fetched });
+                res.records = res.records.filter((x) => x.country === job.cc);
+                const t = await take('osm', job.cc, res, Date.now() - t0, r.bytes, r.endpoint);
+                changed = t === 'ok';
+                if (job.cc === 'RS' && t === 'ok') {
+                    const b = RST.build(res.tolls, fetched);
+                    st.warnings = st.warnings.filter((w) => w.source !== 'rs_toll').concat(b.warnings.map((w) => Object.assign({ source: 'rs_toll' }, w)));
+                    st.rs_toll = b.perCorridor;
+                    await take('rs_toll', 'RS', b, 0, 0, r.endpoint);
+                    const jr = st.jobs['rs_toll:RS'];
+                    if (jr) jr.last_try = cfg.now();
+                }
+            } else {
+                const ad = ADAPTERS[job.source];
+                let bytes = 0, cost = 0, n = 0;
+                const budget = cfg.parseBudget || NET.parseBudget();
+                const raw = await ad.fetch({
+                    urls: urlsOf(job.source), now: cfg.now(), allowLocal: cfg.allowHttpLocal,
+                    get: async (u, o) => {
+                        st.job.try = ++n;
+                        await between();
+                        if (closing) throw Object.assign(new Error('closing'), { code: 'closing' });
+                        const r = await net.request(u, Object.assign({ kind: 'other' }, o || {}));
+                        bytes += r.buf.length;
+                        if (r.status !== 200) throw Object.assign(new Error('http'), { code: 'http_' + r.status });
+                        // all pages of a job together: bytes and what parsing them may take (review S-1)
+                        cost += NET.parseCost(r.buf);
+                        if (bytes > JOB_MAX_BYTES) throw Object.assign(new Error('too big'), { code: 'too_big' });
+                        if (cost > budget) throw Object.assign(new Error('too dense'), { code: 'too_dense' });
+                        return r;
+                    }
+                });
+                const res = ad.parse(raw, { now: cfg.now(), fetched, cc: job.cc, lifetimeH: S.SRC[job.source].lifetimeH });
+                changed = (await take(job.source, job.cc, res, Date.now() - t0, bytes, NET.host(Object.values(urlsOf(job.source))[0] || ''))) === 'ok';
+            }
+            j.fails = 0;
+            j.unfinished = 0;
+        } catch (e) {
+            const code = String(e && e.code || 'error').slice(0, 30);
+            if (code === 'closing') {
+                // stopped: cut short, not failed (it runs again an hour after this try)
+                log.info('fetch', { source: job.source, cc: job.cc, status: 'cut', code, ms: Date.now() - t0 });
+            } else {
+                j.fails = (j.fails || 0) + 1;
+                j.err = code;
+                j.unfinished = 0;
+                log.warn('fetch', { source: job.source, cc: job.cc, status: 'error', code, ms: Date.now() - t0 });
+            }
+        }
+        st.job = null;
+        return changed;
+    }
+
+    /* ---------------- the base and the packs ---------------- */
+
+    function ownRecords(inp) {
+        const byCc = {};
+        const add = (r) => { (byCc[r.country] || (byCc[r.country] = [])).push(r); };
+        const fromItem = (x, id, ref, at) => {
+            const r = {
+                id, source: 'own', ref, lat: x.lat, lon: x.lon, type: x.type, maxspeed: x.maxspeed || 0, bearing: x.bearing === null || x.bearing === undefined ? null : x.bearing,
+                bidir: !!x.bidir, road: null, country: x.cc, edited: at ? new Date(at).toISOString().slice(0, 10) : null, fetched: today(), conf: 1.0
+            };
+            if (x.note) r.note = x.note;
+            if (x.type === 'average_section') {
+                const len = G.dist(x.lat, x.lon, x.end_lat, x.end_lon);
+                r.bearing = G.norm(G.bearing(x.lat, x.lon, x.end_lat, x.end_lon));
+                r.bidir = false;
+                r.section = { end_lat: x.end_lat, end_lon: x.end_lon, len_m: Math.round(len), line: [[x.lat, x.lon], [x.end_lat, x.end_lon]], unofficial: !!x.unofficial, corridor: null, ord: null };
+            }
+            if (x.type === 'zone' || x.type === 'mobile_zone') r.zone_len_m = 1000;
+            if (x.unofficial) r.unofficial = true;
+            return r;
+        };
+        inp.manual.items.forEach((x) => add(fromItem(x, 'man:' + x.id, x.id, x.at)));
+        inp.marks.marks.forEach((m) => { if (m.state === 'accepted' && m.rec && m.kind !== 'not_here') add(fromItem(m.rec, 'own:' + m.id, m.id, m.decided)); });
+        const hides = inp.marks.marks.filter((m) => m.state === 'accepted' && m.kind === 'not_here' && m.hide).map((m) => ({ target: m.hide, mark: m.id, at: m.decided || 0 }));
+        return { byCc, hides };
+    }
+
+    /** { n, hash } of a country's base on disk (out/db), or null: kept in memory, the records are not (review O-1). */
+    async function metaOf(cc) {
+        if (meta.has(cc)) return meta.get(cc);
+        const old = await FS.readGzJson(F('db', cc + '.json.gz'));
+        const m = old && Array.isArray(old.records) ? { n: old.records.length, hash: sha(JSON.stringify(old.records)) } : null;
+        meta.set(cc, m);
+        return m;
+    }
+
+    /** A country's base read from disk (records), or null. */
+    async function loadRecs(cc) {
+        const old = await FS.readGzJson(F('db', cc + '.json.gz'));
+        return old && Array.isArray(old.records) ? old.records : null;
+    }
+
+    async function rebuildCountry(cc, inp, own) {
+        const eff = inp.eff;
+        const recs = [];
+        const sig = [];
+        for (const id of ['osm', 'rs_toll'].concat(Object.keys(ADAPTERS))) {
+            const s = S.SRC[id];
+            if (!eff.sources[id] || (s.countries[0] !== '*' && s.countries.indexOf(cc) < 0)) continue;
+            const c = await cache(id, cc, true);
+            if (c) { c.records.forEach((r) => recs.push(r)); sig.push(id); }
+        }
+        (own.byCc[cc] || []).forEach((r) => recs.push(r));
+        const before = await metaOf(cc);
+        if (!recs.length && !before) return false;
+        const seenCc = Object.assign({}, seen[cc] || {});
+        const m = M.merge(recs, { today: today(), seen: seenCc, hides: own.hides });
+        // the country guard counts what stays: a day list's checks (expires) come and go every day (review D-8)
+        const n = m.records.filter((r) => typeof r.expires !== 'number').length;
+        const prevPub = st.pub[cc] ? st.pub[cc].n : 0;
+        const sigStr = sig.join(',');
+        const accepted = acceptedNow.has(cc) || inp.settings.accept.some((a) => a.source === 'osm' && a.cc === cc && st.country_held[cc] && a.held === st.country_held[cc].id);
+        acceptedNow.delete(cc);
+        const sameSources = !st.pub[cc] || st.pub[cc].sig === sigStr;
+        if (prevPub >= 20 && n < 0.8 * prevPub && sameSources && !accepted) {
+            if (!st.country_held[cc] || st.country_held[cc].count !== n) {
+                st.country_held[cc] = { id: 'country-' + cc.toLowerCase() + '-' + cfg.now(), count: n, prev: prevPub, at: cfg.now() };
+                log.warn('held', { source: 'all', cc, count: n, prev: prevPub });
+            }
+            return false;                                   // the base on disk stays as it was
+        }
+        delete st.country_held[cc];
+        seen[cc] = {};
+        m.records.forEach((r) => r.src.forEach((s) => { if (seenCc[s.id]) seen[cc][s.id] = seenCc[s.id]; }));
+        const json = JSON.stringify(m.records);
+        const hash = sha(json);
+        const same = !!before && before.hash === hash;
+        st.pub[cc] = { n, sig: sigStr, at: cfg.now() };
+        if (!same) {
+            const text = '{"v":1,"cc":' + JSON.stringify(cc) + ',"built":' + JSON.stringify(new Date(cfg.now()).toISOString()) + ',"records":' + json + '}';
+            await FS.writeAtomic(F('db', cc + '.json.gz'), await gzip(Buffer.from(text), { level: 6 }), D.tmp);
+        }
+        meta.set(cc, { n, hash });
+        return !same;
+    }
+
+    function freshness(cc) {
+        let t = 0;
+        Object.keys(st.jobs).forEach((k) => { const j = st.jobs[k]; if (j.cc === cc && j.last_ok > t) t = j.last_ok; });
+        return t || null;
+    }
+
+    /**
+     * The packs and the page's views from the bases on disk, one country's records in memory at a time (review O-1):
+     * each country gives its pack rows, its sources, its next expiry, its summary, its cells and the marks near it.
+     */
+    async function publish(inp) {
+        const eff = inp.eff;
+        const nowMs = cfg.now();
+        const rowsBy = {}, srcBy = {};
+        let nextExp = null;
+        // the views
+        const countries = {};
+        const hidden = [];
+        const cells = {};
+        const pending = inp.marks.marks.filter((m) => m.state === 'pending').slice(0, MARKS_VIEW_MAX)
+            .map((m) => ({ m, cands: S.candidates(m.lat, m.lon), keyAt: Infinity, keyHit: null, best: 300, near: null }));
+        for (const c of S.COUNTRIES) {
+            const recs = await loadRecs(c.cc);
+            if (!recs) continue;
+            const x = { total: 0, types: {}, sources: {}, hidden: 0, fresh: freshness(c.cc), packed: 0 };
+            const ids = new Set();
+            recs.forEach((r) => {
+                if (typeof r.expires === 'number' && r.expires > nowMs && (nextExp === null || r.expires < nextExp)) nextExp = r.expires;
+                r.src.forEach((s) => ids.add(s.source));
+                x.total++;
+                x.types[r.type] = (x.types[r.type] || 0) + 1;
+                new Set(r.src.filter((s) => !s.folded).map((s) => s.source)).forEach((s) => { x.sources[s] = (x.sources[s] || 0) + 1; });
+                if (r.hidden) {
+                    x.hidden++;
+                    if (hidden.length < 500) hidden.push({ id: r.id, cc: c.cc, type: r.type, maxspeed: r.maxspeed, lat: r.lat, lon: r.lon, mark: r.hidden.mark });
+                }
+                // where each country's cameras are (0.05 degree cells): the receiver's page guesses the country of a place near a border by it
+                const k = Math.floor(r.lat / 0.05) + ':' + Math.floor(r.lon / 0.05);
+                cells[k] = cells[k] && cells[k] !== c.cc ? '*' : c.cc;
+            });
+            countries[c.cc] = x;
+            if (recs.length) {
+                rowsBy[c.cc] = PUB.rows(recs, eff.countries[c.cc], nowMs);
+                srcBy[c.cc] = ids;
+            }
+            // the pending marks: the camera the car named (its key) in the first country of the mark that has it, else the nearest
+            const here = pending.filter((p) => p.cands.indexOf(c.cc) >= 0);
+            if (here.length) {
+                let byKey = null;
+                here.forEach((p) => {
+                    const ci = p.cands.indexOf(c.cc);
+                    if (p.m.k !== undefined && ci < p.keyAt) {
+                        if (!byKey) byKey = new Map(recs.map((r) => [P.key31(r.id), r]));
+                        const r = byKey.get(p.m.k);
+                        if (r && G.dist(p.m.lat, p.m.lon, r.lat, r.lon) <= 1000) { p.keyAt = ci; p.keyHit = r; }
+                    }
+                    recs.forEach((r) => {
+                        if (Math.abs(r.lat - p.m.lat) > 0.01) return;
+                        const d = G.dist(p.m.lat, p.m.lon, r.lat, r.lon);
+                        if (d < p.best) { p.best = d; p.near = r; }
+                    });
+                });
+            }
+        }
+        st.next_expiry = nextExp;
+        const sets = PUB.sets(eff, (cc) => !!rowsBy[cc] || !!srcBy[cc]);
+        let changed = false;
+        const built = new Date(nowMs).toISOString();
+        const keep = {};
+        for (const set of Object.keys(sets).sort()) {
+            const rows = [];
+            const srcIds = new Set();
+            sets[set].forEach((cc) => {
+                (rowsBy[cc] || []).forEach((r) => rows.push(r));
+                (srcBy[cc] || new Set()).forEach((x) => srcIds.add(x));
+            });
+            const cur = current.sets[set];
+            const trial = PUB.pack(set, rows, eff, srcIds, 0, '');
+            if (cur && cur.content === trial.content) { keep[set] = cur; continue; }
+            const serial = current.serial + 1;
+            const p = PUB.pack(set, rows, eff, srcIds, serial, built);
+            const gz = await gzip(Buffer.from(JSON.stringify(p.obj)), { level: 9 });
+            if (gz.length > PUB.MAX_PACK) {
+                log.warn('publish', { set, status: 'too_big', bytes: gz.length });
+                if (cur) keep[set] = cur;
+                continue;
+            }
+            const file = set + '-' + serial + '.json.gz';
+            await FS.writeAtomic(F('packs', file), gz, D.tmp);
+            current.serial = serial;
+            keep[set] = { serial, sha256: sha(gz), file, bytes: gz.length, count: rows.length, built, etag: PUB.etag(serial, gz), content: p.content };
+            log.info('publish', { set, serial, count: rows.length, bytes: gz.length });
+            changed = true;
+        }
+        if (Object.keys(current.sets).some((x) => !keep[x])) changed = true;
+        current.sets = keep;
+        if (changed) {
+            await writeView('current', S.OUT_MAX.current, current, F('packs', 'current.json'));
+            // the 5 newest files of each set stay; the others (and the sets that are gone) go
+            const files = await FS.listFiles(F('packs'));
+            const bySet = {};
+            files.forEach((f) => { const m = /^([a-z]+)-(\d+)\.json\.gz$/.exec(f); if (m) (bySet[m[1]] || (bySet[m[1]] = [])).push(Number(m[2])); });
+            for (const set of Object.keys(bySet)) {
+                const list = bySet[set].sort((a, b) => b - a);
+                const drop = keep[set] ? list.slice(KEEP_PACKS) : list;
+                for (const x of drop) await FS.remove(F('packs', set + '-' + x + '.json.gz'));
+            }
+        }
+        // the views of the page (summary, the pending marks, the country cells)
+        const sources = {};
+        Object.keys(st.jobs).forEach((k) => {
+            const j = st.jobs[k];
+            const x = sources[j.source] || (sources[j.source] = { last_ok: 0, count: 0, fails: 0 });
+            if (j.last_ok > x.last_ok) x.last_ok = j.last_ok;
+            x.count += j.count || 0;
+            x.fails = Math.max(x.fails, j.fails || 0);
+        });
+        await writeView('summary', S.OUT_MAX.summary, { v: 1, at: cfg.now(), countries, sources, hidden, rs_toll: st.rs_toll || null });
+        const view = {};
+        pending.forEach((p) => {
+            const near = p.keyHit || p.near;
+            const cc = near ? near.country : S.guessCountry(p.m.lat, p.m.lon);
+            view[p.m.id] = { cc, near: near ? { id: near.id, type: near.type, d: Math.round(G.dist(p.m.lat, p.m.lon, near.lat, near.lon)), lim: near.maxspeed, hidden: !!near.hidden } : null };
+        });
+        await writeView('marks_view', S.OUT_MAX.marks_view, { v: 1, at: cfg.now(), marks: view });
+        await writeView('cc_grid', S.OUT_MAX.cc_grid, { v: 1, cell: 0.05, cells });
+        return changed;
+    }
+
+    async function rebuild(inp, only) {
+        const own = ownRecords(inp);
+        const list = only || S.COUNTRIES.map((c) => c.cc);
+        for (const cc of list) await rebuildCountry(cc, inp, own);
+        await publish(inp);
+        await FS.writeGzJson(F('seen.json.gz'), { v: 1, cc: seen }, D.tmp);
+    }
+
+    /* ---------------- the pass ---------------- */
+
+    async function promoteAccepted(inp) {
+        let n = 0;
+        for (const a of inp.settings.accept) {
+            if (a.cc === '*') continue;
+            const j = st.jobs[a.source + ':' + a.cc];
+            if (!j || !j.held || j.held.id !== a.held) continue;
+            const h = await FS.readGzJson(F('held', a.source, a.cc + '.json.gz'));
+            if (!h || h.id !== a.held || !Array.isArray(h.records)) continue;
+            const c = { v: 1, source: a.source, cc: a.cc, at: h.at, fetched: new Date(h.at).toISOString().slice(0, 10), count: h.records.length, records: h.records };
+            await FS.mkdirs(F('src', a.source));
+            await FS.writeGzJson(F('src', a.source, a.cc + '.json.gz'), c, D.tmp);
+            caches.set(a.source + '/' + a.cc, { count: c.count, at: c.at });
+            await FS.remove(F('held', a.source, a.cc + '.json.gz'));
+            j.held = null;
+            j.count = c.count;
+            j.last_ok = Math.max(j.last_ok || 0, h.at);
+            acceptedNow.add(a.cc);
+            log.info('fetch', { source: a.source, cc: a.cc, status: 'accepted', count: c.count });
+            n++;
+        }
+        return n;
+    }
+
+    async function passBody() {
+        if (!st.on) {
+            if (cfg.now() - lastStatusWrite >= PULSE_MS && await ensureDirs()) await writeStatus();
+            return;
+        }
+        const t0 = Date.now();
+        if (!await ensureDirs()) return;
+        if (!ready) { await loadState(); ready = true; }
+        inp = await readIn();
+        let sig = await inSignature();
+        let dirty = sig !== inSig;
+        inSig = sig;
+        if (await promoteAccepted(inp)) dirty = true;
+        const force = new Set();
+        if (st.applied.refresh_n === null) st.applied.refresh_n = inp.settings.refresh_n;
+        if (inp.settings.refresh_n > st.applied.refresh_n) {
+            st.applied.refresh_n = inp.settings.refresh_n;
+            jobsOf(inp.eff).forEach((j) => { if (S.BY_CC[j.cc].tier <= 2) force.add(j.key); });
+        }
+        if (st.next_expiry && cfg.now() >= st.next_expiry) dirty = true;
+        if (dirty || !st.pass_at) await rebuild(inp);
+        const due = jobsOf(inp.eff).filter((j) => force.has(j.key) || dueAt(j, st.jobs[j.key], first) <= cfg.now());
+        first = false;
+        due.sort((a, b) => (S.BY_CC[a.cc].tier - S.BY_CC[b.cc].tier) || (a.key < b.key ? -1 : 1));
+        const todo = due.slice(), ran = new Set();
+        while (todo.length && !closing) {
+            // Serbia's night window may open while a long pass runs: its job goes next (review O-3)
+            let job = null;
+            if (S.BY_CC[todo[0].cc].tier !== 1) {
+                job = jobsOf(inp.eff).find((x) => S.BY_CC[x.cc].tier === 1 && !ran.has(x.key) && dueAt(x, st.jobs[x.key], false) <= cfg.now()) || null;
+                if (job) { const i = todo.findIndex((x) => x.key === job.key); if (i >= 0) todo.splice(i, 1); else due.push(job); }
+            }
+            if (!job) job = todo.shift();
+            ran.add(job.key);
+            const changed = await runJob(job);
+            await writeStatus();
+            if (closing) break;
+            sig = await inSignature();
+            if (sig !== inSig) { inSig = sig; inp = await readIn(); await rebuild(inp); } else if (changed) await rebuild(inp, [job.cc]);
+        }
+        st.pass_at = cfg.now();
+        if (due.length || dirty || cfg.now() - lastStatusWrite >= PULSE_MS) await writeStatus();
+        if (due.length) log.info('pass', { ms: Date.now() - t0, jobs: due.length });
+    }
+
+    /** One pass (never rejects). Passes never overlap: a second call waits for the first. */
+    function pass() {
+        if (busy) return busy;
+        busy = passBody().catch((e) => { log.error('cams_pass', { code: String(e && e.code || 'error').slice(0, 30), msg: String(e && e.message || e).slice(0, 100) }); })
+            .then(() => { busy = null; });
+        return busy;
+    }
+
+    if (!cfg.noTimer) {
+        const tick = () => { if (!closing) pass().then(() => { if (!closing) timer = setTimeout(tick, PASS_MS); }); };
+        timer = setTimeout(tick, 1000);
+        // the pulse while a job waits for an answer (a request may take 330 s, a job of 8 tries about 50 min)
+        pulseTimer = setInterval(() => { if (busy && !closing && ready) pulse().catch(() => {}); }, 60000);
+        if (pulseTimer.unref) pulseTimer.unref();
+    }
+
+    /** Stops: the request on the wire is cut (docker gives 15 s), the pass ends after its job, status.json written. */
+    async function close() {
+        closing = true;
+        if (timer) clearTimeout(timer);
+        if (pulseTimer) clearInterval(pulseTimer);
+        net.abort();
+        if (busy) await busy;
+        await statusChain;
+    }
+
+    return { pass, close, state: st, cfg, net, current: () => current, meta, pulse, VERSION };
+}
+
+module.exports = { start, VERSION, config, REFUSED };
+
+if (require.main === module) {
+    const log = Log.make();
+    process.on('uncaughtException', (e) => log.error('uncaught', { msg: String(e && (e.code || e.message) || e) }));
+    process.on('unhandledRejection', (e) => log.error('unhandled', { msg: String(e && (e.code || e.message) || e) }));
+    start({}).then((c) => {
+        const stop = () => { c.close().then(() => process.exit(0)); };
+        process.on('SIGTERM', stop);
+        process.on('SIGINT', stop);
+    }, (e) => {
+        // a wrong setting: say so and sleep (restart: unless-stopped would otherwise loop)
+        log.error('cams_start', { code: e && e.code === 'config' ? 'config' : 'error', msg: String(e && e.message || e).slice(0, 120) });
+        setInterval(() => {}, 3600000);
+        process.on('SIGTERM', () => process.exit(0));
+    });
+}

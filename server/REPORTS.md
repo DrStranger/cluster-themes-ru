@@ -1,0 +1,238 @@
+# Trip reports, records and the Telegram bridge
+
+The receiver turns every finished trip into a short report: distance, time, speeds, the 0-100 and 80-120 runs it
+finds by itself, temperatures, tyres, warnings only when something is wrong. The owner sees it on the trip page and on
+«Рекорды», and gets one Telegram message per trip. This file is for whoever changes that code.
+
+| part | files | runs in |
+|---|---|---|
+| the receiver's module | `lib/report_web.js` (sweep, queue, actions), `lib/report_calc.js` (runs, tyres, warnings), `lib/report_text.js` (Russian texts), `lib/report_pages.js` (pages), `lib/report_store.js` (files), `lib/report_io.js` (careful file access) | `receiver` (it has the trips; no network) |
+| the bridge | `tg/main.js` (loops, binding, commands, sending), `tg/bot.js` (Bot API client) | `tg` (outbound to api.telegram.org only; sees only `data/tg`) |
+| tests | `../tools/report_check.js` | Node 20+, offline |
+
+`receiver.js` loads `lib/report_web.js` by itself (`MODULE_FILES`); nothing else in the receiver knows about reports.
+The receiver never reads `RECV_TG_TOKEN`: only the bridge does. The two processes talk through files in `data/tg`
+only.
+
+## When a trip is done
+
+A trip's view (`trips.js tripView`, from the receiver's in-memory index) is:
+
+- **final**: its last segment by seq says `final: true` (the car writes that at `end`, `sleep`, `provider`, `off`,
+  `exit`) and no seq from 0 to the last is missing;
+- **partial**: otherwise, once nothing came for `RECV_REPORT_WAIT_H` hours (default 6, 1-72): the car may have lost
+  segments (its ring on the flash) or the last one never came.
+
+A report remembers its **basis** `{segs, last_seq, final, missing_n}`. When a later segment changes it, the report is
+computed again quietly: there is never a second message. A variant of a seq (same seq, other bytes) does not change
+the basis.
+
+The sweep is a timer of the module: first after `cfg.reportFirstMs` (120 000 ms), then every `cfg.reportSweepMs`
+(60 000), at most `cfg.reportBatch` (3) trips per pass, one at a time. Trips that ended within the last day go first
+(their message is waiting), each group oldest first. A first start over old data catches up three trips a minute.
+The first pass waits so that the start stays light (`receiver_check` §14 measures the heap of a child receiver in its
+first seconds; with the delay set to 0 it still passes, 21.5 MB peak against 21.2: the calculation streams). A report
+that failed (a disk error) is tried again after an hour, or when its basis changes.
+
+The calculation streams: segment after segment (`trips.js eachSegment` over `store.readSegGz`); between segments it
+keeps a few numbers and two bounded tyre windows. A 3 h trip (180 segments, 108 000 rows) takes about 0.5 s and less
+than 14 MB of heap (`report_check` §9 runs it under a 40 MB limit).
+
+## Reading the rows
+
+Every row holds every column's last value (held), and its `fresh` bit says a new sample came since the row before.
+The car sends the speed **on change only** (a SOME/IP field): while it stands, no speed sample comes at all, sometimes
+for minutes. So:
+
+- standing is judged on the **held** value, row by row;
+- a crossing is placed between the **row before** (its held value is the reading at that time) and the row with the
+  new sample;
+- rows further apart than 500 ms (the recorder paused, a new boot), time going back or a missing segment reset
+  everything; files without the `fresh` mask take a change of value as a sample.
+
+## Runs
+
+| rule | value | why |
+|---|---|---|
+| 0-100 needs standing | held speed <= 0.5 km/h for >= 1.0 s | a rolling start is not a 0-100 |
+| creeping after standing | the start within 2.5 s of the standing's end | 0.5-1 km/h creeping in traffic |
+| 0-100 start | the crossing of 1 km/h | the timer starts when the car moves |
+| start from the row pair | when the pair's slope is at most 1.25 x the slope of the next samples (up to 4 within 400 ms) | the plain case: interpolation |
+| start from the slope | otherwise, or the pair 300+ ms apart: the line through the next samples, back to 1 km/h, at most 1 s back | wheel speed sensors read 0 below a few km/h (a dead zone): the reading before the first one over 1 can be 0 while the car already moves |
+| 80-120 start | the last crossing of 80 from below (the row before under 80); back under 80 ends the run, the next crossing starts it again | a rolling overtake; holding 80 with the reading over and under it must not add the holding time (review D-2 of 17.12.2026) |
+| finish | the crossing of 100 / 120 between the row before and the sample | not rounded to the sample rate |
+| cancel | the speed falls > 3 km/h below the run's maximum; > 20 s; two samples inside the run > 500 ms apart | a lift, a slow drive, a hole in the data |
+| quality `ok` | >= 8 samples a second and no gap over 250 ms; else `low` («неточно», never a record) | the car's rows are 10 Hz |
+| implausible | 0-100 < 3.0 s, 80-120 < 1.5 s: dropped (counted) | far under the car's own figures (0-100 officially 4.8 s): a glitch, not a run |
+| kept | 300 runs per trip (the 100 fastest `ok` of each kind and the latest); `index.json` keeps the 10 fastest `ok` of each kind and the latest 5 per trip | the best run is never lost, however late in a long trip it comes |
+
+The conditions of a run are the held values at its start: gear (and at the finish), outside temperature, oil,
+`drive_mode`, `program`; plus the largest `g_long` inside it and the utc of the start. Measured on synthetic launches
+(`report_check` §1): the error is about 2 ms at 10 Hz with ±30 ms jitter, at 43 Hz, with the speed on change only,
+without the mask and with a 3 km/h dead zone (the target: 50 ms at 10 Hz, 20 ms at 43 Hz). The runs the car will put
+into `meta.runs` (Cat Clusters 0.31) are not read yet.
+
+## Tyres
+
+Per wheel and trip: the median of the fresh pressure samples while driving over 20 km/h (3 at least), `start` (the
+median of the first 3 min), `end` (of the wheel's last 3 min), the last value.
+
+Each wheel is compared with **the other wheel of its axle**, not with the median of the other three: the front and rear
+pressures differ on purpose (the door sticker: 2.5 front, 2.7 rear gave «ПЛ и ПП ниже» in every message), and an axle
+warms evenly (a warmer front axle gave a false «теряет давление» for the rear).
+
+| warning | rule |
+|---|---|
+| `tyre_slow` «ЗЛ ниже, чем ЗП, три поездки подряд — проверьте давление» | the wheel is 0.15 bar or more under its partner in each of the last 3 trips with tyre data, and in the last no better than in the first of them (0.02 bar of reading noise allowed). 0.15, not 0.10: a 0.1 bar left/right difference is one TPMS step and a gauge's error |
+| `tyre_drop` «ПП теряет давление в поездке» | the wheel lost 0.20 bar or more against its partner between `start` and `end` of one trip |
+
+The history is `reports/<car>/tyres.json` (the last 20 trips with tyre data). Two trips, a recovered wheel or another
+wheel: no warning.
+
+## Warnings
+
+Only when something is wrong; no data, no warning (never «0 °C»). The constants are `TH` in `report_calc.js`.
+
+| code | rule | why |
+|---|---|---|
+| `oil_hot` | engine oil max >= 135 °C | above what even hard road driving gives; a track session or a fault |
+| `coolant_hot` | coolant max >= 115 °C | the map-controlled thermostat keeps it near 90-110 |
+| `gearbox_hot` | gearbox oil max >= 120 °C | above normal use; hot gearbox oil ages fast |
+| `cold_revs` | >= 3 s in total with rpm >= 4500 while the oil is known and < 60 °C | cold oil does not protect at high revs |
+| `tyre_slow`, `tyre_drop` | see Tyres | |
+
+## Records
+
+`reports/<car>/records.json` is rebuilt from `index.json` at every report: the ten best 0-100 and 80-120 (`ok` only)
+with their conditions and trips, the latest 20 runs, the highest speed, the largest lateral `g` (by magnitude), the
+hardest braking (`g_long` min), the longest trip (km). A trip deleted by `RECV_ON_FULL=prune` keeps its lines, marked
+«поездка удалена» without a link. A report's `records` lists the kinds whose best `ok` run beats every earlier trip.
+
+## Files
+
+```
+data/reports/                          the receiver's alone (no other container mounts it)
+  <car>/index.json                     { v, trips: { <trip>: { basis, at, queued, tg_skip, sort, start, end, runs, ... } } }
+  <car>/<trip>.json                    the report (below)
+  <car>/records.json, tyres.json, state.json
+  tmp/                                 tmp of EVERY file the receiver writes here and in data/tg
+data/tg/                               mounted read-write into the tg container
+  in/control.json                      R  { bind: { code_sha256, exp, n }, unbind_n, test_n }
+  in/answers.json                      R  { v, at, status, last, help }
+  queue/<id>.json                      R creates, T deletes   { id, kind: 'trip' | 'test', text, silent, created }
+  out/status.json                      T  { v, on, why (null | 'connecting' | 'no_token' | 'bad_token'), bot, at, last_ok, last_err, chat (bool), sent_n, failed_n, burned_n }
+  out/chat.json                        T  { chat_id | null, bound_at, bind_n }
+  out/sent.json                        T  { v, sent: [{ id, at, ok, code? }] } the last 200
+  out/state.json                       T  { offset, applied: { bind_n, unbind_n, test_n }, fails_n, fails_for }
+  tmp-n/                               T's tmp
+```
+
+Every write is atomic (`files.js writeAtomic`: tmp 'wx' 0600, fsync, rename, fsync the folder). One writer per file:
+the receiver never writes `tg/out`, the bridge never writes `tg/in` (`report_check` §10 runs each with the other's
+folder at 0500).
+
+**The bridge is not trusted with the receiver's files** (`report_io.js`). The tg container runs as the same uid with
+`data/tg` writable, so it could put a link, a FIFO or a huge file where the receiver works. So: the receiver's tmp is
+`reports/tmp`, never a folder in `data/tg` (a tmp folder swapped for a link to `..` would make a start-up clean-up wipe
+`keys.json`); every folder written into is checked to be a real folder first (`unsafe_dir`); files of `tg/out` are
+opened `O_NOFOLLOW | O_NONBLOCK`, must be plain files of at most 1 MiB, and broken JSON is null; tmp clean-up removes
+only plain files named like our tmp files, never recursively; a queue file is removed with unlink (a link goes, never
+its target). The bridge reads `tg/in` and the queue the same way.
+
+The report (`reports/<car>/<trip>.json`):
+
+```
+{ v: 1, car, trip, basis, complete: 'final' | 'partial', computed_at,
+  start, end, time_known, tz_min, duration_ms, drive_ms (> 3 km/h), dist_km (by the speed; else GPS), dist_src, avg_kmh, max_kmh,
+  runs: [{ kind, t_s, at, seq, gear_start, gear_end, ambient_c, oil_c, drive_mode, program, max_g_long, rate_hz, quality }],
+  runs_n, dropped, best: { '0-100': run | null, '80-120': run | null }, records: ['0-100', ...],
+  temps: { oil_max, coolant_max, gearbox_max, intake_max, ambient_min, ambient_max },
+  tyres: { start, end, med, delta (against the axle partner), temps_end },
+  state_end: { at, tz_min, odo_km, range_km, fuel_l, fuel_pct, tyres },
+  cold_ms, warnings: [{ code, value?, wheel?, text }], lost, missing,
+  queued: null | { at, id }, tg_skip: null | 'bridge_off' | 'no_chat' | 'short' | 'old' | 'no_dir' | 'error' }
+```
+
+## The message and the queue
+
+Plain text (no `parse_mode`), at most 1000 characters, never a coordinate, a place or an address:
+
+```
+Ср 16.12 18:42 · 23,4 км · 0:41 · Ø 42 км/ч · макс 142
+0–100 4,2 с (рекорд) · 80–120 1,9 с
+Масло 108° · антифриз 96° · КПП 84°
+⚠ Масло до 137 °C
+https://<RECV_DOMAIN>/t/<car>/<trip>
+```
+
+The weekday and time are the trip's start in the car's own zone (`tz_min` of its segments, from the car's clock since
+0.30.0: right also on a trip to Greece), else in `RECV_TZ`; a `tz_min` of 0 is used only when `RECV_TZ` is UTC (0 is
+also what an unset zone looked like). «Поездка (время неизвестно)» when the clock was unset; «Часть сегментов не
+дошла» for a partial report; the car's id first when there is more than one car; no link without `RECV_DOMAIN`. The
+pages keep `RECV_TZ` like the rest of the site.
+
+A trip is queued (`tg/queue/trip-<car>-<trip>.json`) once, when: the bridge says `on: true` (an old pulse does not
+matter: the message waits), a chat is bound, the trip is at least 0.5 km or 60 s of driving, and it ended (or, without
+a clock, came) within 24 h. `silent: true` when it ended more than an hour ago (the car was offline). At most 50 files
+in the queue: the receiver deletes the oldest.
+
+**Once per trip**: the file name is the trip's; before queueing, the receiver looks for that file in the queue and for
+its id in the bridge's `sent.json` (the bridge writes `sent.json` before it deletes a file), so a crash between the
+queue file and `index.json` never makes a second message; `index.json`'s `queued` mark stops it even when the bridge's
+files are gone.
+
+`tg/in/answers.json` is written after every report: `status` («На 16.12 19:23, конец поездки: пробег 12 345 км ·
+запас 420 км · бак 38 л · шины, бар: ПЛ 2,4 · ПП 2,4 · ЗЛ 2,3 · ЗП 2,4»), `last` (the latest trip's message), `help`.
+No trip yet: «Пока нет поездок».
+
+## The bridge (`tg/main.js`)
+
+- No `RECV_TG_TOKEN` (or a malformed one): `status.json {on: false, why: 'no_token' | 'bad_token'}`, not one request;
+  it stays up (a restart loop would be worse) and rewrites `status.json` every 5 min.
+- A token: `{on: true, why: 'connecting'}` from the start until `getMe` answers (then `why: null`), so a bridge that
+  cannot reach Telegram yet (a boot before DNS, an outage) still gets the messages queued: they wait. /tg says «Мост
+  запущен, но связи с Telegram пока нет». Off (`on: false`) only for no token or a refused one (review O-4).
+- A report whose message was skipped as `bridge_off` gets it after all once the bridge is on and a chat is bound, while
+  the trip is younger than a day (each sweep looks; quietly while there is no chat).
+- With a token: `getMe` (the bot's name for the page), then `getUpdates` long polling (`timeout` 50 s, messages only,
+  the offset in `state.json`, saved before the batch is handled) and, every 5 s, the queue in name order.
+- Its pulse: `status.json` `at` every 5 min; `/tg` says «Мост Telegram не отвечает с …» once it is 15 min old.
+- `/start <code>` from any chat (also «1234 5678» as the page shows it): the sha256 of the code against
+  `control.json`'s, not expired, not used (`applied.bind_n`), fewer than 5 wrong tries for this `bind.n`. Right: the
+  chat goes to `chat.json`, «Готово. Сюда будут приходить отчёты о поездках. Команды: /status, /last.». Wrong: a short
+  answer, at most 4 times; the 5th burns the code (`status.burned_n`), then silence until a new code.
+- From the bound chat: `/status`, `/last`, `/help` from `answers.json`, anything else: help. Any other chat: no answer
+  at all.
+- `unbind_n` grew: `chat.json {chat_id: null}`; queued messages wait (and expire after 24 h).
+- Sending: `sendMessage` with `link_preview_options: {is_disabled: true}` (else Telegram itself would fetch the trip
+  page's address), `disable_notification` from `silent`.
+
+| answer | what the bridge does |
+|---|---|
+| 200 ok | `sent.json` `ok: true`, then the queue file is deleted |
+| 429 | waits `parameters.retry_after` (at most an hour), then the same message again |
+| 5xx, network, timeout | pauses 5 s, doubling to 10 min; the file stays |
+| 400 | refused: the file deleted, `sent.json` `ok: false, code: 400`, `failed_n` |
+| 403 (blocked by the user) | as 400, and `status.last_err = 'blocked'` |
+| 401 | `on: false, why: 'bad_token'`; every request stops for an hour, then `getMe` again |
+| 409 on `getUpdates` | `deleteWebhook` once, then 60 s pauses |
+| a message over 24 h old in the queue | refused `expired`, not sent |
+
+The token lives in the bridge's memory only: it is in the request path (`/bot<token>/<method>`) and nowhere else; a
+network error gives its code, never its message; there is no URL, text or chat id in any log line.
+
+## Logs
+
+One JSON line per event (`lib/log.js`), the modules' own field names added with `Log.allow` (none refused, none of
+`Log.NEVER`). Receiver: `report` (car, trip, result, complete, ms, segs, rows, runs, warn_n), `report_queue` (car,
+trip, result, why, silent, removed_n), `report_sweep`, `report_dir` (with «на сервере: sudo chown -R 1000:1000 data»),
+`tg_action` (kind, n). Bridge: `tg_start`, `tg_on`, `tg_api` (method, status, code, ms), `tg_bind` (result, n),
+`tg_unbind`, `tg_cmd` (kind), `tg_send` (kind, result, status), `tg_dir`, `tg_file`.
+
+## Tests
+
+`node tools/report_check.js [--verbose] [--only=1,2]` from the repo root, offline: the real receiver with the module
+on 127.0.0.1, segments made by `shared/rec_format.js`, a fake Bot API on 127.0.0.1, a network fuse that fails any other
+host or DNS lookup; a virtual clock for the receiver and for the bridge. Sections: 1 runs, 2 reports through the
+receiver, 3 warnings, 4 tyres, 5 records and pages, 6 queue and answers, 7 the bridge, 8 canaries (token, chat id,
+code), 9 memory, 10 one writer, 11 files from the bridge's side, 12 log fields and the fuse.

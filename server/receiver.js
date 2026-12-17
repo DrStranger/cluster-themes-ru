@@ -11,7 +11,9 @@
  * Never crashes on a request: any throw in a route answers 500 and the server goes on. SIGTERM: no new connections,
  * the requests in progress get up to 10 s, then it exits.
  */
+const fs = require('fs');
 const http = require('http');
+const path = require('path');
 const Config = require('./lib/config');
 const Log = require('./lib/log');
 const H = require('./lib/http');
@@ -23,7 +25,7 @@ const { Limits } = require('./lib/limits');
 const Ingest = require('./lib/ingest');
 const Pages = require('./lib/pages');
 
-const VERSION = '0.29.0';
+const VERSION = '0.31.0';
 const TRIP_PATH = /^\/t\/([a-z0-9][a-z0-9-]{0,31})\/([A-Za-z0-9][A-Za-z0-9-]{5,63})(\.csv|\.gpx)?$/;
 const LOG_PATH = /^\/cars\/([a-z0-9][a-z0-9-]{0,31})\/logs\/([A-Za-z0-9._-]{1,100})$/;
 const API = {
@@ -33,6 +35,37 @@ const API = {
     '/api/v1/ping': 'GET'
 };
 const ACTIONS = new Set(['open', 'close', 'approve', 'reject', 'revoke']);
+
+/**
+ * The receiver's modules (server/CONTRACT, base B1): the camera base (lib/cams_web.js) and the trip reports with
+ * Telegram (lib/report_web.js). Each file, when it is there, exports make(ctx) -> (a Promise of) a spec:
+ *   name        'cams' | 'reports'
+ *   api         { '/api/v1/...': { GET | POST: (req, res, ip) => Promise } }   the car's routes (Bearer: ctx.api.authCar)
+ *   page(p)     -> handler(req, res, url) | null                               GET pages behind the owner's Basic auth
+ *   actions     { prefix: '/x/', names: ['a', ...], run(req, res, name, form) } POSTs of its pages: same-origin checked,
+ *                                                                              form-encoded, at most formBodyMax bytes
+ *   nav         [{ href, label }]                                              links in the page header
+ *   tripBox(car, trip, view) -> Promise of HTML for the trip page ('' for none; a throw is logged, the page still shows)
+ *   start(), close() -> Promise                                                after listening / before stopping
+ * A file that is not there is skipped (a worktree that builds one of them); one that is there and throws stops the start.
+ */
+const MODULE_FILES = ['lib/cams_web.js', 'lib/report_web.js'];
+
+async function loadModules(ctx) {
+    for (const f of MODULE_FILES) {
+        const file = path.join(__dirname, f);
+        if (!fs.existsSync(file)) continue;
+        const m = await require(file).make(ctx);
+        ctx.mods.push(m);
+        (m.nav || []).forEach((n) => ctx.nav.push(n));
+    }
+    const api = {};
+    ctx.mods.forEach((m) => Object.keys(m.api || {}).forEach((p) => {
+        if (API[p] || api[p]) throw Object.assign(new Error('module ' + m.name + ': the route ' + p + ' is taken'), { code: 'config' });
+        api[p] = m.api[p];
+    }));
+    return api;
+}
 
 function listen(server, port, host) {
     return new Promise((resolve, reject) => {
@@ -55,9 +88,12 @@ async function start(opts) {
     const keys = await new Keys(cfg, store, log).load();
     const limiter = new A.Limiter(cfg);
     const limits = new Limits(cfg);
-    const ctx = { cfg, log, store, keys, limiter, limits };
+    const ctx = { cfg, log, store, keys, limiter, limits, env: o.env || process.env, mods: [], nav: [] };
     const api = Ingest.make(ctx);
     const ui = Pages.make(ctx);
+    ctx.api = api;
+    ctx.ui = ui;
+    const modApi = await loadModules(ctx);
     let inFlight = 0, closing = false;
 
     function internal(req, res, e) {
@@ -87,6 +123,17 @@ async function start(opts) {
         return false;
     }
 
+    /** A POST of the web page: /cars/<action>, or a module's. -> { back, run(req, res, form) } or null. */
+    function findAction(p) {
+        if (p.indexOf('/cars/') === 0 && ACTIONS.has(p.slice(6))) return { back: '/cars', run: (req, res, form) => ui.action(req, res, p.slice(6), form) };
+        for (const mod of ctx.mods) {
+            const a = mod.actions;
+            if (!a || p.indexOf(a.prefix) !== 0 || a.names.indexOf(p.slice(a.prefix.length)) < 0) continue;
+            return { back: a.prefix.replace(/\/$/, '') || '/', run: (req, res, form) => a.run(req, res, p.slice(a.prefix.length), form) };
+        }
+        return null;
+    }
+
     async function route(req, res) {
         if (cfg.hooks && cfg.hooks.beforeRoute) await cfg.hooks.beforeRoute(req);
         const ip = H.clientIp(req, cfg.trustProxy);
@@ -101,12 +148,14 @@ async function start(opts) {
             return api.healthz(req, res);
         }
         if (p.indexOf('/api/') === 0) {
-            const want = API[p];
+            const mod = modApi[p];
+            const want = API[p] || (mod ? Object.keys(mod).join(', ') : null);
             if (!want) return api.early(req, res, 404, 'not_found', 'later', 3600);
-            if (m !== want) {
+            if (mod ? !(Object.prototype.hasOwnProperty.call(mod, m) && typeof mod[m] === 'function') : m !== want) {
                 res.setHeader('allow', want);
                 return api.early(req, res, 405, 'method_not_allowed', 'later', 3600);
             }
+            if (mod) return mod[m](req, res, ip);
             if (p === '/api/v1/segments') return api.segments(req, res, ip);
             if (p === '/api/v1/logs') return api.logs(req, res, ip);
             if (p === '/api/v1/pair') return api.pair(req, res, ip);
@@ -115,10 +164,11 @@ async function start(opts) {
 
         // the web page
         if (!uiAuth(req, res, ip)) return;
-        if (m === 'POST' && p.indexOf('/cars/') === 0 && ACTIONS.has(p.slice(6))) {
+        const act = m === 'POST' ? findAction(p) : null;
+        if (act) {
             if (!H.sameOrigin(req, cfg.domain)) {
                 await H.drain(req, cfg.formBodyMax);
-                return H.sendHtml(res, 403, ui.page('Отклонено', '<h1>Запрос отклонён</h1><p>Кнопки работают только на этой странице. <a href="/cars">Назад</a></p>'));
+                return H.sendHtml(res, 403, ui.page('Отклонено', '<h1>Запрос отклонён</h1><p>Кнопки работают только на этой странице. <a href="' + act.back + '">Назад</a></p>'));
             }
             const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
             const b = await H.readBody(req, cfg.formBodyMax, null);
@@ -129,7 +179,7 @@ async function start(opts) {
             if (ct !== 'application/x-www-form-urlencoded' && !(ct === '' && b.buf.length === 0)) {
                 return H.sendHtml(res, 415, ui.page('Отклонено', '<h1>Запрос отклонён</h1>'));
             }
-            return ui.action(req, res, p.slice(6), new URLSearchParams(b.buf.toString('utf8')));
+            return act.run(req, res, new URLSearchParams(b.buf.toString('utf8')));
         }
         if (m !== 'GET' && m !== 'HEAD') {
             await H.drain(req, cfg.formBodyMax);
@@ -137,6 +187,10 @@ async function start(opts) {
         }
         if (p === '/') return ui.list(req, res, url);
         if (p === '/cars') return ui.cars(req, res, url);
+        for (const mod of ctx.mods) {
+            const h = mod.page ? mod.page(p) : null;
+            if (h) return h(req, res, url);
+        }
         let r = TRIP_PATH.exec(p);
         if (r && F.CAR_RE.test(r[1]) && F.TRIP_RE.test(r[2])) {
             if (r[3] === '.csv') return ui.csv(req, res, r[1], r[2], url);
@@ -173,9 +227,10 @@ async function start(opts) {
     server.on('error', (e) => log.error('server', { code: e.code || 'error' }));
     await listen(server, cfg.port, cfg.host);
     const port = server.address().port;
+    for (const mod of ctx.mods) if (mod.start) await mod.start();
     log.info('start', Object.assign(Config.describe(cfg), {
         version: VERSION, node: process.version, port, trips: opened.trips, rebuilt: opened.rebuilt, removed: opened.removed, used: opened.used,
-        keys: Object.keys(keys.data.cars).length
+        keys: Object.keys(keys.data.cars).length, mods: ctx.mods.map((x) => x.name).join(',')
     }));
     const timer = setInterval(() => {
         keys.maybeSaveUse().catch(() => {});
@@ -197,7 +252,8 @@ async function start(opts) {
                 if (inFlight <= 0 || Date.now() - t0 >= 10000) {
                     if (server.closeAllConnections) server.closeAllConnections();
                     const saveUse = keys.dirtyUse ? keys.save().catch(() => {}) : Promise.resolve();
-                    saveUse.then(() => { log.info('stopped', { n: inFlight }); resolve(); });
+                    const mods = Promise.all(ctx.mods.map((x) => (x.close ? Promise.resolve().then(() => x.close()).catch(() => {}) : null)));
+                    Promise.all([saveUse, mods]).then(() => { log.info('stopped', { n: inFlight }); resolve(); });
                     return;
                 }
                 if (server.closeIdleConnections) server.closeIdleConnections();
