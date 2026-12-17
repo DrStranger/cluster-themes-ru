@@ -4,6 +4,7 @@ Outfit, Roboto Condensed).
 
     UV_CACHE_DIR=... uv run --no-project --with pillow python tools/bake_fonts.py [panel] [hud] [hud@480x240]
                                                                        (no argument: all three)
+    ... tools/bake_fonts.py --only ru_title,ru_artist,np_title@18    only these fonts (of the targets given, else of all)
 
 Runs on the Mac only (needs Pillow). The car never rasterizes fonts: it blits
 these pre-drawn glyphs (shared/hud_text.js). Each target has its own set (FONTS below: panel for the
@@ -26,6 +27,13 @@ whose px is not its base's own size is baked from the base's spec in HUD_FONTS (
 weight, substitutions and tuck) into apps/cat_clusters/hud/fonts/<base>@<px>.json. The ones the palette doesn't
 list are derived on the car from their base (shared/hud_text.js, softer). Re-bake when the palette changes (after the
 calibration photo, if the smallest legible size does).
+
+The song fonts (0.30.0): the letters of the region's names. SERBIAN (Đ đ Š š Č č Ć ć Ž ž) is in every music font,
+SERBIAN_CYR (Ђ Ј Љ Њ Ћ Џ and their small letters) in the Roboto ones that have Cyrillic. A spec's 9th field "region"
+lists more letters (REGION: Latin-1 and Latin Extended-A, Ș ș Ț ț) that go in only where the face really has the
+glyph (it does not draw as the face's .notdef) and its ink stays inside the cell the other characters make, so no
+layout moves; the ones left out are printed: on the car shared/hud_text.js folds them to a letter the font has (Ł to
+L), never to nothing. Re-bake only the fonts that changed (--only): another Pillow build can move a pixel of the rest.
 """
 import base64, json, os
 from PIL import Image, ImageDraw, ImageFont
@@ -42,6 +50,12 @@ CYRILLIC = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯа
 # the theme's own notification texts (shared/bmw_alerts.js): number sign, middle dot, guillemets, dash (Roboto
 # Condensed has no arrow)
 RU_MARKS = '№·«»—'
+# a song's own letters in the region (0.30.0, "Đorđe Balašević" was "ore Balasevic"): Serbian Latin and Cyrillic, and
+# where they fit (see the top) the rest of Latin-1 and Latin Extended-A and the Romanian comma letters
+SERBIAN = 'ĐđŠšČčĆćŽž'
+SERBIAN_CYR = 'ЂЈЉЊЋЏђјљњћџ'
+REGION = (''.join(chr(i) for i in range(0xC0, 0x100) if chr(i) not in '×÷') + ''.join(chr(i) for i in range(0x100, 0x180))
+          + 'ȘșȚț')
 # The HUD (target hud), fitted to the part of the 800x480 HUD the driver can see (485x278 from the Nov 5 2026 grid
 # photo; 560x280 since Nov 9, the sizes stayed): hero 140 -> 96, big 42 -> 34, mid 30 -> 24; label and small stay, BMW's own "mph" is that size.
 HUD_FONTS = [
@@ -54,9 +68,10 @@ HUD_FONTS = [
     # Retro: seven-segment digits (DSEG7 Classic, SIL OFL; the unlit 8s behind are the same font in "track")
     ('d7_hero', 'DSEG7Classic-Bold.ttf', 76, DIGITS + 'PRN-', 0, None, {'R': 'r', 'N': 'n'}),   # r and n: seven segments can't draw R or N
     ('d7_mid', 'DSEG7Classic-Bold.ttf', 26, DIGITS + '-.:'),
-    # Vector: now playing (any printable ASCII: a song's text is folded to it, hud.js mediaText)
-    ('np_title', 'BarlowSemiCondensed-SemiBold.ttf', 22, ''.join(chr(i) for i in range(32, 127))),
-    ('np_small', 'Barlow-Medium.ttf', 16, ''.join(chr(i) for i in range(32, 127))),
+    # Vector: now playing (printable ASCII and the Serbian letters, the region's where they fit; a letter without a
+    # glyph is folded on the car, shared/hud_text.js fold: Cyrillic to Serbian Latin)
+    ('np_title', 'BarlowSemiCondensed-SemiBold.ttf', 22, PRINTABLE + SERBIAN, 0, None, None, '', REGION),
+    ('np_small', 'Barlow-Medium.ttf', 16, PRINTABLE + SERBIAN, 0, None, None, '', REGION),
 ]
 # The cluster (target panel), 1920x720 LCD. GT3: the race-dash look, Barlow Condensed.
 CLUSTER_FONTS = [
@@ -89,10 +104,10 @@ CLUSTER_FONTS = [
     ('s_unit', 'Barlow-Medium.ttf', 24, LOWER + UPPER + DIGITS + '°/-. '),
     ('s_label', 'BarlowSemiCondensed-SemiBold.ttf', 30, UPPER + DIGITS + ' .'),
     ('s_gl', 'Michroma-Regular.ttf', 21, DIGITS + '/', 1),
-    # Vector: the music panel's song title and artist (any printable ASCII: a song's text is folded to it, hud.js
-    # mediaText), the ring gauges' numbers and labels, the track time
-    ('v_title', 'BarlowSemiCondensed-SemiBold.ttf', 38, ''.join(chr(i) for i in range(32, 127))),
-    ('v_artist', 'Barlow-Medium.ttf', 26, ''.join(chr(i) for i in range(32, 127))),
+    # Vector: the music panel's song title and artist (printable ASCII, the Serbian letters, the region's where they
+    # fit; the rest folded on the car, shared/hud_text.js), the ring gauges' numbers and labels, the track time
+    ('v_title', 'BarlowSemiCondensed-SemiBold.ttf', 38, PRINTABLE + SERBIAN, 0, None, None, '', REGION),
+    ('v_artist', 'Barlow-Medium.ttf', 26, PRINTABLE + SERBIAN, 0, None, None, '', REGION),
     ('v_val', 'Michroma-Regular.ttf', 22, DIGITS + '.-+', 1),
     ('v_label', 'BarlowSemiCondensed-SemiBold.ttf', 19, UPPER + LOWER + DIGITS + ' °%/.-'),
     ('v_time', 'Michroma-Regular.ttf', 16, DIGITS + ':-', 1),
@@ -123,9 +138,10 @@ CLUSTER_FONTS = [
     ('b_gear', 'Outfit[wght].ttf', 32, DIGITS + 'PRNDSM-', 0, 'SemiBold'),
     ('b_scale', 'Outfit[wght].ttf', 20, DIGITS, 0, 'Medium'),
     # Now playing with Cyrillic (own Track, layouts/make_track.py): Barlow has no Cyrillic, so the whole music block
-    # is Roboto Condensed (SIL OFL), printable ASCII + Russian/Ukrainian/Belarusian letters (hud.js mediaText keeps them)
-    ('ru_title', 'RobotoCondensed[wght].ttf', 38, PRINTABLE + CYRILLIC + RU_MARKS, 0, 'SemiBold'),
-    ('ru_artist', 'RobotoCondensed[wght].ttf', 26, PRINTABLE + CYRILLIC + RU_MARKS, 0, 'Medium'),
+    # is Roboto Condensed (SIL OFL), printable ASCII + Russian/Ukrainian/Belarusian letters + Serbian Latin and
+    # Cyrillic, and the region's letters where they fit (hud.js mediaText keeps them)
+    ('ru_title', 'RobotoCondensed[wght].ttf', 38, PRINTABLE + CYRILLIC + RU_MARKS + SERBIAN + SERBIAN_CYR, 0, 'SemiBold', None, '', REGION),
+    ('ru_artist', 'RobotoCondensed[wght].ttf', 26, PRINTABLE + CYRILLIC + RU_MARKS + SERBIAN + SERBIAN_CYR, 0, 'Medium', None, '', REGION),
 ]
 # per target, the engine's data folder in the app: panel (the 1920x720 cluster) and hud (the 800x480 HUD)
 FONTS = {'panel': CLUSTER_FONTS, 'hud': HUD_FONTS}
@@ -136,12 +152,21 @@ PAD = 2
 ATLAS_W = 1024
 
 
-def bake(out, name, file, size, chars, stroke=0, weight=None, subs=None, tuck=''):
+def drawn(font, c, stroke=0):
+    """The pixels c draws in font (to tell a real glyph from the face's .notdef box)."""
+    img = Image.new('L', (400, 400), 0)
+    ImageDraw.Draw(img).text((100, 300), c, font=font, fill=255, anchor='ls', stroke_width=stroke, stroke_fill=255)
+    return img.tobytes()
+
+
+def bake(out, name, file, size, chars, stroke=0, weight=None, subs=None, tuck='', region=''):
     """stroke: px of extra weight round every glyph (Michroma has one weight). weight: a named instance of a
     variable font (Orbitron: Regular .. Black), for the M theme's squared BMW-style gear, speed and numbers.
     subs: {char: glyph drawn for it} (Orbitron's zero is slashed; the M8's is plain, so its O stands in).
     tuck: characters added to a font after layouts were built on its cell height (° on value / y_val, Nov 7 2026):
-    they don't count towards the cell, and one that rises above it is drawn lower so its top meets the cell's."""
+    they don't count towards the cell, and one that rises above it is drawn lower so its top meets the cell's.
+    region: more characters, each added only when the face has a glyph for it (not its .notdef) whose ink stays inside
+    the cell the others make (0.30.0, the song fonts: see the top); the ones left out are printed."""
     font = ImageFont.truetype(os.path.join(SRC, file), size)
     if weight: font.set_variation_by_name(weight)
     subs = subs or {}
@@ -150,6 +175,21 @@ def bake(out, name, file, size, chars, stroke=0, weight=None, subs=None, tuck=''
     boxes = {c: font.getbbox(glyph(c), anchor='ls', stroke_width=stroke) for c in ink}
     top = min(b[1] for c, b in boxes.items() if c not in tuck)
     bottom = max(b[3] for c, b in boxes.items() if c not in tuck)
+    if region:
+        notdef = drawn(font, chr(0xE000), stroke)
+        more, left = '', ''
+        for c in region:
+            if c in chars or c in more:
+                continue
+            b = font.getbbox(c, anchor='ls', stroke_width=stroke)
+            if drawn(font, c, stroke) != notdef and b[1] >= top and b[3] <= bottom:
+                more += c
+                boxes[c] = b
+            else:
+                left += c
+        chars = chars + more
+        if left:
+            print('%-11s left out (no glyph, or past the cell): %s' % (name, left))
     drop = {c: max(0, top - boxes[c][1]) for c in tuck if c in boxes}
     height = bottom - top + 2 * PAD
     tab = (max(font.getlength(glyph(d)) for d in DIGITS if d in chars) + 2 * stroke) if any(d in chars for d in DIGITS) else 0
@@ -224,15 +264,31 @@ def sized_specs(target):
 
 if __name__ == '__main__':
     import sys
+    args = sys.argv[1:]
+    only = None
+    if '--only' in args:
+        i = args.index('--only')
+        if i + 1 >= len(args):
+            raise SystemExit('--only needs the font names, comma separated')
+        only = set(n for n in args[i + 1].split(',') if n)
+        args = args[:i] + args[i + 2:]
     targets = sorted(FONTS) + sorted(SIZED)
-    wanted = sys.argv[1:] or targets
+    wanted = args or targets
     bad = [t for t in wanted if t not in targets]
     if bad:
         raise SystemExit('unknown target %s: one of %s' % (', '.join(bad), ', '.join(targets)))
+    done = set()
     for target in wanted:
         folder, specs = sized_specs(target) if target in SIZED else (target, FONTS[target])
+        if only is not None:
+            specs = [s for s in specs if s[0] in only]
+            if not specs:
+                continue
         out = os.path.join(APPS, APP, folder, 'fonts')
         os.makedirs(out, exist_ok=True)
         print(target)
         for spec in specs:
             bake(out, *spec)
+            done.add(spec[0])
+    if only is not None and only - done:
+        raise SystemExit('--only: no such font in the targets: %s' % ', '.join(sorted(only - done)))

@@ -20,15 +20,34 @@
  * with its shift point for the gear (learned per gear from the torque curve) and its last graded shift. While that
  * file is under 3 s old, the shift point and the last shift come from it; else from the rules above.
  *
- *   const score = new ShiftScore(car, () => ({ redline, shiftBefore, coldGuard, mode }), log)   // mode: 'D' / 'S' / 'M' / null
+ *   const score = new ShiftScore(car, () => ({ redline, shiftBefore, coldGuard, mode, engineMax }), log)   // mode: 'D' / 'S' / 'M' / null
  *   score.shiftPoint(oil) -> { rpm, cold }
  *   score.last -> { at, from, to, rpm, target, verdict } or null; score.peak, score.limiterHits
+ *
+ * The engine's own cold limit (0.30.0): opts().engineMax { rpm, proven, warm } is the maximum the engine allows now
+ * (VehicleInformation DataPowerTrain2CRC rPMEngineMaximumAllowed, else the engine unit's 5544; hud.js _sensor), whether
+ * this engine has shown that it lowers it while cold and its warm maximum (EngineMax below). While the oil is cold (cold
+ * guard on):
+ *   - no such limit, or one outside ENGINE_MAX_OK: the guess above, as before;
+ *   - a limit not proven, or one not lowered now (not PROVE_DROP or more under the warm maximum, or no warm maximum
+ *     known): it may only pull the guess down, min(guess, limit - shiftBefore) in 50 rpm steps (never under 2500): an
+ *     engine that keeps its warm maximum when cold changes nothing, a wrong high one can't raise the point, and a wrong
+ *     "proven" never turns the guard off;
+ *   - proven and lowered now: the point is the limit less shiftBefore, between 2500 and the warm shift point.
+ * EngineMax(file, log): learns "proven" (reductionDownControlRPMDrive2 1 or 2, or a limit PROVE_DROP or more under the
+ * warm one seen with the oil under 80 C), only while the car moves (feed's moving: a limiter in P or N, or a value of
+ * unknown meaning at a standstill, teaches nothing), and the warm maximum (the highest limit seen with the oil at 80 C or
+ * more); both kept in <data>/engine_max.json (a temporary file and a rename; a broken file counts as none), one log line
+ * when either changes. feed(rpm, red, oil, moving) with each value; now(rpm, red) -> { rpm, proven, warm } for
+ * engineMax.
  */
 const fs = require('fs');
 const path = require('path');
 
 const WARM_OIL = 80;           // °C
 const COLD_LIMIT = 4500;       // rpm at 30 °C oil (Redline's petrol default)
+const ENGINE_MAX_OK = [3000, 7500];   // rpm: an engine's own limit outside this is not used (0.30.0)
+const PROVE_DROP = 250;        // rpm under the warm maximum, with the oil cold: the engine lowers its limit when cold
 const PEAK_HOLD_MS = 15000;
 const GRADE_FROM = 1500;       // rpm under the shift point below which a shift is CRUISE
 const SHARE_FILE = path.join(process.env.REDLINE_SHARE_DIR || '/dev/shm/redline', 'shift.json');
@@ -85,13 +104,22 @@ class ShiftScore {
 
     _normal() { const o = this.opts(); return Math.max(2500, o.redline - o.shiftBefore); }
 
-    /** Our own shift point: lowered while the oil is cold (cold guard on). */
+    /** Our own shift point: lowered while the oil is cold (cold guard on), by the engine's own limit where it has one. */
     _ownPoint(oil) {
-        const n = this._normal();
-        if (!this.opts().coldGuard || !isNum(oil) || oil >= WARM_OIL) return { rpm: n, cold: false };
+        const n = this._normal(), o = this.opts();
+        if (!o.coldGuard || !isNum(oil) || oil >= WARM_OIL) return { rpm: n, cold: false };
         const cold = Math.min(COLD_LIMIT, n);
         const f = clamp((oil - 30) / (WARM_OIL - 30), 0, 1);
-        return { rpm: Math.round((cold + (n - cold) * f) / 50) * 50, cold: true };
+        const guess = Math.round((cold + (n - cold) * f) / 50) * 50;
+        const em = o.engineMax, lim = em && em.rpm;
+        if (!isNum(lim) || lim < ENGINE_MAX_OK[0] || lim > ENGINE_MAX_OK[1]) return { rpm: guess, cold: true };
+        const own = Math.round((lim - (o.shiftBefore || 0)) / 50) * 50;
+        // not proven, or not lowered now: it may only lower the guess (a wrong high limit, or a wrong "proven" with the
+        // limit at its warm maximum on a cold engine, is worse than the old guess)
+        const lowered = isNum(em.warm) && lim <= em.warm - PROVE_DROP;
+        if (!em.proven || !lowered) return { rpm: Math.max(2500, Math.min(guess, own)), cold: true };
+        const rpm = clamp(own, 2500, n);
+        return { rpm, cold: rpm < n };
     }
 
     /** The shift point right now: Redline's for this gear while its file is fresh, else our own. */
@@ -140,4 +168,51 @@ class ShiftScore {
     }
 }
 
+/** The engine's own cold limit, learned (see the header). Never throws. */
+class EngineMax {
+    constructor(file, log) {
+        this.file = file;
+        this.log = log || { info() {} };
+        this.warm = null;          // rpm: the highest limit seen with the oil warm
+        this.proven = false;       // the engine has shown it lowers its limit while cold
+        try {
+            const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+            if (j && typeof j === 'object') {
+                if (isNum(j.warm) && j.warm >= ENGINE_MAX_OK[0] && j.warm <= 9000) this.warm = j.warm;
+                this.proven = j.proven === true;
+            }
+        } catch (e) { /* none yet, or broken: as none */ }
+    }
+
+    /** A value of the engine's limit (rpm or null), its reductionDownControlRPMDrive2 (or null), the oil now and whether
+     *  the car moves (in a gear, over a walk: only then is "proven" learned). */
+    feed(rpm, red, oil, moving) {
+        try {
+            const was = this.warm + '|' + this.proven;
+            let why = '';
+            if (!this.proven && moving === true && (red === 1 || red === 2)) { this.proven = true; why = 'it says it lowered the cut-off (' + red + ')'; }
+            if (isNum(rpm) && rpm >= ENGINE_MAX_OK[0] && rpm <= ENGINE_MAX_OK[1] && isNum(oil)) {
+                if (oil >= WARM_OIL) { if (!isNum(this.warm) || rpm > this.warm) this.warm = rpm; }
+                else if (!this.proven && moving === true && isNum(this.warm) && rpm <= this.warm - PROVE_DROP) {
+                    this.proven = true;
+                    why = rpm + ' rpm with the oil at ' + Math.round(oil) + ' C, ' + this.warm + ' warm';
+                }
+            }
+            if (this.warm + '|' + this.proven === was) return;
+            this.log.info('engine limit: ' + (this.proven ? 'lowered when cold' + (why ? ' (' + why + ')' : '') + ': the cold shift point follows it'
+                : 'not shown to be lowered when cold: it may only lower the guess') + (isNum(this.warm) ? ', warm maximum ' + this.warm + ' rpm' : ''));
+            const tmp = this.file + '.tmp';
+            fs.writeFileSync(tmp, JSON.stringify({ warm: this.warm, proven: this.proven, at: Date.now() }));
+            fs.renameSync(tmp, this.file);
+        } catch (e) { /* kept in memory; the file next time */ }
+    }
+
+    /** For opts().engineMax: the limit now (rpm or null), whether it counts as proven (learned, or red 1 / 2 now) and the
+     *  warm maximum (rpm or null: a limit counts as lowered only PROVE_DROP under it). */
+    now(rpm, red) { return { rpm: isNum(rpm) ? rpm : null, proven: this.proven || red === 1 || red === 2, warm: isNum(this.warm) ? this.warm : null }; }
+}
+
+ShiftScore.EngineMax = EngineMax;
+ShiftScore.ENGINE_MAX_OK = ENGINE_MAX_OK;
+ShiftScore.PROVE_DROP = PROVE_DROP;
 module.exports = ShiftScore;

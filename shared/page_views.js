@@ -40,12 +40,6 @@ function engChips(p, cv, x, y, v, need) {
     return p.chips(cv, x, y, ids.map((id) => ({ text: id === 'cluster' ? L('Cluster') : L('HUD'), on: v.eng === id, run: () => { v.eng = id; v.lay = null; v.slot = null; p.kick(); }, key: 'eng:' + id })));
 }
 function us(p, kind) { return sensors.imperial((k) => p.sget(k), kind); }
-function units(p, kind) {
-    if (kind === 'temp') return us(p, 'temp') ? '°F' : '°C';
-    if (kind === 'pressure') return us(p, 'pressure') ? 'psi' : L('bar');
-    if (kind === 'power') return us(p, 'power') ? L('hp') : L('kW');
-    return us(p, 'speed') ? L('mph') : L('km/h');
-}
 /** A warning limit in the display's units: "130 °C", "266 °F", "1,2 бар", "off". */
 function warnText(p, k, v) {
     if (!(v > 0)) return L('off');
@@ -284,6 +278,11 @@ const clusterLook = {
         const m = p.mapInfo();
         p.tx(cv, map ? m.text : PT.wazeText('off'), X + 20, y + 22, 22, map ? (!m.ok ? C.amber : m.up ? C.live : C.dim) : C.dim, { maxW: cw - 20 });
         y += 44;
+        // 0.30.0: the map darker at night (100 / 80 / 60 %), only while the map is on
+        if (map && p.item(e, 'mapNight')) {
+            const mn = p.get(e, 'mapNight'), MN = [[100, '100 %'], [80, '80 %'], [60, '60 %']], lbl = (MN.find((o) => o[0] === mn) || MN[0])[1];
+            y = p.pickRow(cv, X, y, cw, L('Map at night'), lbl, () => p.pick({ title: L('Map at night'), options: MN, value: mn, set: (x) => p.set(e, 'mapNight', x) }), 'set:mapNight');
+        }
         y = p.note(cv, X, y + 10, L('The map window is in themes: {0}.', names(p, e, layoutsWith(p, e, 'map'))), cw);
         p.note(cv, X, y + 6, L('The map comes from the Maps on cluster app.'), cw);
         // right: what else the theme draws
@@ -685,7 +684,8 @@ const car = {
             const ul = p.kget('uiLanguage'), list = [['auto', L('As in iDrive')], ['ru', 'Русский'], ['en', 'English']], o = list.find((x) => x[0] === ul);
             y = p.pickRow(cv, X, y, cw, L('Page language'), o ? o[1] : String(ul), () => p.pick({ title: L('Page language'), options: list, value: ul, set: (x) => p.kset('uiLanguage', x) }), 'set:uiLanguage');
         }
-        // right: units and the clock
+        // right: units and the clock (0.30.0: one units row for speed, temperature, pressure and power; the time itself
+        // is the car's, shared/car_clock.js: no time zone to pick)
         p.label(cv, rx, 78, L('UNITS AND TIME'), cw);
         let ry = 92;
         const choice = (key, text, list, value) => {
@@ -693,20 +693,28 @@ const car = {
             const v = p.sget(key), o = list.find((x) => x[0] === v);
             ry = p.pickRow(cv, rx, ry, cw, text, value || (o ? o[1] : String(v)), () => p.pick({ title: text, options: list, value: v, set: (x) => p.sset(key, x) }), 'set:' + key);
         };
-        choice('units', L('Speed'), [['metric', L('km/h and km')], ['us', L('mph and miles')]], p.sget('units') === 'us' ? L('mph') : L('km/h'));
-        const match = (kind) => L('as speed ({0})', units(p, kind));
-        choice('tempUnits', L('Temperature'), [['speed', L('Match speed')], ['c', '°C'], ['f', '°F']], p.sget('tempUnits') === 'speed' ? match('temp') : null);
-        choice('pressureUnits', L('Pressure'), [['speed', L('Match speed')], ['bar', L('bar')], ['psi', 'psi']], p.sget('pressureUnits') === 'speed' ? match('pressure') : null);
-        choice('powerUnits', L('Power'), [['speed', L('Match speed')], ['hp', L('hp')], ['kw', L('kW')]], p.sget('powerUnits') === 'speed' ? match('power') : null);
+        // one row for all the units (0.30.0): the options name the whole set; the value is what shows now (a Temperature,
+        // Pressure or Power choice saved before 0.30.0, hidden since, still counts: shared/sensors.js imperial)
+        const now = [us(p, 'speed') ? L('mph') : L('km/h'), us(p, 'temp') ? '°F' : '°C', us(p, 'pressure') ? 'psi' : L('bar'), us(p, 'power') ? L('hp') : L('kW')].join(', ');
+        choice('units', L('Units'), [['metric', L('km/h, °C, bar, kW')], ['us', L('mph, °F, psi, hp')]], now);
         choice('clock', L('Clock'), [['24h', L('24-hour')], ['12h', L('12-hour')]]);
-        if (p.sitem('timeZone')) {
-            const z = p.sget('timeZone');
-            ry = p.pickRow(cv, rx, ry, cw, L('Time zone'), PT.zoneName(z), () => p.sheet({
-                key: 'timeZone', title: L('Time zone'), value: z, options: PT.zoneOrder(p.sitem('timeZone').steps || []).map((x) => [x, PT.zoneName(x)]), set: (x) => p.sset('timeZone', x),
-            }), 'set:timeZone');
-        }
+        // one line, only in two states: the car has not said its time yet, or the zone set by hand before 0.30.0 differs
+        // from the car's (a press takes the car's for good)
+        const c = clockState(p);
+        if (c.mismatch && c.now) {
+            const n = c.now, t = p.sget('clock') === '12h' ? ((n.h % 12) || 12) + ':' + (n.m < 10 ? '0' : '') + n.m : (n.h < 10 ? '0' : '') + n.h + ':' + (n.m < 10 ? '0' : '') + n.m;
+            ry = p.pickRow(cv, rx, ry, cw, L('Car clock {0} · take it', t), '', () => { try { p.clock.adopt(); } catch (e) { p.ctx.log.warn('page: clock adopt: ' + e); } p.kick(); }, 'clock:adopt');
+            // the minute it shows moves on
+            if (!p._clockTimer) p._clockTimer = setTimeout(() => { p._clockTimer = null; p.kick(); }, 60000 - Date.now() % 60000 + 50);
+        } else if (c.offset === null) ry = p.note(cv, rx + 4, ry + 24, L('Clock: waiting for the car'), cw - 8, { lines: 1 }) + 4;
     },
 };
+/** The car's clock as the page shows it (p.clock: car_clock.js, null when it did not start): { offset, mismatch, now }. */
+function clockState(p) {
+    const c = p.clock;
+    if (!c || typeof c.offset !== 'function') return { offset: null, mismatch: null, now: null };
+    try { return { offset: c.offset(), mismatch: c.mismatch(), now: c.carNow() }; } catch (e) { return { offset: null, mismatch: null, now: null }; }
+}
 
 // the engines the "Engine" row offers: [id, Nm, kW, models] (the models' names stay Latin; the kit's settings list
 // takes any other numbers). The B48 of the M135i / M235i (ADAC: 450 Nm, 225 kW), the B58 app.json's default is.
@@ -716,7 +724,6 @@ const ENGINES = [
 ];
 
 /* ---------------- P9 Demo ---------------- */
-const DEMO_DATA = () => [['auto', L('Auto, until the car sends data')], ['on', L('On')], ['off', L('Off')]];
 /** The demo on every display that can play it now: { all, on, ready, why, left }. */
 function demoState(p) {
     const all = p.live.filter((e) => e.hud.playDemo);
@@ -803,7 +810,7 @@ const demo = {
         else if (d.why === 'off') line = L('Turn on a theme on the cluster or HUD first');
         else if (d.why) line = p.E.cluster && p.E.cluster.hud ? L('The cluster is not drawing yet') : L('The HUD is not drawing yet');
         if (line) p.note(cv, X, 218, line, CW, { size: 24, color: playing ? C.blueHi : C.text, lines: 2 });
-        const y1 = p.note(cv, X, 286, L('About a minute: revs, shifts and warnings. Only when stopped.'), CW);
+        p.note(cv, X, 286, L('About a minute: revs, shifts and warnings. Only when stopped.'), CW);
         // BMW's warnings on the cluster (right)
         p.label(cv, XR, 84, L('BMW WARNINGS'), CW);
         const can = a.on || !a.why;
@@ -822,12 +829,8 @@ const demo = {
             if (why) p.note(cv, XR, 218, why, CW, { size: 24, color: C.text, lines: 2 });
             else if (stopped) p.note(cv, XR, 218, stopped, CW, { size: 24, color: C.amber, lines: 2 });
         }
-        const y2 = p.note(cv, XR, 286, L('About a minute: a collision, a pedestrian, an animal, the wheel and BMW messages, as the theme draws them. On the cluster only, parked with the lever in P.'), CW);
-        // the demo data, under both
-        if (p.sitem('demo')) {
-            const v = p.sget('demo'), list = DEMO_DATA(), o = list.find((x) => x[0] === v);
-            p.pickRow(cv, X, Math.max(y1, y2) + 12, 820, L('Demo data'), o ? o[1] : String(v), () => p.pick({ title: L('Demo data'), options: list, value: v, set: (x) => p.sset('demo', x) }), 'set:demo');
-        }
+        p.note(cv, XR, 286, L('About a minute: a collision, a pedestrian, an animal, the wheel and BMW messages, as the theme draws them. On the cluster only, parked with the lever in P.'), CW);
+        // (the "demo" setting, made-up data for the bench, is hidden since 0.30.0: off by default, no row here)
         if ((playing || a.on) && !p._demoTimer) p._demoTimer = setTimeout(() => { p._demoTimer = null; p.kick(); }, 1000);
     },
 };
@@ -864,8 +867,7 @@ function tiles(p) {
     out.push({ id: 'alerts', icon: 'alert', title: L('Warnings and lights'), value: w.join(' · '), run: () => p.open({ v: 'alerts' }) });
     const tr = p.sget('gTrail');
     out.push({ id: 'gmeter', icon: 'gmeter', title: L('G-meter'), value: L('range {0} g', PT.num(p.sget('gRange'), 1)) + ' · ' + (tr ? L('trail {0} s', tr) : L('no trail')), run: () => p.open({ v: 'gmeter' }) });
-    const zone = String(PT.zoneName(p.sget('timeZone'))).replace(/\s*\(.*\)$/, '');
-    out.push({ id: 'car', icon: 'car', title: L('Car and units'), value: [p.sget('units') === 'us' ? L('mph') : L('km/h'), L('tank {0} L', p.sget('tankLitres')), zone].join(' · '), run: () => p.open({ v: 'car' }) });
+    out.push({ id: 'car', icon: 'car', title: L('Car and units'), value: [p.sget('units') === 'us' ? L('mph') : L('km/h'), L('tank {0} L', p.sget('tankLitres'))].join(' · '), run: () => p.open({ v: 'car' }) });
     out.push({ id: 'demo', icon: 'play', title: L('Demo'), value: L('a drive and BMW warnings, while parked'), run: () => p.open({ v: 'demo' }) });
     return out;
 }

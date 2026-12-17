@@ -28,6 +28,22 @@
  *      with the recorder's set and the sport display's boost stale, 3.2 with it fresh, one at a time; every value read
  *      reaches put() (boost, intake, fuel %, baro and the readouts) with the right number; the "diag link" minute line;
  *      hooks that throw change nothing.
+ *   5. Cat Clusters 0.30.0: Track's warm-up line (smart_temps.js warmLine: both temperatures, no gearbox part without
+ *      one, a gearbox silent 2 min counting as warm, "WARM" exactly 5 s once, the latch over 79 / 80, a new drive
+ *      (driveSeq) shows it again, a warm start shows nothing, °F, demo data) in the bottom strip (the gearbox asked for
+ *      it, shown with the map open, in the oil number's colour: blue under 60 C, the warming yellow from 60 as the OIL
+ *      cell, plain with "smartTemps" off or the oil warm); the gearbox cell's bar blue under 50 C as the line; hot
+ *      gearbox, rear axle drive and charge air red in their cells whatever "smartTemps" says, 1 C back; the shift lights
+ *      by the engine's own limit (shift_score.js: none as before, not proven only lower, proven and lowered now limit less
+ *      shiftBefore and never over the warm point, proven but not lowered (at the warm maximum, or none known) the guess,
+ *      red 1 / 2 proven at once but learned only moving, engine_max.json kept, a broken one harmless); the tyres against
+ *      BMW's target (tyres.js: white / amber / red at 0.1 / 0.2 / 0.3 bar under, the hysteresis, a cold morning and a hot
+ *      tyre white, the target's mode learned and kept, bar / psi / kPa and °F from the car, app.json's field; at night
+ *      the amber dimmed as the theme's warm).
+ *   I1 (0.30.0 integration): the real drive (vehicle_state.js DriveSpan, as hud.js _trip runs it on the car's rpm) and
+ *      the warm-up line together: a cold start shows the line, "WARM" once; an 8 h sleep (S3: the wall clock and
+ *      /proc/uptime jump, the monotonic clock stands) ends the drive; the cold car next morning shows nothing until it
+ *      starts, then the line again (driveSeq 1 -> 2).
  * Node 8 or later; loads shared/ as the car does, data in a temporary folder.
  */
 const fs = require('fs');
@@ -161,6 +177,364 @@ async function pollOnce(id, table, opts) {
     p.add({ key: id, list: sensors.POLL[id].list, everyMs: 1, put: (v) => { got = v; } });
     for (let i = 0; i < 20 && got === null; i++) { await p.step(Date.now() + i * 10); }
     return [got, p, link, log];
+}
+
+/* ---------------- 5. Cat Clusters 0.30.0: the warm-up line, hot cells, the engine's limit, the tyres ---------------- */
+
+const smartTemps = require(path.join(SHARED, 'smart_temps.js'));
+const ShiftScore = require(path.join(SHARED, 'shift_score.js'));
+const tyresJs = require(path.join(SHARED, 'tyres.js'));
+const CDS5 = 'de.bmw.infotainment.vehicle.CDS', TPMS5 = 'de.bmw.infotainment.vehicle.TPMS', VEH5 = 'de.bmw.infotainment.vehicle.Vehicle';
+const VI5 = 'de.bmw.infrastructure.VehicleInformation';
+const oilRaw = (c) => ({ temperatureEngineDrive: c + 48, temperatureEngineOilDrive: c + 48 });
+/** A text widget's text and colour now (its last paint: "text|role"). */
+const painted = (hud, id) => { const x = hud.widgets.get(id); const k = String(x && x.last || ''); const i = k.lastIndexOf('|'); return { text: k.slice(0, i), role: k.slice(i + 1) }; };
+const COLD5 = '61,139,255,255', AMBER5 = '255,176,0,255';
+
+/** 5a. smart_temps.js warmLine: the line, its latch and its colour, on a clock of its own. */
+function warmLineUnit() {
+    const W = smartTemps.warmLine, M = 60000;
+    let st = {};
+    let r = W(st, 0, 40, 22, { seq: 1 });
+    ok(r.text === 'WARM-UP · OIL 40° · GEARBOX 22°' && r.cold === true, '5a warm-up: a cold start shows both, in the cold blue', JSON.stringify(r));
+    st = {};
+    r = W(st, 0, 40, null, { seq: 1 });
+    ok(r.text === 'WARM-UP · OIL 40°' && r.cold, '5a warm-up: no gearbox value: the oil alone, no GEARBOX', r.text);
+    // the gearbox goes quiet: its last reading for 2 min, then it counts as warm and the oil alone decides
+    st = {};
+    W(st, 0, 40, 22, { seq: 1 });
+    const mid = W(st, 90000, 60, null, { seq: 1 }), late = W(st, 125000, 85, null, { seq: 1 });
+    ok(mid.text === 'WARM-UP · OIL 60° · GEARBOX 22°' && late.text === 'WARM' && late.cold === false,
+        '5a warm-up: the gearbox silent: its last reading for 2 min, then the warm oil alone ends the line ("WARM")', mid.text + ' / ' + late.text);
+    // WARM exactly 5 s, once; the oil going 79 / 80 / 79 brings nothing back
+    st = {};
+    W(st, 0, 60, 30, { seq: 1 });
+    const t0 = 10 * M;
+    const a = W(st, t0, 80, 50, { seq: 1 }), b = W(st, t0 + 4999, 81, 51, { seq: 1 }), c = W(st, t0 + 5000, 81, 51, { seq: 1 });
+    const d = W(st, t0 + 6000, 79, 49, { seq: 1 }), e = W(st, t0 + 9000, 80, 50, { seq: 1 }), f = W(st, t0 + 20 * M, 79, 30, { seq: 1 });
+    ok(a.text === 'WARM' && !a.cold && b.text === 'WARM' && c.text === '' && d.text === '' && e.text === '' && f.text === '',
+        '5a warm-up: both warm: "WARM" for exactly 5 s, once; 79 / 80 and a cold gearbox later bring nothing back (the latch)', [a, b, c, d, e, f].map((x) => x.text || '-').join(' '));
+    // a new drive (driveSeq + 1): the line again
+    const n = W(st, t0 + 21 * M, 30, 20, { seq: 2 });
+    ok(n.text === 'WARM-UP · OIL 30° · GEARBOX 20°' && n.cold, '5a warm-up: the next drive (driveSeq + 1): the line again', n.text);
+    // a warm start: neither the line nor WARM
+    st = {};
+    const w0 = W(st, 0, 90, 60, { seq: 3 }), w1 = W(st, 1000, 79, 60, { seq: 3 }), w2 = W(st, 3000, 90, 60, { seq: 3 });
+    ok(w0.text === '' && w1.text === '' && w2.text === '', '5a warm-up: started warm: no line, no "WARM", and a dip to 79 later shows nothing', [w0, w1, w2].map((x) => x.text || '-').join(' '));
+    // the oil warm, the gearbox not heard yet: wait for it (2 min at most) before deciding
+    st = {};
+    const p0 = W(st, 0, 85, null, { seq: 4 }), p1 = W(st, 30000, 85, 30, { seq: 4 });
+    ok(p0.text === '' && p1.text === 'WARM-UP · OIL 85° · GEARBOX 30°', '5a warm-up: warm oil, the gearbox not heard yet: nothing until it is, then the cold gearbox shows', p0.text + ' / ' + p1.text);
+    // degrees by the units
+    r = W({}, 0, 40, 22, { seq: 1, f: true });
+    ok(r.text === 'WARM-UP · OIL 104° · GEARBOX 72°', '5a warm-up: in °F with the units on us', r.text);
+    // demo data: the line from its values, the latch untouched
+    st = {};
+    W(st, 0, 40, 22, { seq: 5 });
+    const before = JSON.stringify(st);
+    const dm = W(st, 1000, 90, 40, { seq: 5, demo: true }), dw = W(st, 2000, 95, 70, { seq: 5, demo: true });
+    ok(dm.text === 'WARM-UP · OIL 90° · GEARBOX 40°' && dw.text === '' && JSON.stringify(st) === before,
+        '5a warm-up: demo data: the line from its values, nothing latched or reset', dm.text + ' / ' + dw.text);
+    ok(smartTemps.WARM.oil === 80 && smartTemps.WARM.gearboxOil === 50 && smartTemps.HOT.gearboxOil === 120 && smartTemps.HOT.rearAxleTemp === 100 &&
+        smartTemps.HOT.chargeAirTemp === 60, '5a the limits in one place: oil 80, gearbox 50 (warm); gearbox 120, rear axle 100, charge air 60 (hot)', JSON.stringify([smartTemps.WARM, smartTemps.HOT]));
+    let threw = null;
+    try { W(null, 0, 40, 22, { seq: 1 }); W({}, 'x', 'y', {}, null); } catch (x) { threw = x; }
+    ok(!threw, '5a warm-up: odd input never throws', String(threw));
+}
+
+/** 5b. The engine (Track): the line in the strip, its colour, the gearbox asked; the hot cells. */
+async function warmEngine(engine) {
+    const X = await engine({}, {});
+    const hud = X.hud;
+    const lw = hud.shown.find((w) => w.id === 'warm_line'), rowIds = hud.shown.filter((w) => w.stripRow === 'l').map((w) => w.id);
+    ok(!!lw && lw.stripRow === 'l' && rowIds.indexOf('strip_time') >= 0 && !hud.shown.some((w) => w.id === 'cold_note'),
+        '5b Track: warm_line in the bottom strip\'s left row, no cold_note', rowIds.join(' '));
+    hud.setSlot('track', '5', 'lambda');
+    ok(hud.sensNeeds.gearboxOil === true, '5b Track: the gearbox oil is asked while the line shows, also with no cell showing it ("warmFrom")', JSON.stringify(hud.sensNeeds));
+    hud.setSlot('track', '5', null);
+    const gbox = (v) => { hud.sensVals = hud.sensVals || {}; hud.sensVals.gearboxOil = { v, at: Date.now(), staleMs: 30000 }; };
+    hud.driveSeq = 1;
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(40)); gbox(22);
+    await clock.tick(600);
+    let p = painted(hud, 'warm_line');
+    ok(p.text === 'WARM-UP · OIL 40° · GEARBOX 22°' && p.role === COLD5 && painted(hud, 'r1_val').role === COLD5, '5b Track: a cold start: the line, in the cold blue, as the OIL cell\'s 40°', JSON.stringify(p));
+    // one reading, one colour (the review's L-3): from 60 C the oil's number is the warming yellow, and so is the line;
+    // "smartTemps" off: both plain; the oil warm and the gearbox not: the line plain, as both numbers
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(65)); gbox(30);
+    await clock.tick(600);
+    const y65 = [painted(hud, 'warm_line'), painted(hud, 'r1_val')];
+    X.store.set('smartTemps', false);
+    await clock.tick(600);
+    const off65 = [painted(hud, 'warm_line').role, painted(hud, 'r1_val').role];
+    X.store.set('smartTemps', true);
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(85));
+    await clock.tick(600);
+    const w85 = [painted(hud, 'warm_line'), painted(hud, 'r1_val').role, painted(hud, 'r5_val').role];
+    ok(y65[0].text === 'WARM-UP · OIL 65° · GEARBOX 30°' && y65[0].role === 'warm' && y65[1].role === 'warm' && off65.join(' ') === 'fg fg' &&
+        w85[0].text === 'WARM-UP · OIL 85° · GEARBOX 30°' && w85[0].role === 'fg' && w85[1] === 'fg' && w85[2] === 'fg',
+        '5b Track: the line in the oil number\'s colour: 65 C the warming yellow as the OIL cell; "smartTemps" off both plain; oil 85 with the gearbox at 30: plain as both cells',
+        JSON.stringify([y65, off65, w85]));
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(82)); gbox(55);
+    await clock.tick(600);
+    p = painted(hud, 'warm_line');
+    ok(p.text === 'WARM' && p.role === 'fg', '5b Track: both warm: "WARM" in the theme\'s white', JSON.stringify(p));
+    await clock.tick(5000);
+    p = painted(hud, 'warm_line');
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(79));
+    await clock.tick(600);
+    const after = painted(hud, 'warm_line');
+    ok(p.text === '' && after.text === '', '5b Track: then nothing, and 79 C again brings nothing back', JSON.stringify([p, after]));
+    hud.driveSeq = 2;
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(35)); gbox(20);
+    await clock.tick(600);
+    p = painted(hud, 'warm_line');
+    ok(p.text === 'WARM-UP · OIL 35° · GEARBOX 20°', '5b Track: the next drive (driveSeq + 1): the line again', p.text);
+    X.store.set('units', 'us');
+    await clock.tick(600);
+    p = painted(hud, 'warm_line');
+    ok(p.text === 'WARM-UP · OIL 95° · GEARBOX 68°', '5b Track: °F with the units on us', p.text);
+    X.store.set('units', 'metric');
+    // the map window open: the line is in the strip under it, still drawn
+    const own = hud.setting.bind(hud);
+    hud.setting = (k) => (k === 'mapUp' ? true : own(k));
+    await clock.tick(600);
+    ok(painted(hud, 'warm_line').text === 'WARM-UP · OIL 35° · GEARBOX 20°', '5b Track: shown with the map window open too');
+    hud.setting = own;
+    // the coldNote token stays (HUD Redline's)
+    ok(typeof hud._token('coldNote') === 'string' && hud._token('coldNote') !== '{{coldNote}}', '5b the {{coldNote}} token is still there (the HUD\'s Redline uses it)');
+    // the gearbox cell's bar: blue under 50 C now (SLOT_ZONES lo = smart_temps WARM), red past 120 (HOT)
+    hud.setSlot('track', '5', 'lambda');
+    await clock.tick(1000);
+    const r5 = Array.from(hud.widgets.values()).find((x) => x.w.id === 'r5_bar'), sent = {};
+    const u0 = r5.c.uniform;
+    r5.c.uniform = function (ref, name, v, o) { if (ref === r5.ref) sent[name] = v; return u0.call(this, ref, name, v, o); };
+    hud.setSlot('track', '5', 'gearboxOil');
+    await clock.tick(1000);
+    const at = (sent.u_at || []).map((v) => Math.round(v * 1000) / 1000).join(',');
+    ok(at === '0.111,0.889', '5b Track: the gearbox cell\'s bar blue under 50 C, red from 120 C (the same limits as the line and the number)', at);
+    // hot cells: red always (smartTemps off too), 1 C back
+    X.store.set('smartTemps', false);
+    const hot = async (v) => { gbox(v); await clock.tick(400); return painted(hud, 'r5_val'); };
+    const h121 = await hot(121), h120 = await hot(120.5), h119 = await hot(119);
+    ok(h121.text === '121°' && h121.role === 'hot' && h120.role === 'hot' && h119.role === 'fg', '5b hot cells: the gearbox at 121 C red, 120.5 still (1 C back), 119 not; with "smartTemps" off too',
+        JSON.stringify([h121, h120, h119]));
+    const sv = (id, v) => { hud.sensVals[id] = { v, at: Date.now(), staleMs: 30000 }; };
+    sv('rearAxleTemp', 101); hud.setSlot('track', '4', 'chargeAirTemp'); sv('chargeAirTemp', 61);
+    await clock.tick(400);
+    const r6 = painted(hud, 'r6_val'), r4 = painted(hud, 'r4_val');
+    sv('rearAxleTemp', 99); sv('chargeAirTemp', 59);
+    await clock.tick(400);
+    const r6b = painted(hud, 'r6_val'), r4b = painted(hud, 'r4_val');
+    ok(r6.role === 'hot' && r4.role === 'hot' && r6b.role === 'fg' && r4b.role === 'fg', '5b hot cells: the rear axle drive over 100 C and the charge air over 60 C red, under not',
+        JSON.stringify([r6, r4, r6b, r4b]));
+    hud.setSlot('track', '4', null); hud.setSlot('track', '5', null);
+    X.store.set('smartTemps', true);
+    // demo data: the line by the demo's values, the drive's latch untouched
+    const latchOf = () => { const s5 = hud.warmSt; return JSON.stringify([s5.seq, s5.shown, s5.done, s5.warmAt]); };
+    X.store.set('demo', 'on');
+    await clock.tick(3000);
+    const latch = latchOf();
+    await clock.tick(3000);
+    const dl = painted(hud, 'warm_line').text;
+    const dLatch = latchOf();
+    X.store.set('demo', 'off');
+    await clock.tick(600);
+    ok(dLatch === latch && hud.car.data().demo !== true, '5b demo data: the warm-up latch untouched (the line from the demo\'s values: "' + dl + '")', latch + ' / ' + dLatch);
+    hud.stop();
+}
+
+/** 5c. The shift lights by the engine's own limit (shift_score.js _ownPoint, EngineMax). */
+async function engineLimit(engine) {
+    const car = { onSample() {}, data: () => ({}) };
+    let em = null;
+    const score = new ShiftScore(car, () => ({ redline: 7000, shiftBefore: 300, coldGuard: true, mode: null, engineMax: em }), { info() {} });
+    const at = (oil, e) => { em = e; return score.shiftPoint(oil); };
+    ok(at(30, null).rpm === 4500 && at(30, null).cold === true, '5c no limit from the engine: 4500 rpm at 30 C (the guess, as before)', JSON.stringify(at(30, null)));
+    ok(at(30, { rpm: 6500, proven: false }).rpm === 4500, '5c a limit of 6500 not proven: no change (it may only lower the guess)', JSON.stringify(at(30, { rpm: 6500, proven: false })));
+    ok(at(50, null).rpm === 5400 && at(50, { rpm: 4800, proven: false }).rpm === 4500, '5c a limit of 4800 not proven, oil 50 C: the lower of the guess (5400) and 4800 - 300', JSON.stringify(at(50, { rpm: 4800, proven: false })));
+    ok(at(30, { rpm: 4800, proven: true, warm: 6500 }).rpm === 4500 && at(70, { rpm: 4800, proven: true, warm: 6500 }).rpm === 4500,
+        '5c proven and lowered now (4800 against a warm 6500): the limit less shiftBefore (4500), whatever the guess says', JSON.stringify(at(70, { rpm: 4800, proven: true, warm: 6500 })));
+    const hi = at(30, { rpm: 7200, proven: true, warm: 7500 });
+    ok(hi.rpm === 6700 && hi.cold === false, '5c proven, 7200 against a warm 7500: never over the warm shift point (6700)', JSON.stringify(hi));
+    // a "proven" that is wrong (the review's C-8): the limit at its warm maximum on a cold engine, or not known how far
+    // under it: only ever the lower of the guess and the limit, never the guard switched off
+    const same = at(35, { rpm: 6500, proven: true, warm: 6500 }), near = at(35, { rpm: 6300, proven: true, warm: 6500 }), unk = at(30, { rpm: 7500, proven: true });
+    ok(same.rpm === 4700 && same.cold === true && near.rpm === 4700 && near.cold === true && unk.rpm === 4500 && unk.cold === true,
+        '5c proven, but the limit not lowered now (6500 or 6300 against a warm 6500 at 35 C, 7500 with no warm one known): the guess (4700 / 4500), still cold', JSON.stringify([same, near, unk]));
+    ok(at(30, { rpm: 2900, proven: true }).rpm === 4500 && at(30, { rpm: 7600, proven: true }).rpm === 4500 && at(90, { rpm: 4800, proven: true }).rpm === 6700,
+        '5c a limit outside 3000..7500: the guess; warm oil: the normal point');
+    const dir = fs.mkdtempSync(path.join(TMP, 'data', 'em')), file = path.join(dir, 'engine_max.json'), lines = [];
+    const log = { info: (s) => lines.push(s) };
+    let E = new ShiftScore.EngineMax(file, log);
+    ok(E.now(4800, 1).proven === true && E.now(4800, 2).proven === true && E.now(4800, 0).proven === false, '5c red 1 or 2 now: proven at once');
+    E.feed(6500, 0, 90);
+    E.feed(6400, 0, 40, true);
+    const notYet = E.proven;
+    E.feed(6000, 0, 40, false); E.feed(6000, 1, 40, false); E.feed(6000, 2, 40);
+    const standing = E.proven;
+    E.feed(6200, 0, 40, true);
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    ok(!notYet && !standing && E.proven && j.proven === true && j.warm === 6500 && lines.filter((l) => /^engine limit: lowered when cold/.test(l)).length === 1,
+        '5c learned: 250 rpm or more under the warm maximum with the oil cold, moving, proves it (standing, or red 1 / 2 standing, teaches nothing); kept in engine_max.json, one log line',
+        JSON.stringify(j) + ' ' + JSON.stringify(lines));
+    ok(JSON.stringify(E.now(6500, 0)) === JSON.stringify({ rpm: 6500, proven: true, warm: 6500 }), '5c now(): the limit, proven, and the warm maximum for the guard', JSON.stringify(E.now(6500, 0)));
+    E = new ShiftScore.EngineMax(file, log);
+    ok(E.proven && E.warm === 6500, '5c engine_max.json read back at the next start');
+    fs.writeFileSync(file, '{"proven": tr');
+    let threw = null;
+    try { E = new ShiftScore.EngineMax(file, log); E.feed(5000, 'x', null); E.feed(6000, 1, 30, true); } catch (x) { threw = x; }
+    ok(!threw && E.proven === true && JSON.parse(fs.readFileSync(file, 'utf8')).proven === true, '5c a broken engine_max.json: as none, no throw, written anew', String(threw));
+    // the engine: DataPowerTrain2CRC with red 1 at a cold start: the lights at the engine's own limit; learned only once
+    // the car moves (standing in P: nothing kept)
+    const X = await engine({}, {});
+    const emFile = path.join(X.hud.ctx.dataDir, 'engine_max.json');
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(30));
+    X.hud.car.live.stage = 'P'; X.hud.car.live.speed = 0;
+    X.feed(VI5, 'DataPowerTrain2CRC', { rPMEngineMaximumAllowed: 96, reductionDownControlRPMDrive2: 1 });
+    await clock.tick(200);
+    const sp0 = X.hud._shift(), parked = fs.existsSync(emFile) && JSON.parse(fs.readFileSync(emFile, 'utf8')).proven === true;
+    X.store.set('demo', 'on');
+    await clock.tick(300);
+    ok(X.hud.score.opts().engineMax === null, '5c demo data: no engine limit used');
+    X.store.set('demo', 'off');
+    await clock.tick(300);
+    X.hud.car.live.stage = 'D'; X.hud.car.live.gear = 2; X.hud.car.live.speed = 30;
+    X.feed(VI5, 'DataPowerTrain2CRC', { rPMEngineMaximumAllowed: 96, reductionDownControlRPMDrive2: 1 });
+    await clock.tick(200);
+    const sp = X.hud._shift();
+    ok(sp0.rpm === 4500 && !parked && sp.rpm === 4500 && sp.cold === true && X.log.lines.some((l) => /^info engine limit: lowered when cold/.test(l)) &&
+        JSON.parse(fs.readFileSync(emFile, 'utf8')).proven === true,
+        '5c the engine (Track): 4800 rpm with the cut-off lowered at 30 C: the lights at 4500; in P nothing learned, moving in D logged and kept', JSON.stringify([sp0, parked, sp]));
+    X.hud.stop();
+}
+
+/** 5d. The tyres against BMW's target (tyres.js; Track's t*_p). */
+async function tyreChecks(engine) {
+    const T5 = tyresJs;
+    ok(Math.abs(T5.p20(2.2, -5) - 2.4996) < 0.001 && Math.abs(T5.p20(2.7, 40) - 2.4629) < 0.001 && Math.abs(T5.p20(2.5, 20) - 2.5) < 1e-9,
+        '5d p20: 2.2 bar at -5 C is 2.50 at 20 C, 2.7 at 40 C is 2.46', [T5.p20(2.2, -5), T5.p20(2.7, 40)].map((v) => v.toFixed(4)).join(' '));
+    const w = new T5.Watch({});
+    ok(w.tone('FL', null, 2.0, 20, 'fg') === 'fg' && w.tone('FL', 2.5, null, 20, 'fg') === 'fg', '5d no target or no pressure: the widget\'s own colour');
+    const tn = (def) => { const x = new T5.Watch({}); const r = x.tone('FL', 2.5, 2.5 - def, 20, 'fg'); return Array.isArray(r) ? r.join(',') : r; };
+    ok(tn(0.1) === 'fg' && tn(0.2) === AMBER5 && tn(0.3) === 'hot', '5d 0.1 / 0.2 / 0.3 bar under the target: white / amber / red', [tn(0.1), tn(0.2), tn(0.3)].join(' '));
+    const h = new T5.Watch({}), seq = [0.3, 0.27, 0.24, 0.12, 0.09, 0.14, 0.16].map((d) => { const r = h.tone('RR', 2.5, 2.5 - d, 20, 'fg'); return Array.isArray(r) ? 'amber' : r === 'hot' ? 'red' : 'white'; });
+    ok(seq.join(' ') === 'red red amber amber white white amber', '5d hysteresis: each colour goes 0.05 bar under where it came (0.30 red .. 0.25, 0.15 amber .. 0.10)', seq.join(' '));
+    ok(new T5.Watch({}).tone('FL', 2.5, 2.2, -5, 'fg') === 'fg', '5d a cold morning: 2.2 bar at -5 C against 2.5: white (2.50 at 20 C)');
+    ok(new T5.Watch({}).tone('FL', 2.7, 2.7, 40, 'fg') === 'fg', '5d a hot tyre: 2.7 bar at 40 C against 2.7: white (the target may allow for the heat)');
+    ok(T5.shortfall(2.5, 2.2, -5, null) < 0.01 && Math.abs(T5.shortfall(2.5, 2.2, -5, 'hot') - 0.3) < 1e-9 && T5.shortfall(2.7, 2.7, 40, 'cold') > 0.2 &&
+        T5.shortfall(2.5, 2.2, null, null) === null && Math.abs(T5.shortfall(2.5, 2.2, null, 'hot') - 0.3) < 1e-9,
+        '5d the shortfall: the smaller of the two while the target\'s mode is unknown, either one when it is known; no temperature: only a "hot" target compares');
+    // the mode learns itself and is kept
+    const dir = fs.mkdtempSync(path.join(TMP, 'data', 'ty')), file = path.join(dir, 'tyre_target.json'), lines = [];
+    const log = { info: (s) => lines.push(s) };
+    let L = new T5.Watch({ file, log });
+    const c = (t, tgt) => ({ FL: { t, tgt, p: 2.5 }, FR: {}, RL: {}, RR: {} });
+    L.tick(0, { seq: 1, corners: c(10, 2.7) }); L.tick(1000, { seq: 1, corners: c(20, 2.75) });
+    const mid = L.mode;
+    L.tick(2000, { seq: 1, corners: c(26, 2.8) });
+    ok(mid === null && L.mode === 'hot' && JSON.parse(fs.readFileSync(file, 'utf8')).mode === 'hot' && lines.filter((l) => /follow the tyre temperature/.test(l)).length === 1,
+        '5d the target 0.1 bar higher with the tyre 16 C warmer: it follows the temperature (kept, one log line)', JSON.stringify(lines));
+    ok(new T5.Watch({ file, log }).mode === 'hot', '5d tyre_target.json read back at the next start');
+    L = new T5.Watch({ file, log });
+    L.tick(0, { seq: 7, corners: c(5, 2.5) }); L.tick(5000, { seq: 7, corners: c(21, 2.5) });
+    ok(L.mode === 'cold' && JSON.parse(fs.readFileSync(file, 'utf8')).mode === 'cold', '5d the target the same with the tyre 16 C warmer: a cold target');
+    L.tick(6000, { seq: 7, demo: true, corners: c(40, 3.0) });
+    ok(L.mode === 'cold', '5d demo data teaches nothing');
+    fs.writeFileSync(file, '{"mode": "ho');
+    let threw = null;
+    try { L = new T5.Watch({ file, log }); L.tick(0, null); L.tick(1, { corners: { FL: 'x' } }); L.tone('FL', 'a', {}, null, 'fg'); } catch (x) { threw = x; }
+    ok(!threw && L.mode === null, '5d a broken tyre_target.json: as none, no throw', String(threw));
+    const app = JSON.parse(fs.readFileSync(path.join(APP, 'app.json'), 'utf8')), tp = app.signals['de.bmw.infotainment.vehicle.TPMS'];
+    ok(tp && tp.statusTargetTyrePressure === 'rs' && /_optional/.test(Object.keys(tp).join(' ')) && /target/.test(tp._optional) && (app.shared || []).indexOf('tyres.js') >= 0,
+        '5d app.json: TPMS statusTargetTyrePressure (optional, said why), tyres.js shipped', JSON.stringify(tp));
+    // the engine: bar, psi and kPa from the car, °F temperatures
+    const X = await engine({}, {});
+    const hud = X.hud;
+    const corners = (k, vals) => { const o = {}; ['FL', 'FR', 'RL', 'RR'].forEach((c2, i) => { o[k + c2 + 'H'] = vals[i]; }); return o; };
+    X.feed(TPMS5, 'statusTyreTemperature', corners('actualValueTemperatureTyre', [60, 60, 60, 60]));     // 20 C
+    X.feed(TPMS5, 'statusTyrePressure', corners('actualValuePressureTyre', [25, 23, 22, 24]));          // 2.5 2.3 2.2 2.4 bar
+    await clock.tick(400);
+    const roles = () => ['FL', 'FR', 'RL', 'RR'].map((k) => { const r = painted(hud, 't' + k + '_p').role; return r === AMBER5 ? 'amber' : r === 'hot' ? 'red' : r; }).join(' ');
+    const noTgt = roles();
+    X.feed(TPMS5, 'statusTargetTyrePressure', corners('targetPressureTyre', [25, 25, 25, 25]));
+    await clock.tick(400);
+    ok(noTgt === 'fg fg fg fg' && roles() === 'fg amber red fg', '5d Track: no target: white; target 2.5 bar: 2.5 white, 2.3 amber, 2.2 red, 2.4 white', noTgt + ' / ' + roles());
+    // at night (the night colours on) the amber dims as the theme's warm: never brighter than the dimmed white (L-4)
+    const nd = hud._nightDim;
+    hud._nightDim = () => true;
+    hud._rebuild();
+    await clock.tick(400);
+    const lin = (c) => [0.2126, 0.7152, 0.0722].reduce((a, k, i) => a + k * Math.pow(c[i] / 255, 2.2), 0);
+    const nightRoles = ['FL', 'FR', 'RL', 'RR'].map((k) => painted(hud, 't' + k + '_p').role), amberN = nightRoles[1].split(',').map(Number);
+    ok(hud.nightOn === true && nightRoles.join(' ') === 'fg 191,132,0,255 hot fg' && lin(amberN) <= lin(hud.theme.fg) && hud.theme.fg[0] < 200,
+        '5d Track at night: the amber tyre at 191,132,0 (as the theme\'s warm), not brighter than the dimmed white; red stays the theme\'s', nightRoles.join(' ') + ' fg ' + hud.theme.fg.join(','));
+    hud._nightDim = nd;
+    hud._rebuild();
+    await clock.tick(400);
+    ok(roles() === 'fg amber red fg', '5d Track by day again: the amber at full', roles());
+    ok(X.log.lines.filter((l) => /tyre targets: FL 2\.50 FR 2\.50 RL 2\.50 RR 2\.50 bar \(tyres 20 20 20 20 C\)/.test(l)).length === 1, '5d the target logged once with the tyres\' temperatures');
+    X.feed(VEH5, 'statusNewCurrentUnitsStatusExt', { unitOfMeasurementAirPressure: 3, unitOfMeasurementTemperature: 2 });   // psi, F
+    X.feed(TPMS5, 'statusTyreTemperature', corners('actualValueTemperatureTyre', [108, 108, 108, 108]));   // 68 F = 20 C
+    X.feed(TPMS5, 'statusTyrePressure', corners('actualValuePressureTyre', [363, 333, 319, 348]));        // psi x 10
+    X.feed(TPMS5, 'statusTargetTyrePressure', corners('targetPressureTyre', [363, 363, 363, 363]));
+    await clock.tick(400);
+    const psi = roles();
+    X.feed(VEH5, 'statusNewCurrentUnitsStatusExt', { unitOfMeasurementAirPressure: 2, unitOfMeasurementTemperature: 1 });   // kPa, C
+    X.feed(TPMS5, 'statusTyreTemperature', corners('actualValueTemperatureTyre', [60, 60, 60, 60]));
+    X.feed(TPMS5, 'statusTyrePressure', corners('actualValuePressureTyre', [2500, 2300, 2200, 2400]));
+    X.feed(TPMS5, 'statusTargetTyrePressure', corners('targetPressureTyre', [2500, 2500, 2500, 2500]));
+    await clock.tick(400);
+    ok(psi === 'fg amber red fg' && roles() === 'fg amber red fg', '5d Track: the same in psi with °F, and in kPa', psi + ' / ' + roles());
+    X.feed(TPMS5, 'statusTargetTyrePressure', corners('targetPressureTyre', [65535, 9000, 50, null]));
+    await clock.tick(400);
+    ok(roles() === 'fg fg fg fg' && Object.keys(hud.tyres.tgt).every((k) => hud.tyres.tgt[k] === null), '5d a target outside 1..6 bar or none: none, white', JSON.stringify(hud.tyres.tgt));
+    hud.stop();
+}
+
+/** I1. The real drive (DriveSpan on the car's rpm) and the warm-up line: one line a drive, again after a night's sleep. */
+async function crossDriveWarm(engine) {
+    let wallShift = 0, slept = 0;
+    const X = await engine({}, {}, (hud) => {
+        // the head unit's sleep as DriveSpan sees it: Date.now() and /proc/uptime move on, process.hrtime stands
+        hud.drive.now = () => Date.now() + wallShift;
+        hud.drive.uptime = () => (Date.now() - REAL_NOW + slept) / 1000 + 1000;
+    });
+    const hud = X.hud;
+    const rpm = (r) => X.feed(CDS5, 'statusEngineSpeed2', { actualValueRPMEngineCrankshaft: Math.round(r / 0.25) });
+    const gbox = (v) => { hud.sensVals = hud.sensVals || {}; hud.sensVals.gearboxOil = { v, at: Date.now(), staleMs: 30000 }; };
+    const run = async (ms, r) => { for (let t = 0; t < ms; t += 500) { rpm(r); await clock.tick(500); } };
+    const drives = () => X.log.lines.filter((l) => /drive (started|ended)/.test(l)).length;
+    // the car cold, before the engine starts
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(30)); gbox(18);
+    await clock.tick(600);
+    const seq0 = hud.driveSeq;
+    await run(3000, 800);
+    let p = painted(hud, 'warm_line');
+    ok(seq0 === 0 && hud.driveSeq === 1 && hud.drive.on && p.text === 'WARM-UP · OIL 30° · GEARBOX 18°' && p.role === COLD5,
+        'I1 the engine starts (rpm 800): a drive (driveSeq 0 -> 1), the warm-up line in blue', JSON.stringify([seq0, hud.driveSeq, p]));
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(85)); gbox(55);
+    await run(1000, 2000);
+    const warm = painted(hud, 'warm_line').text;
+    await run(6000, 2000);
+    const after = painted(hud, 'warm_line').text;
+    ok(warm === 'WARM' && after === '', 'I1 both warm: "WARM" once, then nothing', warm + ' / ' + after);
+    // parked, the engine off; 30 s later the head unit sleeps 8 h
+    rpm(0);
+    await clock.tick(30000);
+    wallShift += 8 * 3600000; slept += 8 * 3600000;
+    await clock.tick(2000);
+    ok(!hud.drive.on && hud.driveSeq === 1 && X.log.lines.some((l) => /drive ended \(sleep\)/.test(l)), 'I1 an 8 h sleep (the wall clock and /proc/uptime jump): the drive ended (sleep)',
+        X.log.lines.filter((l) => /drive /.test(l)).join(' | '));
+    // the next morning: the car cold again, the ignition on (the values come), the engine not started yet
+    X.feed(CDS5, 'statusEngineTemperature', oilRaw(25)); gbox(15);
+    await clock.tick(600);
+    const before = painted(hud, 'warm_line').text;
+    await run(3000, 800);
+    p = painted(hud, 'warm_line');
+    ok(before === '' && hud.driveSeq === 2 && hud.drive.on && p.text === 'WARM-UP · OIL 25° · GEARBOX 15°' && p.role === COLD5 && drives() === 3,
+        'I1 the next drive: nothing before the engine starts (the last drive\'s latch), then the line again (driveSeq 2)', JSON.stringify([before, hud.driveSeq, p, drives()]));
+    ok(!X.log.lines.some((l) => /^error /.test(l)), 'I1 no errors logged', X.log.lines.filter((l) => /^error /.test(l)).slice(0, 2).join(' | '));
+    hud.stop();
 }
 
 (async () => {
@@ -408,12 +782,12 @@ async function pollOnce(id, table, opts) {
         ok(T('gearboxOil') === '50' && T('oilPressure') === '3.5' && T('fuelRail') === '200' && T('boostTarget') === '1.29' && T('rearTorque') === '500' &&
             T('batteryVoltage') === '14.3' && T('knockRetard') === '1.5' && T('brakePressure') === '0' && T('exhaustTemp') === '650' && T('oilLevel') === '1.1',
             'tokens in metric units', ['gearboxOil', 'oilPressure', 'fuelRail', 'boostTarget', 'rearTorque', 'batteryVoltage', 'knockRetard', 'brakePressure', 'exhaustTemp', 'oilLevel'].map((k) => k + ' ' + T(k)).join(', '));
-        X.store.set('tempUnits', 'f'); X.store.set('pressureUnits', 'psi'); X.store.set('units', 'us');
+        X.store.set('units', 'us');
         ok(T('gearboxOil') === '122' && T('oilPressure') === '51' && T('fuelRail') === '2901' && T('boostTarget') === '18.7' && T('rearTorque') === '369',
             'tokens in °F, psi and lb-ft', ['gearboxOil', 'oilPressure', 'fuelRail', 'boostTarget', 'rearTorque'].map((k) => k + ' ' + T(k)).join(', '));
         const us = (id) => hud.sensorUnit(sensors.get(id));
         ok(us('gearboxOil') === '°F' && us('oilPressure') === 'PSI' && us('rearTorque') === 'LB-FT' && us('batteryVoltage') === 'V', 'units follow the settings', ['gearboxOil', 'oilPressure', 'rearTorque', 'batteryVoltage'].map(us).join(' '));
-        X.store.set('tempUnits', 'c'); X.store.set('pressureUnits', 'bar'); X.store.set('units', 'metric');
+        X.store.set('units', 'metric');
         await clock.tick(60000);
         ok(['oilPressure', 'fuelRail', 'boostTarget', 'batteryVoltage', 'knockRetard', 'exhaustTemp'].every((k) => T(k) === '--'), 'a value not asked again goes stale: a dash');
         hud.stop();
@@ -686,7 +1060,7 @@ async function pollOnce(id, table, opts) {
         {
             // the real recorder: its set asked only while its gate is open (a trip, the engine turning, no switch-off)
             let rec = null;
-            const X = await engine({ recOn: true, timeZone: 0 }, {}, (hud, o) => {
+            const X = await engine({ recOn: true }, {}, (hud, o) => {
                 rec = new TripRecorder({ hub: o.signals, settings: o.store, log: quiet(), dataDir: fs.mkdtempSync(path.join(TMP, 'data', 'r')), spec: { version: '0.29.0' }, Uploader: null });
                 hud.recHooks = rec.hooks();
             });
@@ -817,6 +1191,11 @@ async function pollOnce(id, table, opts) {
             ['oilPressure', 'fuelRail', 'boostTarget', 'brakePressure'].every((id) => sensors.get(id).unit.kind === 'pressure'), 'temperatures and pressures follow their units settings');
     }
     await recorderHooks();
+    warmLineUnit();
+    await warmEngine(engine);
+    await engineLimit(engine);
+    await tyreChecks(engine);
+    await crossDriveWarm(engine);
     ok(!problems.length, 'no exceptions', problems.slice(0, 3).join(' | '));
     console.log('\n' + passed + ' ok, ' + failed + ' failed');
     process.exit(failed ? 1 : 0);

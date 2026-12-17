@@ -30,6 +30,8 @@
  * The BMW warnings demo (alerts_demo.js, the page's "Show BMW warnings") sets alerts.demo: now() gives its notification
  * only while the car has none of its own, and a real warning or a fresh Check Control message stops it at once. The
  * demo touches nothing here: no names read or kept, no timers, nothing logged as a BMW warning.
+ * Our own notes (0.30.0, the tyre card: tyres.js) come last: alerts.own, a function giving a note or null, is asked only
+ * while neither the car nor the demo has one, and like the demo only while the setting is on (one box, one switch).
  * BmwAlerts.ccNote(n, nm, more): a Check Control notification (the real path's and the demo's).
  */
 
@@ -127,18 +129,20 @@ class BmwAlerts {
         this.ccSeen = false;       // statusMenuCCMessage came at all
         this.raw = 0;              // raw values logged so far
         this.demo = null;          // the BMW warnings demo (alerts_demo.js) while one is made: it sets this itself
+        this.own = null;           // our own note, last (0.30.0: hud.js sets the tyre card's, tyres.js): () => note or null
     }
 
     _on() { return this.o.enabled() !== false; }
     /** "BMW warnings inside the theme" is on. */
     enabled() { return this._on(); }
 
-    /** The notification showing now, or null: the car's own first, the demo's (alerts.demo) only while it has none. */
+    /** The notification showing now, or null: the car's own first, the demo's (alerts.demo) only while it has none, then ours. */
     now() {
         if (!this._on()) return null;
         const r = this._real();
         if (r) return r;
-        return this.demo && this.demo.playing() ? this.demo.note() : null;
+        if (this.demo && this.demo.playing()) return this.demo.note();
+        try { return typeof this.own === 'function' ? this.own() || null : null; } catch (e) { return null; }
     }
 
     /** The car's own notification now (never the demo's), or null. */

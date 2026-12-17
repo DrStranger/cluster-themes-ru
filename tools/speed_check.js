@@ -17,6 +17,18 @@
  *      speed that stops coming while the rpm comes shows "--" after 1.5 s (and a standstill never does), a hard pull, a
  *      sudden lift and gear changes that drop the pull for 80-200 ms: the number is the sample's (no lead), never goes
  *      back while the car speeds up and never stands over the car's top speed; the demo drive shows its own speed as is.
+ *   4. THIS TRIP (0.30.0: it added up the drives of a day, the engines living through the head unit's sleeps): one drive
+ *      as the trip recorder counts one (vehicle_state.js DriveSpan). The virtual clock moves the wall clock apart from
+ *      process.hrtime for a sleep (S3: Date.now() and /proc/uptime go on, the monotonic clock stands) and a clock set:
+ *      60 km/h for 10 min is 10.0 km in 0:10; an 8 h sleep, then 30 km/h for 10 min: 5.0, 0:10, AVG 30 (the last
+ *      drive's numbers stay until the next one starts); a clock set back an hour while driving takes nothing away;
+ *      the demo data starts no drive; driveSeq counts the drives; the G-meter's bests go back to 0 with a new drive.
+ *   4b. The HUD's engine on Daily 480x240: its arrival row drawn as much of the cluster's text as fits ("dropTail":
+ *      ARRIVE and the hour kept, whole parts dropped from the end).
+ *   5. The car's clock (0.30.0, shared/car_clock.js as ctx.clock): without one, or before the car has said its time,
+ *      {{time}} is "--:--" and {{ampm}} empty (never the head unit's UTC as local), the date UTC's; with the car's +60
+ *      the local time and date (over midnight), 12 h with AM / PM; the night colours' place from the clock; every
+ *      font a {{time}} widget uses (every layout, both displays) has "-" and ":".
  * It loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel is
  * apps/cat_clusters/panel), as tools/page_check.js does; data goes to a temporary folder. Node 8 or later.
  */
@@ -36,6 +48,9 @@ const VERBOSE = process.argv.indexOf('--verbose') >= 0;
 
 const REAL_NOW = Date.now();
 let now = REAL_NOW;
+// the wall clock apart from the steady one (section 4): a sleep (S3) moves Date.now() and /proc/uptime, not hrtime
+let wallShift = 0, slept = 0;
+const fakeUptime = () => (now - REAL_NOW + slept) / 1000 + 1000;
 const clock = (() => {
     let seq = 0;
     const q = new Map();
@@ -57,7 +72,7 @@ const clock = (() => {
     global.setInterval = (fn, ms, ...a) => add(fn, ms, a, true);
     global.clearTimeout = clear;
     global.clearInterval = clear;
-    Date.now = () => now;
+    Date.now = () => now + wallShift;
     const hr0 = process.hrtime;
     process.hrtime = (prev) => {
         const ms = now - REAL_NOW + 1e6, s = Math.floor(ms / 1000), ns = Math.round((ms - s * 1000) * 1e6);
@@ -232,21 +247,25 @@ ClusterRender.prototype._write = function () { /* the messages themselves are no
 
 const CDS = 'de.bmw.infotainment.vehicle.CDS', V2 = 'de.bmw.infotainment.vehicle.Vehicle2', VI = 'de.bmw.infrastructure.VehicleInformation';
 
-/** The cluster engine as main.js makes it (its own settings view, data folder, config block), started on Track. */
-async function engine(values) {
+/** The cluster engine as main.js makes it (its own settings view, data folder, config block), started on Track.
+ *  extra: { clock } the car's clock (car_clock.js) main.js hands every engine; none by default; { hud: true } the HUD's
+ *  engine instead (480x240: Daily). */
+async function engine(values, extra) {
     const SettingsView = require(path.join(SHARED, 'settings_view.js'));
-    const store = new Store(APP_JSON.settings, Object.assign({ c_hudLayout: 'track', c_on: true, demo: 'off' }, values || {}));
-    const e = ENGINES.cluster;
+    const isHud = !!(extra && extra.hud);
+    const store = new Store(APP_JSON.settings, Object.assign(isHud ? { h_hudLayout: 'daily', h_on: true, demo: 'off' } : { c_hudLayout: 'track', c_on: true, demo: 'off' }, values || {}));
+    const e = isHud ? ENGINES.hud : ENGINES.cluster;
     const settings = new SettingsView(store, { prefix: e.prefix, own: e.own, shared: SHARED_KEYS });
     const all = APP_JSON.config || {}, config = {};
     Object.keys(all).forEach((k) => { if (!ENGINES[k]) config[k] = all[k]; });
-    Object.assign(config, all.cluster);
+    Object.assign(config, isHud ? all.hud : all.cluster);
     const dir = fs.mkdtempSync(path.join(TMP, 'data', 'c'));
     const signals = fakeSignals();
     const logs = [];
     const log = {};
     ['info', 'warn', 'error', 'debug'].forEach((l) => { log[l] = (...a) => { logs.push(l + ' ' + a.join(' ')); if (l === 'error') problems.push(a.join(' ')); }; });
-    const hud = new HudApp({ log, settings, signals, spec: Object.assign({}, APP_JSON, { id: e.hello, config }), dataDir: dir });
+    const hud = new HudApp({ log, settings, signals, spec: Object.assign({}, APP_JSON, { id: e.hello, config }), dataDir: dir, clock: (extra && extra.clock) || null });
+    if (hud.drive) hud.drive.uptime = fakeUptime;       // THIS TRIP's sleep watch: this clock's /proc/uptime
     hud.start();
     await clock.tick(500);
     const paints = [];
@@ -459,6 +478,124 @@ async function drive(E, n, fn, opts) {
     ok(D.paints.length > 20 && D.paints.length <= 9000 / S.SPEED_TEXT_MS + 1, 'demo data (20 Hz): the number paints as the demo drives, at most every ' + S.SPEED_TEXT_MS + ' ms',
         D.paints.length + ' paints in 9 s');
     D.stop();
+
+    /* ---------------- 4. THIS TRIP: one drive ---------------- */
+    {
+        const T = await engine();
+        const h = T.hud, tok = (k) => h._token(k);
+        gear(T, 3);
+        const seq0 = h.driveSeq;
+        await drive(T, 6000, () => 60);                               // 10 min at 60 km/h
+        ok(tok('tripKm') === '10.0' && tok('tripTime') === '0:10' && tok('avgSpeed') === '60', 'THIS TRIP: 60 km/h for 10 min is 10.0 km in 0:10, AVG 60',
+            [tok('tripKm'), tok('tripTime'), tok('avgSpeed')].join(' '));
+        ok(h.driveSeq === seq0 + 1 && seq0 === 0 && h.drive.on, 'THIS TRIP: the drive started once (driveSeq 0 -> 1)', seq0 + ' -> ' + h.driveSeq);
+        // parked: the engine off, nothing sent; 30 s later the head unit sleeps for 8 h (S3)
+        await drive(T, 20, (i) => Math.max(0, 50 - 3 * i));
+        speed(T, 0); rpm(T, 0);
+        await clock.tick(30000);
+        h.gBest.total = 1.1; h.gBest.left = 0.9;
+        wallShift += 8 * 3600000; slept += 8 * 3600000;
+        await clock.tick(2000);
+        const after = [tok('tripKm'), tok('tripTime')].join(' ');
+        ok(!h.drive.on && h.driveSeq === 1 && /^10\.[01] 0:10$/.test(after) && T.logs.some((l) => /drive ended \(sleep\)/.test(l)),
+            'THIS TRIP: the head unit slept 8 h: the drive ended (sleep), its numbers stay until the next one', after + ' · ' + T.logs.filter((l) => /drive /.test(l)).join(' | '));
+        await drive(T, 6000, () => 30);                               // the next drive: 10 min at 30 km/h
+        ok(tok('tripKm') === '5.0' && tok('tripTime') === '0:10' && tok('avgSpeed') === '30', 'THIS TRIP: then 30 km/h for 10 min: 5.0 km in 0:10, AVG 30 (one drive, not 15)',
+            [tok('tripKm'), tok('tripTime'), tok('avgSpeed')].join(' '));
+        ok(h.driveSeq === 2 && h.gBest.total < 1 && h.gBest.left === 0, 'THIS TRIP: driveSeq 2, the G-meter\'s bests ("this drive") back to 0 at the new drive', h.driveSeq + ' ' + JSON.stringify(h.gBest));
+        // the wall clock set back an hour at 50 km/h: the trip only grows (the monotonic clock times it)
+        await drive(T, 50, () => 50);
+        const km0 = h.tripKm;
+        wallShift -= 3600000;
+        let least = Infinity;
+        for (let i = 0; i < 100; i++) { await drive(T, 1, () => 50); least = Math.min(least, h.tripKm - km0); }
+        ok(least >= 0 && h.tripKm - km0 > 0.12 && h.tripKm - km0 < 0.15 && h.driveSeq === 2 && h.drive.on, 'THIS TRIP: the wall clock set back 1 h at 50 km/h: no drop, 10 s more of driving, the same drive',
+            (h.tripKm - km0).toFixed(3) + ' km, least ' + least.toFixed(3));
+        // a monotonic clock that steps back (a glitch): never a negative step
+        h.tripT = h.drive.mono() + 60000;
+        const km1 = h.tripKm;
+        await drive(T, 1, () => 50);
+        ok(h.tripKm >= km1, 'THIS TRIP: a step back of the steady clock takes nothing away', (h.tripKm - km1).toFixed(4));
+        ok(!problems.length, 'THIS TRIP: no errors logged', problems.slice(0, 3).join(' | '));
+        T.stop();
+        // the demo data ("demo" on) while the car is parked, sending 0 rpm and 0 km/h: no drive starts
+        const M = await engine({ demo: 'on' });
+        for (let i = 0; i < 120; i++) { speed(M, 0); rpm(M, 0); await flush(); await clock.tick(100); }
+        const md = M.hud.car.data();
+        ok(md.demo === true && md.speed > 5 && M.hud.driveSeq === 0 && M.hud.tripKm === 0 && !M.hud.drive.on,
+            'THIS TRIP: the demo data driving (' + Math.round(md.speed) + ' km/h) while the car sends 0 rpm: no drive, nothing counted', M.hud.driveSeq + ' ' + M.hud.tripKm);
+        M.stop();
+    }
+
+    /* ---------------- 4b. the HUD's arrival as drawn (Daily 480x240, "dropTail") ---------------- */
+    {
+        const H = await engine({}, { hud: true });
+        for (let i = 0; i < 20 && H.hud.activeName !== 'daily'; i++) await clock.tick(200);
+        let eta = 'ARRIVE 10:13 AM · 11 H 05 · 1050 KM';
+        const t0 = H.hud._token.bind(H.hud);
+        H.hud._token = (t) => (t === 'eta' ? eta : t0(t));
+        const drawn = [], dt0 = H.hud.text.drawText;
+        H.hud.text.drawText = function (bw, bh, str, o) { if (bw === 200 && bh === 20) drawn.push(str); return dt0.apply(this, arguments); };
+        const x = H.hud.widgets.get('eta');
+        const draw = async (v) => { eta = v; if (x) x.last = null; await clock.tick(1200); return drawn[drawn.length - 1]; };
+        const a = await draw('ARRIVE 10:13 AM · 11 H 05 · 1050 KM'), b = await draw('ARRIVE 18:42 · 23 MIN · 12 KM'), c = await draw('17 MIN · 12 KM');
+        ok(H.hud.activeName === 'daily' && !!x && a === 'ARRIVE 10:13 AM' && b === 'ARRIVE 18:42 · 23 MIN' && c === '17 MIN · 12 KM',
+            'HUD Daily 480x240: the arrival as drawn: ARRIVE and the whole hour kept, the parts that do not fit dropped from the end ("dropTail"; 10:13 AM on an 11 h route not cut to ":13 AM")',
+            [H.hud.activeName, a, b, c].join(' | '));
+        H.stop();
+    }
+
+    /* ---------------- 5. the car's clock ---------------- */
+    {
+        const CarClock = require(path.join(SHARED, 'car_clock.js'));
+        const hooks = {};
+        const hub = { watch: (iface, inst, h) => { Object.assign(hooks, h); return Promise.resolve({}); } };
+        const raw = {};
+        const kc = new CarClock({ hub, settings: { get: (k) => raw[k] }, dataDir: fs.mkdtempSync(path.join(TMP, 'data', 'k')), log: { info() {}, warn() {}, error() {} } });
+        const N0 = await engine();
+        const C = await engine({}, { clock: kc });
+        const tok = (E, k) => E.hud._token(k);
+        const none = [tok(N0, 'time'), tok(N0, 'ampm'), tok(C, 'time')].join('|');
+        const ud = new Date(Date.now()), ld = N0.hud._localDate();
+        ok(none === '--:--||--:--' && ld.y === ud.getUTCFullYear() && ld.m === ud.getUTCMonth() + 1 && ld.d === ud.getUTCDate(),
+            'clock: no car clock, or the car has not said its time: "--:--", no AM / PM (never UTC as local); the date UTC\'s', none);
+        // the cluster shows 23:30 local at 22:30 UTC (+60): 23:30; an hour later 00:30 the next day
+        const base = Date.UTC(2026, 11, 31, 22, 30, 0);
+        wallShift += base - Date.now();
+        const show = (utc, min) => { const d = new Date(utc + min * 60000); return { displayHour: d.getUTCHours(), displayMinute: d.getUTCMinutes(), displaySecond: d.getUTCSeconds(),
+            displayDateDay: d.getUTCDate(), displayDateWeekDay: 4, displayDateMonth: d.getUTCMonth() + 1, displayDateYear: d.getUTCFullYear(), statusDisplayClockTimeDate: 1 }; };
+        hooks.statusShowTimeDate(show(Date.now() - 4000, 60));
+        const t1 = tok(C, 'time'), d1 = C.hud._localDate();
+        await clock.tick(3600000);
+        const t2 = tok(C, 'time'), d2 = C.hud._localDate();
+        C.store.set('clock', '12h');
+        const t3 = tok(C, 'time') + ' ' + tok(C, 'ampm');
+        ok(t1 === '23:30' && d1.d === 31 && t2 === '00:30' && d2.y === 2027 && d2.m === 1 && d2.d === 1 && t3 === '12:30 AM',
+            'clock: the car\'s +60: 23:30 on Dec 31, an hour later 00:30 on Jan 1 2027; 12 h: 12:30 AM', [t1, JSON.stringify(d1), t2, JSON.stringify(d2), t3].join(' '));
+        const sp = C.hud._sunPlace();
+        ok(sp[0] === 48 && sp[1] === 10, 'clock: the night colours\' place is the car\'s zone (+60 in winter: Central Europe 48, 10)', sp.join(', '));
+        // the font of every {{time}} widget has "-" and ":" ("--:--" draws)
+        const hudText = require(path.join(SHARED, 'hud_text.js'));
+        const lack = [];
+        let n = 0;
+        [['panel', 'panel'], ['hud', 'hud']].forEach((t) => {
+            const tr = hudText.of(t[0]), dir = path.join(APP, t[1], 'layouts');
+            fs.readdirSync(dir).filter((f) => f.endsWith('.json')).forEach((f) => {
+                let lay;
+                try { lay = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { lack.push(f + ' unreadable'); return; }
+                (lay.widgets || []).filter((w) => /\{\{time\}\}/.test(String(w.text || ''))).forEach((w) => {
+                    n++;
+                    [w.font].concat(w.fit || []).filter(Boolean).forEach((fn) => {
+                        let g = null;
+                        try { g = tr.loadFont(fn).metrics.glyphs; } catch (e) { lack.push(t[0] + '/' + f + ' ' + w.id + ' ' + fn + ' missing'); return; }
+                        if (!g['-'] || !g[':']) lack.push(t[0] + '/' + f + ' ' + w.id + ' ' + fn);
+                    });
+                });
+            });
+        });
+        ok(n >= 10 && !lack.length, 'clock: every font of the ' + n + ' {{time}} widgets has "-" and ":" (the "--:--" draws)', lack.join(', '));
+        N0.stop(); C.stop();
+    }
 
     console.log('\n' + passed + ' ok, ' + failed + ' failed');
     process.exit(failed ? 1 : 0);

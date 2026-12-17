@@ -27,9 +27,28 @@
  *      with the arrow and the distance alone: no street, lanes or "then", the plate as narrow as Maps on cluster's),
  *      no toggle, the layer budget kept; and layouts/make_track.py (outside this repository) says the same, when it
  *      is there.
+ *   6b. (0.30.0) Track's warm-up line in the bottom strip (its sheet still 894x37, under the map window, so seen with it
+ *      open; right of BMW's seat-belt light, no Track text under it, its longest lines in its box), no cold_note, the
+ *      tyres' "tyreTone", 6 + 8 + 7 + 8 layers (7 + 8 + 7 + 8 with the map's dark layer); the generator says the same.
  *   7. Every layout's "toggle" names a key its engine sees: the real SettingsView over app.json's settings with
  *      main.js's own and shared lists (the cluster engine never sees a HUD key such as navDirections), or a state
  *      hud.js setting() answers (mapUp, alertUp, alertRed, alertAmber, ribScale).
+ *   8. (0.30.0) The arrival: nav.js decodeDest on the value as the car sends it (the time, the time left, the distance in
+ *      km / m / miles / "4,5"; "no route", time.invalid, 0 and over 4 days: none), eta's check of the hour against the
+ *      local time (agrees: its hour; off by whole quarter hours: the local time + the time left; 7 min off or no local
+ *      time: none), the minutes counting down, the event list's distance as a fallback, the route's end and another phone:
+ *      none, its start keeps it; the words (24 / 12 hours, MIN / H, KM / M / MI); the log gets the member names once and
+ *      never a value; Track's {{mapHead}} (MAP without a route, ARRIVE ... with one, _localOffset() null: no ARRIVE) in
+ *      340 px of the head font; the HUD's {{eta}} the same text, only in Daily 480x240, drawn as much of it as fits its
+ *      box ("dropTail": ARRIVE and the hour kept, the parts after them dropped from the end). 8d (I2, the integration): the same
+ *      on the engine's own _localOffset() over a real car_clock.js: the car's +60 (ARRIVE 12:04 with 11:47 on the screen),
+ *      no clock or none said yet (--:--, no ARRIVE), the zone set by hand still leading (the arrival by it, as the screen).
+ *   9. (0.30.0) "Map at night" on a real engine (Track, a stand-in cluster-render): 100 %: no layer; 80 %: map_dim under
+ *      the window's frame on its connection over the whole hole, alpha 0 by day, 0.2 at night (60 %: 0.4) by the minute
+ *      timer's uniform alone (no rebuild, the same layers), whatever "Darker at night" says; mapLive kept; 7 + 8 + 7 + 8
+ *      layers, 8 at most with the DEMO tag; none with the map out of the theme. I4 / I6 (the integration): with a real
+ *      car_clock.js, the zone set by hand (10012) or the car's +60 alone: the sun at 48, 10 (night at 21:00 local), Track
+ *      30 layers, 8 a connection at most; no time known (no clock, or nothing from the car yet): no place, never night.
  * Node 8 or later; loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js).
  */
 const fs = require('fs');
@@ -48,6 +67,10 @@ Module._resolveFilename = function (req, parent, isMain, opts) {
     if (m && parent && parent.filename && path.dirname(parent.filename) === SHARED) return realResolve.call(this, path.join(KIT, m[1]), parent, isMain, opts);
     return realResolve.call(this, req, parent, isMain, opts);
 };
+// a data folder shared/panel (shared/hud) is apps/cat_clusters/panel (hud), as the build lays it out: the fonts (0.30.0)
+const pack = require(path.join(KIT, 'pack.js'));
+const packOpen = pack.open;
+pack.open = (dir) => packOpen(path.dirname(dir) === SHARED ? path.join(ROOT, 'apps', 'cat_clusters', path.basename(dir)) : dir);
 const Nav = require(path.join(SHARED, 'nav.js'));
 const Pic = require(path.join(SHARED, 'hud_nav.js'));
 const Waze = require(path.join(SHARED, 'waze.js'));
@@ -405,6 +428,220 @@ const CAR = [535, 350];
     } else console.log('skip layouts/make_track.py: not next to this repository');
 })();
 
+/* ---------------- 6b. Track 0.30.0: the warm-up line, the map head, the tyres, the layer budget ---------------- */
+(function () {
+    const L = track(), W = (id) => L.widgets.find((w) => w.id === id);
+    const wl = W('warm_line'), hole = L.widgets.find((w) => w.holeWhen === 'mapUp').hole;
+    ok(!!wl && wl.text === '{{warmLine}}' && wl.stripRow === 'l' && wl.font === 'head' && wl.color === 'fg' && J(wl.warmFrom) === J(['oil', 'gearboxOil']) &&
+        wl.x === 634 && wl.y === 678 && wl.w === 336 && wl.h === 27 && wl.showWhen === undefined && wl.toggle === undefined,
+        'Track warm_line: {{warmLine}} in the bottom strip (634,678 336x27, font head, its own colour), asking for the gearbox ("warmFrom"), always shown', J(wl));
+    ok(wl.y >= hole[1] + hole[3] && wl.x >= W('strip_ampm').x + W('strip_ampm').w && wl.x + wl.w <= W('strip_range').x,
+        'Track warm_line: under the map window (seen with it open), between the clock and the range');
+    // BMW draws its seat-belt light over the strip (shared/visible.js BELT): no text of Track's under it (the review's
+    // L-1: "WARM" read "ARM"); the longest warm-up lines fit their box in its font (°F, below zero)
+    const visible = require(path.join(SHARED, 'visible.js')), pt = require(path.join(SHARED, 'hud_text.js')).of('panel');
+    const belted = visible.checkItems(L.widgets.filter((w) => w.type === 'text'), 'panel').filter((x) => x.kind === 'belt').map((x) => x.id);
+    const lines = ['WARM-UP · OIL 54° · GEARBOX 22°', 'WARM-UP · OIL 175° · GEARBOX 199°', 'WARM-UP · OIL -25° · GEARBOX -25°', 'WARM'];
+    const lw = lines.map((t) => Math.ceil(pt.measure(t, wl.font, wl.spacing || 0)));
+    ok(!belted.length && visible.BELT[0] === 587 && visible.BELT[2] === 626 && wl.x > visible.BELT[2] && lw.every((x) => x <= wl.w),
+        'Track: no text under BMW\'s seat-belt light (x 587..626); the warm-up line right of it, its longest (' + lw.join(' / ') + ' px) in ' + wl.w + ' px', belted.join(' '));
+    ok(!W('cold_note') && !L.widgets.some((w) => /\{\{coldNote\}\}/.test(String(w.text || ''))), 'Track: no cold_note (the warm-up line took its job)');
+    ok(['FL', 'FR', 'RL', 'RR'].every((c) => W('t' + c + '_p') && W('t' + c + '_p').tyreTone === c), 'Track: each tyre\'s pressure coloured by its corner ("tyreTone")');
+    // the strip row's sheet stays 894x37; the layers as before (one fewer on connection 1 without cold_note) and 7 + 8 + 7 + 8
+    // with the map's dark layer (map_dim: what _rebuildInner adds at "mapNight" under 100 %)
+    const best = (ws) => {
+        let b = null;
+        for (let ci = 0; ci < 4; ci++) {
+            const list = ws.map((w) => (w.stripRow ? Object.assign({}, w, { conn: ci }) : w));
+            const p = HudApp.planBudget(list, [1920, 720], L.packWaste);
+            if (p.counts.some((k) => k > 8)) continue;
+            if (!b || p.imageBytes < b.imageBytes) b = p;
+        }
+        return b;
+    };
+    const plain = best(L.widgets), frame = L.widgets.find((w) => w.holeWhen === 'mapUp');
+    const dim = { id: 'map_dim', type: 'fill', class: 'content', z: frame.z - 1, conn: HudApp.prototype._connOf(frame), x: hole[0], y: hole[1], w: hole[2], h: hole[3], color: [0, 0, 0, 0], mapDim: true };
+    const withDim = best([dim].concat(L.widgets));
+    const sheet = plain.plan.find((e) => e.kind === 'sheet' && e.members.some((m) => m.id === 'warm_line'));
+    ok(!!sheet && sheet.x === 185 && sheet.y === 672 && sheet.w === 894 && sheet.h === 37 && sheet.members.every((m) => m.stripRow === 'l'),
+        'Track: the strip row\'s sheet with the warm-up line stays 185,672 894x37', sheet && [sheet.x, sheet.y, sheet.w, sheet.h, sheet.members.map((m) => m.id).join(' ')].join(' '));
+    ok(plain.counts.join(' + ') === '6 + 8 + 7 + 8' && withDim.counts.join(' + ') === '7 + 8 + 7 + 8',
+        'Track: 6 + 8 + 7 + 8 layers, 7 + 8 + 7 + 8 with the map\'s dark layer (one left for the DEMO tag on the window\'s connection)', plain.counts.join(' + ') + ' / ' + withDim.counts.join(' + '));
+    const gen = path.resolve(ROOT, '..', 'layouts', 'make_track.py');
+    if (fs.existsSync(gen)) {
+        const py = fs.readFileSync(gen, 'utf8');
+        ok(/'warm_line', 634, 678, 336, 27, '\{\{warmLine\}\}', 'head', 'fg', 'center'/.test(py) && /warmFrom=\['oil', 'gearboxOil'\]/.test(py) && /stripRow='l'/.test(py) &&
+            /'\{\{mapHead\}\}', 340/.test(py) && /'tyreTone': t/.test(py) && /if w\['id'\] == 'speed_unit' and not STOCK:/.test(py) && !/navDirections/.test(py),
+            'layouts/make_track.py makes the same warm_line, map_head ({{mapHead}}, 340), tyreTone and drops cold_note (keep track.json and the script in step)');
+    } else console.log('skip layouts/make_track.py: not next to this repository');
+})();
+
+/* ---------------- 9. "Map at night" (0.30.0): map_dim on Track, its alpha by night and day ---------------- */
+async function mapNight() {
+    const sun = require(path.join(SHARED, 'sun.js'));
+    const APP = path.join(ROOT, 'apps', 'cat_clusters'), APPJ = JSON.parse(fs.readFileSync(path.join(APP, 'app.json'), 'utf8'));
+    const fromMain = (name) => {
+        const src = fs.readFileSync(path.join(APP, 'main.js'), 'utf8'), at = src.indexOf('const ' + name + ' =');
+        let j = src.indexOf('=', at) + 1;
+        while (/\s/.test(src[j])) j++;
+        const open = src[j], close = open === '{' ? '}' : ']';
+        let depth = 0, k = j;
+        for (; k < src.length; k++) {
+            if (src[k] === '/' && src[k + 1] === '/') { k = src.indexOf('\n', k); continue; }
+            if (src[k] === open) depth++; else if (src[k] === close && --depth === 0) break;
+        }
+        return require('vm').runInNewContext('(' + src.slice(j, k + 1) + ')');
+    };
+    const ENG = fromMain('ENGINES'), SK = fromMain('SHARED');
+    ok(ENG.cluster.own.indexOf('mapNight') >= 0 && ENG.hud.own.indexOf('mapNight') < 0, 'main.js: "mapNight" is the cluster\'s own setting');
+    const item = APPJ.settings.find((s) => s.key === 'c_mapNight'), mi = APPJ.settings.findIndex((s) => s.key === 'c_mapInTheme');
+    ok(item && item.type === 'choice' && item.default === 100 && J(item.options) === J([[100, '100 %'], [80, '80 %'], [60, '60 %']]) && item.label === 'Cluster: Map at night' &&
+        APPJ.settings[mi + 1] === item, 'app.json c_mapNight: 100 % / 80 % / 60 %, 100 by default, "Cluster: Map at night", right after c_mapInTheme', J(item));
+    const SettingsView = require(path.join(SHARED, 'settings_view.js'));
+    const crc = require(path.join(SHARED, 'cluster_render_client.js')), CR = crc.ClusterRender || crc;
+    const open0 = CR.prototype._open, write0 = CR.prototype._write, realNow = Date.now;
+    CR.prototype._open = function () {
+        if (this.closed || this.sock) return;
+        this.sock = { write() { return true; }, destroy() {}, end() {}, on() {}, once() {}, removeAllListeners() {}, setNoDelay() {} };
+        this.connected = true;
+        setImmediate(() => this._event({ ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720,hud:480x240', host_layers: 1, text: 1, canvas: 1, values: 1 }));
+    };
+    CR.prototype._write = function () {};
+    class Store {
+        constructor(schema, values) { this.byKey = new Map(); schema.forEach((s) => { if (!this.byKey.has(s.key)) this.byKey.set(s.key, s); }); this.values = {}; schema.forEach((s) => { this.values[s.key] = s.default; }); Object.assign(this.values, values || {}); this.l = []; }
+        get(k) { return this.values[k]; }
+        set(k, v) { this.values[k] = v; this.l.forEach((fn) => fn(k, v)); }
+        onChange(fn) { this.l.push(fn); }
+        item(k) { return this.byKey.get(k); }
+        display(k) { return String(this.values[k]); }
+    }
+    const settle = () => new Promise((res) => setImmediate(() => setImmediate(() => setImmediate(res))));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'navchk-dim-'));
+    const made = [];
+    const engine = async (values, clock) => {
+        const store = new Store(APPJ.settings, Object.assign({ c_hudLayout: 'track', c_on: true, c_byMode: false, c_mapInTheme: true, demo: 'off' }, values));
+        const settings = new SettingsView(store, { prefix: 'c_', own: ENG.cluster.own, shared: SK });
+        const all = APPJ.config || {}, config = {};
+        Object.keys(all).forEach((k) => { if (!ENG[k]) config[k] = all[k]; });
+        Object.assign(config, all.cluster);
+        const signals = { watch: () => Promise.resolve({ available: false, proxy: null, error: null, shutdown: () => Promise.resolve() }), proxy: () => Promise.reject(new Error('none')),
+            call: () => Promise.reject(new Error('none')), set: () => Promise.reject(new Error('none')), on: () => Promise.resolve(), onAvailable: () => Promise.resolve(), hasNative: () => false };
+        const lines = [];
+        const h = new HudApp({ log: { info: (s) => lines.push(s), warn: (s) => lines.push(s), error: (s) => lines.push('E ' + s), debug() {} }, settings, signals,
+            spec: Object.assign({}, APPJ, { id: 'cat_clusters', config }), dataDir: fs.mkdtempSync(path.join(tmp, 'd')), clock: clock || null });
+        const at = h._clientAt.bind(h);
+        h._clientAt = (i) => { const c = at(i); h.clients.forEach((x) => { if (!x.sock) { x.closed = false; x._open(); } }); return c; };
+        h.client.closed = false; h.client._open();
+        for (let i = 0; i < 20 && h.activeName !== 'track'; i++) await settle();
+        await settle();
+        made.push(h);
+        return { h, store, lines };
+    };
+    try {
+        // a day and a night at the engine's own place (its _sunPlace: a clock that knows the car's zone)
+        const known = { offset: () => 60, source: () => 'car', place: () => ({ lat: 48, lon: 10 }), carNow: () => null, mismatch: () => null, onChange: () => () => {} };
+        const probe = await engine({ c_mapNight: 100 }, known);
+        const place = probe.h._sunPlace();
+        let day = null, night = null;
+        for (let t = Date.UTC(2026, 11, 16, 0, 0); t < Date.UTC(2026, 11, 17, 0, 0) && (day === null || night === null); t += 15 * 60000) {
+            if (sun.isNight(t, place[0], place[1])) { if (night === null && day !== null) night = t; } else if (day === null) day = t;
+        }
+        ok(day !== null && night !== null && night > day, '9: a day and a night (by sun.js at ' + place.map((v) => v.toFixed(1)).join(', ') + ')', [day, night].map((t) => t && new Date(t).toISOString()).join(' '));
+        ok(!probe.h.shown.some((w) => w.id === 'map_dim') && !probe.h.widgets.has('map_dim') && probe.h._mapNight() === 0, '9: 100 %: no dark layer at all (the map as it was)');
+        Date.now = () => day;
+        const X = await engine({ c_mapNight: 80 }, known);
+        const h = X.h, frame = h.shown.find((w) => w.holeWhen === 'mapUp'), dw = h.shown.find((w) => w.id === 'map_dim'), x = h.widgets.get('map_dim');
+        ok(!!dw && dw.type === 'fill' && dw.class === 'content' && dw.z === frame.z - 1 && h._connOf(dw) === h._connOf(frame) &&
+            J([dw.x, dw.y, dw.w, dw.h]) === J(frame.hole) && J(dw.color) === J([0, 0, 0, 0]) && !!x && !!x.ref,
+            '9: 80 %: map_dim, a fill under the window\'s frame (z ' + dw.z + '), on its connection (' + h._connOf(dw) + '), over the whole hole', J(dw));
+        ok(h.mapLive === true && !h.shown.some((w) => typeof w.toggle === 'string' && /mapUp/.test(w.toggle)), '9: Track still opens its window without a rebuild (mapLive)');
+        const sent = [];
+        const u0 = x.c.uniform;
+        x.c.uniform = function (ref, name, v, o) { if (ref === x.ref && name === 'u_color') sent.push(v.slice()); return u0.call(this, ref, name, v, o); };
+        ok(x.dimA === 0 && h._mapNight() === 0, '9: by day: alpha 0', String(x.dimA));
+        let rebuilds = 0;
+        const rb = h._rebuildInner.bind(h);
+        h._rebuildInner = () => { rebuilds++; return rb(); };
+        const refs0 = h._layerRefs().map((r) => r.key).join(' ');
+        Date.now = () => night;
+        h._mapDimTick(); h._mapDimTick();
+        const atNight = J(sent);
+        Date.now = () => day + 86400000;
+        h._mapDimTick();
+        ok(atNight === J([[0, 0, 0, 0.2]]) && J(sent[sent.length - 1]) === J([0, 0, 0, 0]) && sent.length === 2 && rebuilds === 0 && h.widgets.get('map_dim') === x &&
+            h._layerRefs().map((r) => r.key).join(' ') === refs0, '9: sunset: alpha 0.2 (80 %) by the uniform alone, once; sunrise: 0; no rebuild, the same layers', J(sent) + ' rebuilds ' + rebuilds);
+        h._rebuildInner = rb;
+        Date.now = () => night;
+        X.store.set('c_nightDim', 'off');
+        await settle();
+        ok(h._mapNight() === 0.2 && h.widgets.get('map_dim').dimA === 0.2, '9: "Darker at night" off: the map still dims (its own setting)', String(h._mapNight()));
+        X.store.set('c_mapNight', 60);
+        await settle();
+        ok(h.widgets.get('map_dim').dimA === 0.4 && h._mapNight() === 0.4, '9: 60 %: alpha 0.4 at night');
+        // the layers: 7 + 8 + 7 + 8 with the DEMO tag (the engine puts the strip row and the tag where they cost least)
+        const counts = {};
+        h._layerRefs().forEach((r) => { counts[r.ci] = (counts[r.ci] || 0) + 1; });
+        const tag = h.widgets.get('demo_tag'), list = [0, 1, 2, 3].map((i) => counts[i] || 0);
+        ok(list.join(' + ') === '7 + 8 + 7 + 8' && !!tag, '9: Track with the dark layer and the DEMO tag: 7 + 8 + 7 + 8 (8 at most a connection)',
+            J([counts, tag && tag.ci, h.shown.filter((w) => w.stripRow).map((w) => w.conn)[0]]));
+        X.store.set('c_mapInTheme', false);
+        await settle();
+        ok(!h.widgets.has('map_dim'), '9: the map not in the theme: no dark layer');
+        ok(/this\._mapDimTick\(\)/.test(HudApp.prototype.start.toString().split('theme check')[1] || ''), '9: the minute timer (theme check) sets the alpha, before its wait for a stop');
+        ok(!X.lines.some((l) => /^E /.test(l)) && !probe.lines.some((l) => /^E /.test(l)), '9: no errors logged', X.lines.filter((l) => /^E /.test(l)).slice(0, 2).join(' | '));
+        // I4 / I6 (0.30.0 integration): the night by the car's clock (car_clock.js place(), as main.js hands it to the
+        // engines). The zone set by hand before 0.30.0 (10012, Central Europe) and the car's +60 alone both put the sun at
+        // 48, 10: 21:00 there on Dec 16 is night (alpha 0.2 at 80 %), 12:00 day (0); an engine with no time known has no
+        // place and no night (not the middle of the US). Track with it: 30 layers, 8 a connection at most, the DEMO tag.
+        const CarClock = require(path.join(SHARED, 'car_clock.js'));
+        const clockOf = (raw, car) => {
+            const hooks = {};
+            const hub = { watch: (iface, inst, hs) => { if (iface === 'de.bmw.infotainment.KombiIF' && inst === '1') Object.assign(hooks, hs); return Promise.resolve({}); } };
+            const kc = new CarClock({ hub, settings: { get: (k) => raw[k] }, dataDir: fs.mkdtempSync(path.join(tmp, 'k')), log: { info() {}, warn() {}, error() {} } });
+            if (typeof car === 'number') {
+                const d = new Date(Date.now() - 4000 + car * 60000);
+                hooks.statusShowTimeDate({ displayHour: d.getUTCHours(), displayMinute: d.getUTCMinutes(), displaySecond: d.getUTCSeconds(), displayDateDay: d.getUTCDate(),
+                    displayDateWeekDay: 3, displayDateMonth: d.getUTCMonth() + 1, displayDateYear: d.getUTCFullYear(), statusDisplayClockTimeDate: 1 });
+            }
+            return kc;
+        };
+        const EVE = Date.UTC(2026, 11, 16, 20, 0), NOON = Date.UTC(2026, 11, 16, 11, 0);
+        Date.now = () => EVE;
+        const cases = [['the zone set by hand (10012), the car silent', { timeZone: 10012 }, null, 'manual'], ['the car\'s +60 alone', {}, 60, 'car']];
+        for (const k of cases) {
+            const kc = clockOf(k[1], k[2]);
+            const E = await engine(Object.assign({ c_mapNight: 80 }, k[1]), kc);
+            const sp = E.h._sunPlace(), night = E.h._mapNight(), x = E.h.widgets.get('map_dim');
+            Date.now = () => NOON;
+            const day = E.h._mapNight();
+            Date.now = () => EVE;
+            const per = {};
+            E.h._layerRefs().forEach((r) => { per[r.ci] = (per[r.ci] || 0) + 1; });
+            const counts = [0, 1, 2, 3].map((i) => per[i] || 0), sum = counts.reduce((a, b) => a + b, 0);
+            ok(kc.source() === k[3] && kc.offset() === 60 && sp[0] === 48 && sp[1] === 10 && night === 0.2 && day === 0 && !!x && x.dimA === 0.2,
+                'I4 map at night by the car\'s clock, ' + k[0] + ': the sun at 48, 10, 21:00 local night (0.2 at 80 %), noon day (0)', J([kc.source(), kc.offset(), sp, night, day, x && x.dimA]));
+            ok(sum === 30 && Math.max.apply(null, counts) <= 8 && !!E.h.widgets.get('demo_tag') && E.h.activeName === 'track',
+                'I6 Track with the car\'s clock and the map\'s dark layer at 80 %: 30 layers, ' + counts.join(' + ') + ', 8 a connection at most, the DEMO tag', J(per));
+            ok(!E.lines.some((l) => /^E /.test(l)), 'I4 ' + k[0] + ': no errors logged', E.lines.filter((l) => /^E /.test(l)).slice(0, 2).join(' | '));
+        }
+        // no time known (no clock, or one the car has not spoken to and nothing kept): no place, day; at 07:30 and 11:00
+        // UTC too, night in the middle of the US (the old guess) and morning in Europe (the review's C-3)
+        const N = await engine({ c_mapNight: 80, c_nightDim: 'auto' }), Q = await engine({ c_mapNight: 80, c_nightDim: 'auto' }, clockOf({}, null));
+        const seen = [];
+        [EVE, Date.UTC(2026, 11, 17, 7, 30), Date.UTC(2026, 11, 17, 11, 0), Date.UTC(2027, 5, 17, 9, 0)].forEach((t) => {
+            Date.now = () => t;
+            [N, Q].forEach((E) => seen.push([E.h._sunPlace(), E.h._mapNight(), E.h._nightDim(), E.h._sunNight()].map(String).join(' ')));
+        });
+        Date.now = () => EVE;
+        ok(seen.length === 8 && seen.every((x) => x === 'null 0 false false') && sun.isNight(Date.UTC(2026, 11, 17, 7, 30), 39.8, -98.6) && Q.h.ctx.clock.place() === null,
+            'I4 no time known (no clock; a clock with nothing from the car): no place, never night: the map not dimmed at 07:30 or 11:00 UTC (night in the middle of the US), nor in June', seen.join(' | '));
+    } finally {
+        Date.now = realNow;
+        made.forEach((h) => { try { h.stop(); } catch (e) { /* stopped */ } });
+        CR.prototype._open = open0; CR.prototype._write = write0;
+    }
+}
+
 /* ---------------- 7. every toggle names a key its engine sees ---------------- */
 (function () {
     const APP = path.join(ROOT, 'apps', 'cat_clusters');
@@ -448,7 +685,204 @@ const CAR = [535, 350];
     ok(cv.item('navDirections') === undefined && cv.get('navDirections') === undefined, 'the cluster engine does not see navDirections (the HUD\'s setting): a toggle on it would always be on');
 })();
 
-wazeFile().then(() => {
+/* ---------------- 8. the arrival (0.30.0): finalDestinationInfo, eta, etaText ---------------- */
+// as the car decodes it: waze-on-cluster's fixed part (Dec 13 2026: 1020 s left, 12:04:30 local) and the distance
+const DEST = (o) => Object.assign({ delayTime: 0, delayStatus: 0, travelTime: 1020, timeOffset: { valid: false, timeZoneOffset: 60, daylightSavingOffset: 0 },
+    date: { invalid: false, year: 2026, month: 12, day: 13 }, time: { invalid: false, hour: 12, minute: 4, seconds: 30 },
+    formattedDistance: { distance: '12', unit: 'KM', rawDistance: 12000 } }, o || {});
+// 10:47:30 UTC on Dec 13 2026 (11:47:30 at UTC+1): 1020 s on is 12:04:30
+const WALL = Date.UTC(2026, 11, 13, 10, 47, 30);
+function withWall(ms, fn) { const real = Date.now; Date.now = () => ms; try { return fn(); } finally { Date.now = real; } }
+(function () {
+    const d = Nav.decodeDest(DEST());
+    ok(d && d.travel === 1020 && J(d.hm) === J({ h: 12, m: 4, s: 30 }) && d.dist && d.dist.dist === '12' && d.dist.unit === 'km',
+        'decodeDest: the value as the car sends it: 1020 s, 12:04:30, 12 km', J(d));
+    const nested = Nav.decodeDest({ travelTime: 600, estimatedArrivalTime: { date: { invalid: 0, year: 2026, month: 12, day: 13 }, time: { invalid: 0, hour: 9, minute: 5 } },
+        formattedDistance: { distance: '850', unit: 'METER' } });
+    ok(nested && J(nested.hm) === J({ h: 9, m: 5, s: 0 }) && Nav.metres(nested.dist) === 850, 'decodeDest: the time nested deeper (estimatedArrivalTime), no seconds, 850 m', J(nested));
+    const m = (fd) => { const x = Nav.decodeDest(DEST({ formattedDistance: fd })); return x && x.dist ? Math.round(Nav.metres(x.dist)) : null; };
+    ok(m({ distance: '12', unit: 'KM' }) === 12000 && m({ distance: '850', unit: 4 }) === 850 && m({ distance: '4,5', unit: 'KM' }) === 4500 &&
+        m({ distance: '7.5', unit: 'MILE_UK' }) === 12070 && m({ distance: '7.5', unit: 'MILE_US' }) === 12070 && m({ distance: '12', unit: 'NONE' }) === null && m(undefined) === null,
+        'decodeDest distance: KM, METER (by number), "4,5" km, miles; unit NONE or none: no distance');
+    ok(Nav.decodeDest(DEST({ travelTime: 0xffffffff, time: { invalid: true, hour: 0, minute: 0, seconds: 0 } })) === null, 'decodeDest: "no route" (ffffffff, time invalid): none');
+    ok(Nav.decodeDest(DEST({ time: { invalid: true, hour: 12, minute: 4, seconds: 30 } })) === null && Nav.decodeDest(DEST({ time: { invalid: 1, hour: 12, minute: 4 } })) === null,
+        'decodeDest: time.invalid set (true or 1): none');
+    ok(Nav.decodeDest(DEST({ travelTime: 0 })) === null && Nav.decodeDest(DEST({ travelTime: 4 * 86400 + 1 })) === null && !!Nav.decodeDest(DEST({ travelTime: 4 * 86400 })) &&
+        Nav.decodeDest(DEST({ travelTime: 'x' })) === null, 'decodeDest: travelTime 0 or over 4 days: none (4 days still)');
+    ok(Nav.decodeDest(DEST({ time: { invalid: false, hour: 24, minute: 0 } })) === null && Nav.decodeDest(null) === null && Nav.decodeDest('x') === null && Nav.decodeDest({}) === null,
+        'decodeDest: an hour out of range, nothing, a string: none');
+
+    // the tracker: a CarPlay route, the value, the local time's offset
+    const T = Nav.Tracker();
+    const carplay = (on, t) => T.field('carplay', 'projectedGuidanceActive', on, t);
+    const feed = (v, t, wall) => withWall(wall === undefined ? WALL : wall, () => T.field('guidance', 'finalDestinationInfo', v, t));
+    feed(DEST(), 1000);
+    carplay(true, 1500);
+    let e = T.eta(2000, 60);
+    ok(e && e.arrive === 12 * 60 + 4 && e.left === 17 && e.dist === 12000, 'eta: the hour agrees with the local time + the time left: ARRIVE 12:04, 17 min, 12 km (kept over the route\'s start)', J(e));
+    e = T.eta(2000 + 5 * 60000, 60);
+    ok(e.left === 12 && e.arrive === 724, 'eta: the minutes count down between values by the steady clock (5 min later: 12)', J(e));
+    feed(DEST({ time: { invalid: false, hour: 13, minute: 4, seconds: 30 } }), 3000);
+    e = T.eta(3000, 60);
+    ok(e.arrive === 724, 'eta: the value an hour off (another time zone): the local time + the time left (12:04)', J(e));
+    feed(DEST({ time: { invalid: false, hour: 12, minute: 11, seconds: 30 } }), 4000);
+    e = T.eta(4000, 60);
+    ok(e && e.arrive === null && e.left === 17 && e.dist === 12000, 'eta: 7 min off: no arrival time (the minutes and the distance still)', J(e));
+    feed(DEST(), 5000);
+    e = T.eta(5000, null);
+    ok(e && e.arrive === null && e.left === 17, 'eta: the local time not known: no arrival time', J(e));
+    feed(DEST({ formattedDistance: undefined }), 6000);
+    T.events({ viewContent: [{ eventsInView: [{ intersection: { direction: 'LEFT', distanceToDestination: 9300, formattedDistance: { distance: '300', unit: 'METER' } } }] }] }, 6000, 5900);
+    ok(T.eta(6500, 60).dist === 9300 && T.eta(6000 + Nav.STALE_MS + 1, 60).dist === null, 'eta: no distance in the value: the event list\'s distance to the destination while its turn is fresh, then none');
+    carplay(false, 7000);
+    ok(T.eta(7000, 60) === null, 'eta: the route ended: none');
+    carplay(true, 8000);
+    ok(T.eta(8000, 60) === null, 'eta: a new route: nothing old until its own value comes');
+    feed(DEST(), 9000);
+    T.field('guidance', 'guidingProvider', 'CAR_PLAY', 9100);
+    const before = T.eta(9200, 60);
+    T.field('androidauto', 'projectedGuidanceActive', true, 9300); carplay(false, 9300);
+    T.field('guidance', 'guidingProvider', 'ANDROID_AUTO', 9400);
+    ok(!!before && T.eta(9500, 60) === null, 'eta: another phone takes the route over: none', J(before));
+    const N = Nav.Tracker();
+    withWall(WALL, () => N.field('guidance', 'finalDestinationInfo', DEST(), 0));
+    ok(N.eta(0, 60) === null, 'eta: no route (routing() false): none');
+    withWall(WALL, () => N.field('carplay', 'projectedGuidanceActive', true, 10));
+    withWall(WALL, () => N.field('guidance', 'finalDestinationInfo', DEST({ travelTime: 0xffffffff, time: { invalid: true, hour: 0, minute: 0, seconds: 0 } }), 20));
+    ok(N.eta(30, 60) === null, 'eta: "no route" after an arrival: none');
+
+    // the words
+    const E = (arrive, left, dist) => ({ arrive, left, dist });
+    const tx = (e2, h12, us) => { const t = Nav.etaText(e2, h12, us); return [t.at, t.left, t.dist].join('|'); };
+    ok(tx(E(18 * 60 + 42, 23, 12000)) === '18:42|23 MIN|12 KM' && tx(E(18 * 60 + 42, 23, 12000), true) === '6:42 PM|23 MIN|12 KM' &&
+        tx(E(42, 5, 850), true) === '12:42 AM|5 MIN|850 M' && tx(E(7 * 60, 65, 4500)) === '07:00|1 H 05|4.5 KM' && tx(E(null, 1, 9960)) === '|1 MIN|10 KM' &&
+        tx(E(600, 130, 12070), false, true) === '10:00|2 H 10|7.5 MI' && tx(E(600, 3, 26000), false, true) === '10:00|3 MIN|16 MI' && tx(E(600, 3, null)) === '10:00|3 MIN|',
+        'etaText: 18:42 / 6:42 PM, MIN / H, km from 10 whole, under 10 with a point, under 1 km in m (to 10), miles in us');
+})();
+
+/* ---------------- 8b. the arrival's log: member names once, never a value ---------------- */
+(function () {
+    const lines = [], handlers = {};
+    const ctx = { signals: { watch: (iface, inst, hs) => { Object.assign(handlers, hs); return Promise.resolve({ available: true, shutdown() {} }); } } };
+    const S = Nav.start(ctx, { info: (s) => lines.push(s) }, { wanted: () => false });
+    // a made-up value with a canary in every member a destination could have
+    const canary = DEST({ destinationName: 'Canary Lane 77', position: { latitude: 0.000123, longitude: 0.000456 }, formattedDistance: { distance: '987654', unit: 'METER' } });
+    setImmediate(() => {});
+    Promise.resolve().then(() => {
+        handlers.finalDestinationInfo(canary);
+        handlers.finalDestinationInfo(canary);
+        const all = lines.join('\n');
+        ok(lines.filter((l) => /arrival \(finalDestinationInfo\) members: .*travelTime.*time\.hour/.test(l)).length === 1 && !/0\.000123|0\.000456|Canary|987654|1020|12:04/.test(all),
+            'the arrival in the log: its member names once, never a value (no place, name, distance or time)', all.slice(0, 300));
+        S.stop();
+    });
+})();
+
+/* ---------------- 8c. the tokens: Track's {{mapHead}}, the HUD's {{eta}} ---------------- */
+(function () {
+    const h = Object.create(HudApp.prototype);
+    const set = { clock: '24h', units: 'metric' };
+    h.setting = (k) => set[k];
+    let off = 60, e = null;
+    h._localOffset = () => off;
+    h.directions = { eta: (o) => (typeof e === 'function' ? e(o) : e) };
+    const tok = (t) => h._token(t);
+    ok(tok('mapHead') === 'MAP' && tok('eta') === '', 'Track {{mapHead}}: MAP without a route; the HUD\'s {{eta}}: nothing');
+    e = { arrive: 18 * 60 + 42, left: 23, dist: 12000 };
+    ok(tok('mapHead') === 'ARRIVE 18:42 · 23 MIN · 12 KM' && tok('eta') === tok('mapHead'), '{{mapHead}}: ARRIVE 18:42 · 23 MIN · 12 KM; {{eta}} the same (the HUD marks its arrival too)', tok('mapHead') + ' / ' + tok('eta'));
+    set.clock = '12h';
+    ok(tok('mapHead') === 'ARRIVE 6:42 PM · 23 MIN · 12 KM', '{{mapHead}} on the 12-hour clock: 6:42 PM', tok('mapHead'));
+    set.clock = '24h'; set.units = 'us';
+    ok(tok('mapHead') === 'ARRIVE 18:42 · 23 MIN · 7.5 MI', '{{mapHead}} in us units: miles', tok('mapHead'));
+    set.units = 'metric';
+    e = { arrive: 18 * 60 + 42, left: 23, dist: null };
+    ok(tok('mapHead') === 'ARRIVE 18:42 · 23 MIN', '{{mapHead}} without a distance: ARRIVE 18:42 · 23 MIN', tok('mapHead'));
+    e = { arrive: null, left: 23, dist: 12000 };
+    ok(tok('mapHead') === '23 MIN · 12 KM', '{{mapHead}} without the local time: 23 MIN · 12 KM', tok('mapHead'));
+    // the real tracker behind it: the engine's own local time decides (null: no ARRIVE), routing() gates it
+    const T = Nav.Tracker();
+    let routeOn = true;
+    T.field('carplay', 'projectedGuidanceActive', true, 0);
+    withWall(WALL, () => T.field('guidance', 'finalDestinationInfo', DEST(), 0));
+    e = (o) => (routeOn ? T.eta(0, o) : null);
+    ok(tok('mapHead') === 'ARRIVE 12:04 · 17 MIN · 12 KM', '{{mapHead}} from the tracker at UTC+1: ARRIVE 12:04 · 17 MIN · 12 KM', tok('mapHead'));
+    off = null;
+    ok(tok('mapHead') === '17 MIN · 12 KM', '{{mapHead}}: _localOffset() null (the local time not known): no ARRIVE', tok('mapHead'));
+    off = 60;
+    T.field('carplay', 'projectedGuidanceActive', false, 10);
+    ok(tok('mapHead') === 'MAP', '{{mapHead}}: the route over: MAP', tok('mapHead'));
+    routeOn = false;
+    h.directions = null;
+    ok(tok('mapHead') === 'MAP' && tok('eta') === '', '{{mapHead}} / {{eta}} with no directions source at all (no nav widget): MAP / nothing');
+    // the head font: the longest arrival in Track's 340 px, every character in it; the HUD's in its 200 px label@15
+    const tr = require(path.join(SHARED, 'hud_text.js')).of('panel'), hr = require(path.join(SHARED, 'hud_text.js')).of('hud');
+    const longest = ['ARRIVE 18:42 · 23 MIN · 12 KM', 'ARRIVE 12:42 PM · 1 H 05 · 12.4 MI', 'ARRIVE 10:59 PM · 59 MIN · 850 M', 'ARRIVE 23:59 · 4 H 59 · 999 KM'];
+    const L = track(), mh = L.widgets.find((w) => w.id === 'map_head'), gm = L.widgets.find((w) => w.id === 'gear_mode');
+    const g = tr.loadFont(mh.font).metrics.glyphs, wide = longest.filter((s) => tr.measure(s, mh.font) > mh.w), lack = longest.join('').split('').filter((ch) => ch !== ' ' && !g[ch]);
+    ok(mh.text === '{{mapHead}}' && mh.w === 340 && mh.font === 'head' && mh.showWhen === 'mapUp' && mh.x + mh.w <= gm.x && !wide.length && !lack.length,
+        'Track map_head: {{mapHead}}, 340 px (clear of the drive mode at ' + gm.x + '), the longest arrival fits in the head font, every character in it (' +
+        longest.map((s) => Math.round(tr.measure(s, mh.font))).join(' / ') + ' px)', J({ wide, lack }));
+    const daily = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'hud', 'layouts', 'daily@480x240.json'), 'utf8'));
+    const ew = daily.widgets.find((w) => w.text === '{{eta}}'), hg = ew ? hr.loadFont(ew.font).metrics.glyphs : {};
+    // what the HUD draws of it ("dropTail"): whole parts from the end, ARRIVE and its hour kept (the review's L-2, L-5)
+    const hm = (s) => hr.measure(s, ew.font, ew.spacing || 0);
+    const hudTexts = ew ? longest.concat(['ARRIVE 10:13 AM · 11 H 05 · 1050 KM']).map((s) => HudApp.dropTail(s, ew, hm)) : [], hwide = ew ? hudTexts.filter((s) => hm(s) > ew.w) : [];
+    ok(!!ew && ew.toggle === '!navDirections=off' && ew.color === 'dim' && ew.align === 'right' && !hwide.length && hudTexts.every((s) => /^ARRIVE \d{1,2}:\d\d/.test(s)) &&
+        hudTexts[0] === 'ARRIVE 18:42 · 23 MIN' && hudTexts[4] === 'ARRIVE 10:13 AM' && !hudTexts.join('').split('').some((ch) => ch !== ' ' && !hg[ch]),
+        'HUD Daily (480x240): {{eta}} over the directions, off with them, dim, right, ARRIVE kept, the longest as drawn in its ' + (ew && ew.w) + ' px (' + (ew ? hudTexts.map((s) => s + ' ' + Math.round(hm(s))).join(' / ') : '') + ' px)', J(hwide));
+    const others = fs.readdirSync(path.join(ROOT, 'apps', 'cat_clusters', 'hud', 'layouts')).filter((f) => f !== 'daily@480x240.json' && /\.json$/.test(f) &&
+        /\{\{eta\}\}/.test(fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'hud', 'layouts', f), 'utf8')));
+    ok(!others.length, 'the HUD\'s {{eta}} only in Daily 480x240 (the owner\'s F40)', others.join(' '));
+    const app = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'app.json'), 'utf8')), gd = app.signals['de.bmw.infotainment.navigation.guiding.Guidance'];
+    ok(gd && gd.finalDestinationInfo === 'rs' && /finalDestinationInfo/.test(gd._optional || '') && /finalDestinationInfo/.test(fs.readFileSync(path.join(SHARED, 'nav.js'), 'utf8').match(/fields: \[[^\]]*\]/)[0]),
+        'app.json Guidance: finalDestinationInfo (optional, said why), watched by nav.js');
+})();
+
+/* ---------------- 8d. (0.30.0 integration, I2) the arrival by the car's clock (shared/car_clock.js as ctx.clock) ---------------- */
+// The engine's own _localOffset() over a real CarClock: the cluster showing +60 at 10:47:30 UTC gives ARRIVE 12:04, as the
+// clock on the screen says 11:47; no clock, or none said yet: no ARRIVE (the minutes and the distance stay); the zone set
+// by hand before 0.30.0 (+180) still leading while the car says +60: the arrival by it (14:04), as the screen's 13:47.
+(function () {
+    const CarClock = require(path.join(SHARED, 'car_clock.js'));
+    const clockOf = (raw, car) => {
+        const hooks = {};
+        const hub = { watch: (iface, inst, hs) => { if (iface === 'de.bmw.infotainment.KombiIF' && inst === '1') Object.assign(hooks, hs); return Promise.resolve({}); } };
+        const kc = new CarClock({ hub, settings: { get: (k) => raw[k] }, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'navchk-clock-')), log: { info() {}, warn() {}, error() {} } });
+        if (typeof car === 'number') {
+            const d = new Date(Date.now() - 4000 + car * 60000);
+            hooks.statusShowTimeDate({ displayHour: d.getUTCHours(), displayMinute: d.getUTCMinutes(), displaySecond: d.getUTCSeconds(), displayDateDay: d.getUTCDate(),
+                displayDateWeekDay: 7, displayDateMonth: d.getUTCMonth() + 1, displayDateYear: d.getUTCFullYear(), statusDisplayClockTimeDate: 1 });
+        }
+        return kc;
+    };
+    const T = Nav.Tracker();
+    T.field('carplay', 'projectedGuidanceActive', true, 0);
+    withWall(WALL, () => T.field('guidance', 'finalDestinationInfo', DEST(), 0));
+    const engine = (clock) => {
+        const h = Object.create(HudApp.prototype);
+        const set = { clock: '24h', units: 'metric' };
+        h.setting = (k) => set[k];
+        h.ctx = { clock };
+        h.directions = { eta: (o) => T.eta(0, o) };
+        return h;
+    };
+    const show = (h) => [h._token('time'), h._token('mapHead'), h._token('eta')].join(' | ');
+    withWall(WALL, () => {
+        const car = clockOf({}, 60), C = engine(car);
+        ok(car.source() === 'car' && show(C) === '11:47 | ARRIVE 12:04 · 17 MIN · 12 KM | ARRIVE 12:04 · 17 MIN · 12 KM',
+            'I2 the arrival by the car\'s clock (+60 at 10:47:30 UTC): the screen 11:47, ARRIVE 12:04 · 17 MIN · 12 KM, the HUD\'s token the same', show(C));
+        const N = engine(null), Q = engine(clockOf({}, null));
+        ok(show(N) === '--:-- | 17 MIN · 12 KM | 17 MIN · 12 KM' && show(Q) === show(N),
+            'I2 no car clock, or the car has not said its time: --:-- and no ARRIVE (17 MIN · 12 KM stay)', show(N) + ' / ' + show(Q));
+        const man = clockOf({ timeZone: 180 }, 60), M = engine(man);
+        ok(man.source() === 'manual' && !!man.mismatch() && show(M) === '13:47 | ARRIVE 14:04 · 17 MIN · 12 KM | ARRIVE 14:04 · 17 MIN · 12 KM',
+            'I2 the zone set by hand (+180) still leading, the car saying +60: the arrival by the screen\'s clock (13:47: ARRIVE 14:04)', show(M));
+        const agreed = clockOf({ timeZone: 10012 }, 60), A = engine(agreed);
+        ok(agreed.source() === 'car' && show(A) === show(C), 'I2 the zone set by hand agreeing with the car (10012, +60): the car\'s, the same arrival', show(A));
+    });
+})();
+
+wazeFile().then(mapNight).then(() => {
     console.log((failed ? 'FAILED ' : 'all ok ') + passed + ' ok, ' + failed + ' failed');
     process.exit(failed ? 1 : 0);
 }, (e) => { console.log('FAIL ' + (e && e.stack || e)); process.exit(1); });

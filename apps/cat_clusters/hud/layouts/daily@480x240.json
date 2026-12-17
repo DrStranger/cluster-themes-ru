@@ -18,7 +18,7 @@
       "default": "oil"
     }
   ],
-  "_about": "Calm everyday HUD: one row along the top with the gear (left, in the pocket beside BMW's gear letter), the oil temperature (a readout slot, only while abnormal) in the middle and the clock (a readout slot) at the right; the directions under it on the right; no speed of its own, since BMW's HUD always shows the speed. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from daily.json. The visible window (x 22..446, y 54..199) and BMW's items are approximate (about 15 px) until a calibration photo (wincal@480x240). Everything keeps 6 px inside that window and 6 px off BMW's gear letter, speed-limit sign, the bar under it and its speed, which KOMBI draws over this scene: the top band x 102..440, y 60..129 (to y 134 from x 116) and the right block x 228..440, y 60..193; nothing left of x 102 or under the speed (BMW's column). To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "_about": "Calm everyday HUD: one row along the top with the gear (left, in the pocket beside BMW's gear letter), the oil temperature (a readout slot, only while abnormal) in the middle and the clock (a readout slot) at the right; the arrival over the directions (0.30.0: ARRIVE 18:42 · 23 MIN while a route runs: as much of Track's ARRIVE 18:42 · 23 MIN · 12 KM as fits, whole parts from the end, \"dropTail\") and the directions under it on the right; no speed of its own, since BMW's HUD always shows the speed. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from daily.json. The visible window (x 22..446, y 54..199) and BMW's items are approximate (about 15 px) until a calibration photo (wincal@480x240). Everything keeps 6 px inside that window and 6 px off BMW's gear letter, speed-limit sign, the bar under it and its speed, which KOMBI draws over this scene: the top band x 102..440, y 60..129 (to y 134 from x 116) and the right block x 228..440, y 60..193; nothing left of x 102 or under the speed (BMW's column). To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
   "widgets": [
     {
       "id": "gear",
@@ -120,6 +120,23 @@
       ],
       "class": "overlay",
       "showWhen": "abnormal"
+    },
+    {
+      "id": "eta",
+      "type": "text",
+      "z": 10,
+      "x": 236,
+      "y": 96,
+      "w": 200,
+      "h": 20,
+      "text": "{{eta}}",
+      "font": "label@15",
+      "color": "dim",
+      "align": "right",
+      "spacing": 1,
+      "dropTail": " · ",
+      "toggle": "!navDirections=off",
+      "class": "overlay"
     },
     {
       "id": "nav",

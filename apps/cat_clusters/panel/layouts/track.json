@@ -315,7 +315,8 @@
       "font": "value",
       "color": "fg",
       "align": "center",
-      "conn": 1
+      "conn": 1,
+      "tyreTone": "FL"
     },
     {
       "id": "tFR_head",
@@ -357,7 +358,8 @@
       "font": "value",
       "color": "fg",
       "align": "center",
-      "conn": 1
+      "conn": 1,
+      "tyreTone": "FR"
     },
     {
       "id": "tRL_head",
@@ -399,7 +401,8 @@
       "font": "value",
       "color": "fg",
       "align": "center",
-      "conn": 1
+      "conn": 1,
+      "tyreTone": "RL"
     },
     {
       "id": "tRR_head",
@@ -441,7 +444,8 @@
       "font": "value",
       "color": "fg",
       "align": "center",
-      "conn": 1
+      "conn": 1,
+      "tyreTone": "RR"
     },
     {
       "id": "np_head",
@@ -741,21 +745,6 @@
       "align": "left",
       "hotWhen": "now",
       "coldWhen": "cold"
-    },
-    {
-      "id": "cold_note",
-      "type": "text",
-      "z": 5,
-      "x": 880,
-      "y": 613,
-      "w": 238,
-      "h": 27,
-      "text": "{{coldNote}}",
-      "font": "head",
-      "color": "dim",
-      "align": "right",
-      "coldWhen": "cold",
-      "showWhen": "!mapUp"
     },
     {
       "id": "fuel_head",
@@ -1059,6 +1048,24 @@
       "stripRow": "l"
     },
     {
+      "id": "warm_line",
+      "type": "text",
+      "z": 3,
+      "x": 634,
+      "y": 678,
+      "w": 336,
+      "h": 27,
+      "text": "{{warmLine}}",
+      "font": "head",
+      "color": "fg",
+      "align": "center",
+      "stripRow": "l",
+      "warmFrom": [
+        "oil",
+        "gearboxOil"
+      ]
+    },
+    {
       "id": "strip_range",
       "type": "text",
       "z": 3,
@@ -1255,7 +1262,7 @@
         "hot"
       ],
       "at": [
-        0.222,
+        0.111,
         0.889
       ],
       "zones": "sensor"
@@ -1321,9 +1328,9 @@
       "z": 5,
       "x": 716,
       "y": 154,
-      "w": 300,
+      "w": 340,
       "h": 27,
-      "text": "MAP",
+      "text": "{{mapHead}}",
       "font": "head",
       "color": "ink",
       "align": "left",

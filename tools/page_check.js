@@ -55,7 +55,14 @@
  * leaves, hides and shows, nothing written on open or leave, never the key or a position drawn or logged, and a
  * page_recorder.js that does not load (its tile says so; the page goes on). 0.29.1: every map code waze.js gives has its
  * own word; the real waze.js fed a status whose reason is "Stream lost" says «карта телефона потеряна — переподключите
- * телефон» on the main screen, and the developer details add "· HUD map: <hud_state> <hud_why> (<hud_reason>)". Each view is drawn in its key states too (en and ru, GPU and software
+ * телефон» on the main screen, and the developer details add "· HUD map: <hud_state> <hud_why> (<hud_reason>)". 0.30.0 (settingsGone): every
+ * key main.js gives the engines is in app.json; the removed ones (timeZone, config.utcOffsetMinutes) named nowhere in
+ * shared/ (but car_clock.js and tz.js, which read the old zone) or a layout; the seven hidden ones hidden (the unit
+ * overrides among them: an old mixed choice, km/h with °F, psi, hp, still shown so; "speed" follows «Единицы»); a saved
+ * demo "on" / "auto" off once on the update ("reset"); no throw, and the kit's own settings store (kit/runtime/mgu.js
+ * Settings) keeps the old zone in settings.json after a set(); «Демо» without «Демо-данные»; «Машина и единицы» with two
+ * rows on the right («Единицы»: what shows now, its list naming each whole set; clock) and the clock's line in its two
+ * states, «взять их» pressed; the tile without a zone. Each view is drawn in its key states too (en and ru, GPU and software
  * path, 800x480 and 480x240): on / off, by drive mode, an engine missing, cluster-render missing or connecting, the
  * screen or the HUD taken, the car off, a fault, the demo and BMW's warnings demo (playing, its step, each reason it
  * can't start, stopped by a real warning; one demo at a time through the two buttons), the tasks, every map code, the PHEV modes, every sensor
@@ -379,7 +386,9 @@ let worldSeq = 0;
  *      selector, 'P' by default as a parked car says it: alerts_demo.js starts only in P; null: never said),
  *      pageEngines (the ids the page is given, e.g. ['hud']: an app without a cluster engine),
  *      recorder (null: none, as when it failed to start; else a stand-in, fakeRecorder), rec (fn(view): that stand-in's
- *      view set up, design 5.6) }
+ *      view set up, design 5.6), clock (the car's clock, shared/car_clock.js, as main.js hands it to the engines and the
+ *      page: { car: minutes the cluster shows, or null for nothing yet }; by default the cluster shows UTC+3, as the old
+ *      default zone did; null: no clock at all, as when it failed to start) }
  */
 async function makeWorld(o) {
     o = o || {};
@@ -406,6 +415,7 @@ async function makeWorld(o) {
     };
     w.store = new Store(APP_JSON.settings, o.values);
     w.signals = fakeSignals();
+    w.clock = o.clock === null ? null : carClock(w.store, w.dir, o.clock && 'car' in o.clock ? o.clock.car : 180);
     w.spec = Object.assign({}, APP_JSON);
     const HudApp = require(path.join(SHARED, 'hud.js'));
     const SettingsView = require(path.join(SHARED, 'settings_view.js'));
@@ -420,7 +430,7 @@ async function makeWorld(o) {
             Object.assign(config, all[id]);
             const dataDir = path.join(w.dir, e.dir);
             try { fs.mkdirSync(dataDir); } catch (x) { /* there */ }
-            hud = new HudApp({ log: logger(w, e.tag || id), settings, signals: w.signals, spec: Object.assign({}, APP_JSON, { id: e.hello, config }), dataDir });
+            hud = new HudApp({ log: logger(w, e.tag || id), settings, signals: w.signals, spec: Object.assign({}, APP_JSON, { id: e.hello, config }), dataDir, clock: w.clock });
         }
         return { id, name: e.name, hud, settings, cfg: Object.assign({ title: APP_JSON.title }, CFG[id] || {}) };
     });
@@ -450,11 +460,29 @@ async function makeWorld(o) {
     const Page = pageClass();
     try {
         w.rec = o.recorder === null ? null : o.recorder || fakeRecorder(o.rec);
-        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec });
+        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec, clock: w.clock });
         await Promise.resolve(w.page.start());
     } catch (e) { problem('page start [' + w.name + ']', e && e.stack || e); w.page = null; }
     await flush();
     return w;
+}
+/**
+ * The car's clock (shared/car_clock.js) on a stand-in hub, over the world's store (the raw kit store main.js gives it:
+ * an old "timeZone" there is the zone set by hand) and data folder; car: the minutes east of UTC the cluster shows now
+ * (fed once, a few seconds behind, as on the F40), null: nothing yet. clock.show(minutes) feeds it again.
+ */
+function carClock(store, dir, car) {
+    const CarClock = require(path.join(SHARED, 'car_clock.js'));
+    const h = {};
+    const hub = { watch: (iface, inst, handlers) => { if (iface === 'de.bmw.infotainment.KombiIF') Object.assign(h, handlers); return Promise.resolve({ iface, available: true }); } };
+    const c = new CarClock({ hub, settings: store, dataDir: dir, log: logger(null, 'clock') });
+    c.show = (m) => {
+        const d = new Date(Date.now() - 4000 + m * 60000);
+        h.statusShowTimeDate({ displayHour: d.getUTCHours(), displayMinute: d.getUTCMinutes(), displaySecond: d.getUTCSeconds(), displayDateDay: d.getUTCDate(),
+            displayDateWeekDay: 'MITTWOCH', displayDateMonth: d.getUTCMonth() + 1, displayDateYear: d.getUTCFullYear(), statusDisplayClockTimeDate: 1 });
+    };
+    if (typeof car === 'number') c.show(car);
+    return c;
 }
 function dispose(w) {
     clock.dropWorld(w);
@@ -826,7 +854,7 @@ const VIEWS = [
     { name: 'gallery_mode', parent: 'p1', by: /COMFORT|Всегда/ },
     { name: 'calibration', parent: 'p10', by: /Калибровка/ },
     { name: 'details', parent: 'p10', by: /Подробности для разработчика/, dev: true },
-    { name: 'pick_speed', parent: 'p8', by: /Скорость/, overlay: true },
+    { name: 'pick_units', parent: 'p8', by: /^Единицы /, overlay: true },
     { name: 'pick_colours', parent: 'p4', by: /Цвета/, overlay: true },
     { name: 'confirm_reset', parent: 'p2', by: /Вернуть как было/, overlay: true },
     // the recorder (0.29.0): "Стереть всё" asks first; the server row with an address set gives a list
@@ -940,16 +968,16 @@ async function traverse(lang, hud) {
         if (i < 0) issue('views', lang + ' ' + hud, 'no "Все настройки списком" in More');
         else { await pressAt(w, more, i); ok(w.openSettings === n + 1, lang + ' ' + hud + ': "Все настройки списком" opens the kit\'s settings (ctx.openSettings)', 'openSettings calls ' + (w.openSettings - n)); }
     } catch (e) { issue('views', lang + ' ' + hud, e.message); }
-    // the time zone and the tank: the kit's sheet (pick_sheet.js), drawn here as the kit would
+    // the tank: the kit's sheet (pick_sheet.js), drawn here as the kit would (0.30.0: no time zone row, the time is the car's)
     try {
         const p8 = await open(w, 'p8');
-        const i = lang === 'ru' ? find(p8, /Часовой пояс/) : p8.keys.indexOf(NAVKEY.tz);
-        if (lang === 'ru' && i >= 0) NAVKEY.tz = p8.keys[i];
+        const i = p8.keys.indexOf('set:tankLitres');
         const n = w.sheets.length;
         if (i >= 0) {
             await pressAt(w, p8, i);
-            if (ok(w.sheets.length === n + 1, lang + ' ' + hud + ': the time zone opens a kit sheet (ctx.sheet)', 'sheets opened ' + (w.sheets.length - n))) sheetCheck(w, w.sheets[w.sheets.length - 1], 'sheet_timezone');
-        } else issue('views', lang + ' ' + hud, 'no time zone row on Машина и единицы');
+            if (ok(w.sheets.length === n + 1, lang + ' ' + hud + ': the tank opens a kit sheet (ctx.sheet)', 'sheets opened ' + (w.sheets.length - n))) sheetCheck(w, w.sheets[w.sheets.length - 1], 'sheet_tank');
+        } else issue('views', lang + ' ' + hud, 'no tank row on Машина и единицы');
+        if (lang === 'ru' && p8.has(/Часовой пояс/)) issue('views', lang + ' ' + hud, 'a time zone row on Машина и единицы (0.30.0: the time is the car\'s)');
     } catch (e) { issue('views', lang + ' ' + hud, e.message); }
     // looking at every view changed no setting (spec 5.4: the saved values stay)
     const after = JSON.stringify(w.store.values);
@@ -969,7 +997,7 @@ function sheetCheck(w, sh, name) {
     r.targets = tg.map((t, i) => ({ x: t.x, y: t.y, w: t.w, h: t.h, key: 'sheet:' + i, run: t.act }));
     const s = snapshot(w, r);
     checkFrame(s, { view: name, cutsOk: true, sheet: true });
-    if (w.lang === 'ru' && !s.has(/Москва/)) issue('views', 'ru ' + name, 'no "Москва (UTC+3)" in the time zone list');
+    if (w.lang === 'ru' && name === 'sheet_tank' && !s.has(/Бак/)) issue('views', 'ru ' + name, 'no "Бак" over the tank list');
 }
 
 /** Spec 3.1, checks 5 and 7 (order) on the main screen. */
@@ -1007,8 +1035,8 @@ const EXPECT = {
     p5: [/Размер/, /По центру/],
     p6: [/МИГАТЬ КРАСНЫМ, ЕСЛИ ВЫШЕ/i, /ЛАМПЫ ПЕРЕКЛЮЧЕНИЯ/i, /Отсечка/, /Беречь холодный мотор/, /Проверить лампы/],
     p7: [/Шкала/, /След/, /Поменять лево и право/, /Торможение сверху/, /Сбросить/],
-    p8: [/МАШИНА/i, /Бак/, /Запускать вместе с машиной/, /Язык страницы/, /Скорость/, /Температура/, /Давление/, /Мощность/, /Часы/, /Часовой пояс/],
-    p9: [/ПОЕЗДКА/, /Показать демо/, /УВЕДОМЛЕНИЯ BMW/, /Показать уведомления BMW/, /Демо-данные/],
+    p8: [/МАШИНА/i, /Бак/, /Запускать вместе с машиной/, /Язык страницы/, /^Единицы$/, /Часы/],
+    p9: [/ПОЕЗДКА/, /Показать демо/, /УВЕДОМЛЕНИЯ BMW/, /Показать уведомления BMW/],
     p10: [/ЗЕРКАЛО КАРТЫ CARPLAY/i, /МЕСТО НА HUD НАД СКОРОСТЬЮ/i, /Калибровка/, /Подробности для разработчика/],
     p11: [/ЗАПИСЬ/, /ОТПРАВКА/, /Записывать поездки/, /Сервер/, /Отправить сейчас/, /Стереть всё/, /На флеше: 4,2 из 32,0 МБ · 3 поездки/,
         /Наберите один раз латиницей — только имя сайта, без паролей\./, /Пишет датчики и GPS каждой поездки/],
@@ -1081,7 +1109,11 @@ async function viewStates(lang) {
         { view: 'p5', state: 'moved', o: { hud: '480x240', values: { h_hudX: 30, h_hudY: -20, h_hudScale: 90 }, files: { 'hud/hud_size.json': { seen: ['800x480', '480x240'], last: '480x240', reset: null } } }, expect: L && [/Сдвиг: 3 вправо, 2 вверх|Сдвиг: 3 вправо, 2 вниз/, /90 %/] },
         { view: 'p5', state: 'G-series', o: { hud: '800x480' } },
         { view: 'p8', state: 'F40 not answered', o: { hud: '480x240' }, expect: L && [/BMW M135i \(F40\)/] },
-        { view: 'p8', state: 'US units', o: { values: { units: 'us', clock: '12h', timeZone: 10001 } } },
+        { view: 'p8', state: 'US units', o: { values: { units: 'us', clock: '12h' } } },
+        // the clock's one line (0.30.0): the car has not said its time; the zone set by hand before differs from the car's
+        { view: 'p8', state: 'clock not known', o: { clock: { car: null } }, expect: L && [/^Часы: ждём машину$/] },
+        { view: 'p8', state: 'clock: the hand-set zone differs', o: { values: { timeZone: 180 }, clock: { car: 60 } }, expect: L && [/^Часы машины \d\d:\d\d · взять их$/], keysHave: ['clock:adopt'] },
+        { view: 'p8', state: 'clock: no clock at all', o: { clock: null }, expect: L && [/^Часы: ждём машину$/] },
         { view: 'p9', state: 'moving', set: (w) => w.engines.forEach((e) => { if (e.hud) e.hud.demoBlocked = () => 'moving'; }), expect: L && [/Остановитесь, чтобы показать демо/] },
         { view: 'p9', state: 'a real BMW warning up (the drive demo)', set: (w) => w.engines.forEach((e) => { if (e.hud) e.hud.demoBlocked = () => (e.id === 'cluster' ? 'real' : null); }), expect: L && [/Сейчас на приборах настоящее сообщение BMW/] },
         { view: 'p9', state: 'playing', set: (w) => w.engines.forEach((e) => { if (e.hud) { e.hud.demoPlaying = () => true; e.hud.demoLeft = () => 42000; } }), expect: L && [/Остановить демо/, /осталось 42 с/] },
@@ -1141,6 +1173,7 @@ async function viewStates(lang) {
             }
             checkFrame(s, { view: st.view, state: st.state, dev: st.dev });
             (st.expect || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re); });
+            (st.keysHave || []).forEach((k) => { if (s.keys.indexOf(k) < 0) issue('views', where, 'no target ' + k); });
             if (st.noPlay && s.keys.indexOf('demo:play') >= 0) issue('words', where, '"Показать демо" can be pressed with both displays off (hud.js demoBlocked / _demoModes ignore on = false)');
             if (st.noAlerts && s.keys.indexOf('demo:alerts') >= 0) issue('words', where, '"Показать уведомления BMW" can be pressed though it can\'t start (hud.js alertsDemoBlocked)');
             if (st.view === 'p9' && !st.noAlerts && !/no cluster/.test(st.state) && s.keys.indexOf('demo:alerts') < 0) issue('views', where, 'no target demo:alerts');
@@ -1603,12 +1636,7 @@ function dictionary(PT) {
         const sl = call(PT.wazeText, ['streamLost']);
         ok(sl === 'карта телефона потеряна — переподключите телефон', 'check 10: streamLost in Russian: «карта телефона потеряна — переподключите телефон» (plan 3)', sl);
     }
-    if (fn('zoneName')) {
-        const tzs = APP_JSON.settings.find((x) => x.key === 'timeZone');
-        const bad = (tzs ? tzs.steps : []).filter((v) => latinLeft(call(PT.zoneName, [v]))).map((v) => v + ' -> ' + call(PT.zoneName, [v]));
-        ok(!bad.length, 'check 10: zoneName() has Russian for every time zone', clip(bad.join(', '), 300));
-        if (fn('zoneOrder') && tzs) { const order = PT.zoneOrder(tzs.steps.slice()); ok(Array.isArray(order) && order[0] === -9999 && order[1] === 10014, 'zoneOrder(): "As in iDrive" first, then Moscow (3.5 П8)', JSON.stringify((order || []).slice(0, 4))); }
-    }
+    ok(!fn('zoneName') && !fn('zoneOrder'), 'check 10: no time zone names any more (0.30.0: the time is the car\'s, no zone to pick)');
     if (fn('probeWhy')) {
         const reasons = ['the last hud probe ended less than 10000 ms ago', 'slot 0x352 is not in the latest slot table', 'scene 0x10004f8 was refused as unknown by the display (E_DCSM_SCENE_UNKNOWN)',
             'hud probes are off until cluster-render restarts: the display service went away', 'target hud is shown since less than 3000 ms', 'refused: E_DCSM_SLOTID_UNKNOWN', 'parked behind stock', 'something new'];
@@ -1705,7 +1733,7 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.29.1', 'app.json: version 0.29.1', APP_JSON.version);
+    ok(APP_JSON.version === '0.30.0', 'app.json: version 0.30.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
     const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js', 'page_recorder.js',
         'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
@@ -1724,9 +1752,143 @@ function appJson() {
     ok(pos && pos._optional && pos._instances === 'Main_Instance' && pos.currentLocation === 'rs' && gps && gps._optional && gps.GPSPositionCAN === 'rs' &&
         gps.GPSPositionExtendedCAN === 'rs' && !Object.keys(sig).some((k) => /AcceleratorPedal/.test(k)),
         'app.json: Positioning (Main_Instance) and GPSData, both _optional; no AcceleratorPedal in 0.29.0', JSON.stringify([pos, gps]));
-    const keysBefore = ['c_hudLayout', 'c_byMode', 'h_hudLayout', 'h_hudX', 'tankLitres', 'timeZone', 'redline', 'demo'];
+    const keysBefore = ['c_hudLayout', 'c_byMode', 'h_hudLayout', 'h_hudX', 'tankLitres', 'redline', 'demo'];
     const lost = keysBefore.filter((k) => !by(k));
     ok(!lost.length, 'app.json: the saved keys are all still there', lost.join(', '));
+}
+
+/**
+ * 0.30.0, settings that went: the time zone (the time is the car's, shared/car_clock.js); hidden (no row, a value saved
+ * before still read): the plug-in hybrid's two modes, the driver camera's room, the demo data (back to off once, "reset"),
+ * the temperature, pressure and power units (one «Единицы» row for all; a mixed choice saved before is kept: the review's O-1).
+ */
+const REMOVED_KEYS = ['timeZone'];
+const HIDDEN_KEYS = ['c_inHybrid', 'c_inElectric', 'c_cameraNotch', 'demo', 'tempUnits', 'pressureUnits', 'powerUnits'];
+/** The kit's own settings store (kit/runtime/mgu.js class Settings, read from its source: the module itself needs the
+ *  built app) over a settings.json in dir. */
+function kitSettings(dir) {
+    const src = fs.readFileSync(path.join(KIT, 'mgu.js'), 'utf8');
+    const at = src.indexOf('class Settings {');
+    let depth = 0, k = src.indexOf('{', at), str = null;
+    for (; k < src.length; k++) {
+        const ch = src[k];
+        if (str) { if (ch === '\\') k++; else if (ch === str) str = null; continue; }
+        if (ch === '"' || ch === "'" || ch === '`') { str = ch; continue; }
+        if (ch === '/' && src[k + 1] === '/') { k = src.indexOf('\n', k); continue; }
+        if (ch === '/' && src[k + 1] === '*') { k = src.indexOf('*/', k) + 1; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) break;
+    }
+    const sandbox = { fs, path, DATA_DIR: dir, log: { warn() {}, error() {}, info() {} }, JSON, Object, Map };
+    return vm.runInNewContext(src.slice(at, k + 1) + '\nSettings', sandbox);
+}
+async function settingsGone() {
+    const T = '0.30.0 settings';
+    const keys = APP_JSON.settings.map((x) => x.key);
+    // every key main.js hands the engines is in app.json (a key left in SHARED would show an old saved value)
+    const lost = [];
+    Object.keys(ENGINES || {}).forEach((id) => (ENGINES[id].own || []).forEach((k) => { if (keys.indexOf(ENGINES[id].prefix + k) < 0) lost.push(ENGINES[id].prefix + k); }));
+    (SHARED_KEYS || []).forEach((k) => { if (keys.indexOf(k) < 0) lost.push(k); });
+    ok(!lost.length && (SHARED_KEYS || []).length > 10, T + ': every key main.js gives the engines (own, SHARED) is in app.json', lost.join(', '));
+    // the removed ones: nowhere in app.json, main.js's lists, shared/ (but car_clock.js and tz.js) or a layout
+    const named = [];
+    REMOVED_KEYS.forEach((k) => { if (keys.indexOf(k) >= 0 || (SHARED_KEYS || []).indexOf(k) >= 0) named.push('app.json / SHARED ' + k); });
+    if ('utcOffsetMinutes' in (APP_JSON.config || {}) || /utcOffsetMinutes/.test(String((APP_JSON.config || {})._comment))) named.push('app.json config utcOffsetMinutes');
+    const re = new RegExp('\\b(' + REMOVED_KEYS.concat(['utcOffsetMinutes']).join('|') + ')\\b');
+    fs.readdirSync(SHARED).filter((f) => f.endsWith('.js') && f !== 'car_clock.js' && f !== 'tz.js').forEach((f) => {
+        const m = re.exec(fs.readFileSync(path.join(SHARED, f), 'utf8'));
+        if (m) named.push('shared/' + f + ' ' + m[1]);
+    });
+    ['panel', 'hud'].forEach((d) => fs.readdirSync(path.join(APP, d, 'layouts')).filter((f) => f.endsWith('.json')).forEach((f) => {
+        const m = re.exec(fs.readFileSync(path.join(APP, d, 'layouts', f), 'utf8'));
+        if (m) named.push(d + '/layouts/' + f + ' ' + m[1]);
+    }));
+    ok(!named.length, T + ': ' + REMOVED_KEYS.join(', ') + ' and config.utcOffsetMinutes are gone: not in app.json, main.js, shared/ (but car_clock.js and tz.js) or a layout', named.join(', '));
+    const shown = HIDDEN_KEYS.filter((k) => { const it = APP_JSON.settings.find((x) => x.key === k); return !it || it.hidden !== true; });
+    const demo = APP_JSON.settings.find((x) => x.key === 'demo');
+    ok(!shown.length && demo && demo.default === 'off' && (SHARED_KEYS || []).indexOf('demo') >= 0,
+        T + ': ' + HIDDEN_KEYS.join(', ') + ' hidden ("hidden": true; demo still off by default and shared: car.js reads a missing one as auto)', shown.join(', '));
+    // demo off by default reaches the engines: no made-up data with no car (a missing "demo" would be auto: car.js)
+    const w0 = await makeWorld({ name: 'demo off', lang: 'en' });
+    await clock.tick(8000);
+    const dd = w0.engines.filter((e) => e.hud).map((e) => e.settings.get('demo') + ' ' + !!e.hud.car.data().demo);
+    ok(dd.length === 2 && dd.every((x) => x === 'off false'), T + ': no car for 8 s: the engines see demo "off" and show no made-up data', dd.join(' | '));
+    // old values in the store: a mixed choice kept (km/h with °F, psi, hp), no throw; the kit keeps the old zone in
+    // settings.json after a set() (a step back finds it)
+    const OLD = { timeZone: 10014, tempUnits: 'f', pressureUnits: 'psi', powerUnits: 'hp', units: 'metric' };
+    const w = await makeWorld({ name: 'old settings', lang: 'ru', values: OLD });
+    await clock.tick(1100);
+    const units = w.engines.filter((e) => e.hud).map((e) => [e.hud._token('u:temp'), e.hud._token('u:pressure'), e.hud._us('power') ? 'hp' : 'kW', e.hud._token('u:speedLc')].join(' '));
+    ok(units.length === 2 && units.every((u) => u === '°F psi hp km/h') && !problems.some((x) => /old settings/.test(x)),
+        T + ': old tempUnits f, pressureUnits psi, powerUnits hp with km/h, timeZone 10014 in the store: both engines keep the mixed choice (°F psi hp km/h), no throw', units.join(' | '));
+    const sm = require(path.join(SHARED, 'sensors.js')), got = (o) => (k) => o[k];
+    const imp = ['temp', 'pressure', 'power', 'speed'].map((k) => [sm.imperial(got(OLD), k), sm.imperial(got({ units: 'us', tempUnits: 'c', pressureUnits: 'bar', powerUnits: 'kw' }), k),
+        sm.imperial(got({ units: 'us', tempUnits: 'speed', pressureUnits: 'speed', powerUnits: 'speed' }), k), sm.imperial(got({ units: 'metric' }), k)].join('/'));
+    ok(imp.join(' ') === 'true/false/true/false true/false/true/false true/false/true/false false/true/true/false',
+        T + ': sensors.imperial(): a saved °F, psi, hp (or °C, bar, kW) still counts (the UK\'s mph with °C, issues #24 / #32 / #37); "speed" or none follows «Единицы»', imp.join(' '));
+    const dir = fs.mkdtempSync(path.join(TMP, 'data', 'kit'));
+    let kept = null, err = null;
+    try {
+        fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(OLD));
+        const Settings = kitSettings(dir);
+        const st = new Settings(APP_JSON.settings);
+        st.set('units', 'us');
+        kept = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+    } catch (e) { err = e.message; }
+    ok(!err && kept && REMOVED_KEYS.every((k) => kept[k] === OLD[k]) && kept.units === 'us' && kept.tempUnits === 'f',
+        T + ': the kit\'s store keeps the old keys in settings.json after a set() (back to 0.29.1, the old zone is there)', err || JSON.stringify(kept && REMOVED_KEYS.map((k) => kept[k])));
+    // the demo data hidden: a saved "on" (or "auto") goes back to off once on the update (no row to turn it off: the
+    // review's O-2), the mark kept; set again by hand later, it stays
+    const ddir = fs.mkdtempSync(path.join(TMP, 'data', 'kit'));
+    let demoSeen = null, demoErr = null;
+    try {
+        fs.writeFileSync(path.join(ddir, 'settings.json'), JSON.stringify({ demo: 'on', units: 'metric' }));
+        const Settings = kitSettings(ddir);
+        const a = new Settings(APP_JSON.settings), first = a.get('demo'), file1 = JSON.parse(fs.readFileSync(path.join(ddir, 'settings.json'), 'utf8'));
+        a.set('demo', 'on');
+        const b = new Settings(APP_JSON.settings);
+        fs.writeFileSync(path.join(ddir, 'settings.json'), JSON.stringify({ demo: 'auto' }));
+        const c = new Settings(APP_JSON.settings);
+        demoSeen = [first, file1.demo, file1._reset_demo, b.get('demo'), c.get('demo')].join(' ');
+    } catch (e) { demoErr = e.message; }
+    ok(!demoErr && demoSeen === 'off off 1 on off', T + ': a saved demo "on" or "auto" is off after the update (once, "reset": 1, written back); set by hand afterwards it stays',
+        demoErr || demoSeen);
+    // «Демо»: no «Демо-данные»; «Машина и единицы»: speed and clock on the right, the clock's line
+    const p9 = await open(w, 'p9');
+    ok(!p9.has(/Демо-данные/) && p9.keys.indexOf('set:demo') < 0, T + ': «Демо» has no «Демо-данные» row', p9.keys.join(' '));
+    const p8 = await open(w, 'p8');
+    const right = p8.keys.filter((k) => /^set:(units|clock|tempUnits|pressureUnits|powerUnits|timeZone)$/.test(k));
+    ok(right.join(' ') === 'set:units set:clock' && !p8.has(/Часы: ждём машину|взять их/) && !p8.has(/Температура|Давление|Часовой пояс|^Скорость$/) &&
+        p8.has(/^Единицы$/) && p8.has(/^км\/ч, °F, psi, л\. с\.$/),
+        T + ': «Машина и единицы» on the right: Единицы (what shows now: км/ч, °F, psi, л. с. with the old mixed choice) and Часы only; the car\'s time known and no zone set by hand: no clock line', right.join(' '));
+    const iu = p8.keys.indexOf('set:units');
+    const pu = iu >= 0 ? await pressAt(w, p8, iu) : null;
+    ok(iu >= 0 && pu.has(/^км\/ч, °C, бар, кВт$/) && pu.has(/^mph, °F, psi, л\. с\.$/), T + ': the «Единицы» list names each whole set: «км/ч, °C, бар, кВт», «mph, °F, psi, л. с.» (the review\'s O-4)',
+        pu ? clip(pu.texts.map((t) => t.s).join(' / ')) : 'no units row');
+    await back(w);
+    const wm = await makeWorld({ name: 'units plain', lang: 'ru' });
+    const m8 = await open(wm, 'p8');
+    ok(m8.has(/^км\/ч, °C, бар, кВт$/), T + ': no old choice: «Единицы» says «км/ч, °C, бар, кВт»', clip(m8.texts.map((t) => t.s).join(' / ')));
+    const more = await open(w, 'more');
+    const tile = more.texts.find((t) => /^км\/ч · бак \d+ л$/.test(t.s));
+    ok(!!tile, T + ': the tile «Машина и единицы» says «км/ч · бак 65 л» (no zone)', clip(more.texts.map((t) => t.s).filter((x) => /бак/.test(x)).join(' / ')));
+    // the zone set by hand (UTC+3) against the car's UTC+1: the button; pressed: the car's, the line gone
+    const w2 = await makeWorld({ name: 'clock adopt', lang: 'ru', values: { timeZone: 180 }, clock: { car: 60 } });
+    await clock.tick(1100);
+    const c = w2.clock, was = [c.source(), c.offset()].join(' ');
+    const q8 = await open(w2, 'p8');
+    const hm = (() => { const d = new Date(Date.now() + 60 * 60000); return ('0' + d.getUTCHours()).slice(-2) + ':' + ('0' + d.getUTCMinutes()).slice(-2); })();
+    const i = q8.keys.indexOf('clock:adopt');
+    const before = q8.has(new RegExp('^Часы машины ' + hm + ' · взять их$'));
+    if (i >= 0) await pressAt(w2, q8, i);
+    const after = await open(w2, 'p8');
+    let file = null;
+    try { file = JSON.parse(fs.readFileSync(path.join(w2.dir, 'clock.json'), 'utf8')); } catch (e) { file = null; }
+    ok(was === 'manual 180' && before && i >= 0 && c.source() === 'car' && c.offset() === 60 && after.keys.indexOf('clock:adopt') < 0 && !after.has(/взять их/) && file && file.legacyDone === true,
+        T + ': a zone set by hand (UTC+3), the car\'s UTC+1: «Часы машины ' + hm + ' · взять их»; pressed: the car\'s time, the line gone, kept', [was, before, i, c.source(), c.offset(), JSON.stringify(file)].join(' '));
+    const en = await makeWorld({ name: 'clock waiting en', lang: 'en', clock: { car: null } });
+    const e8 = await open(en, 'p8');
+    ok(e8.has(/^Clock: waiting for the car$/) && e8.keys.indexOf('clock:adopt') < 0, T + ': nothing from the car yet: «Clock: waiting for the car», no button', e8.keys.join(' '));
 }
 
 /* ---------------- the HUD slot probe panel (spec 3.5 П10 B, probe_design 4) ---------------- */
@@ -2245,7 +2407,9 @@ async function recorderPage() {
             ['all sent today', (v) => { v.rec = 'wait'; v.store.unsentSegs = 0; v.store.lastSentAt = at(15, 11, 5); v.up.state = 'idle'; }, on, 'отправлено · сегодня в 14:05', false],
             ['all sent yesterday', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(14, 11, 5); v.up.state = 'idle'; }, on, 'отправлено · вчера в 14:05', false],
             ['all sent before', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(12, 11, 5); v.up.state = 'idle'; }, on, 'отправлено · 12.12 в 14:05', false],
-            ['all sent, UTC+12 the next day', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(15, 11, 5); v.up.state = 'idle'; }, { recOn: true, timeZone: 10024 }, 'отправлено · сегодня в 23:05', false],
+            ['all sent, UTC+12 the next day', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(15, 11, 5); v.up.state = 'idle'; }, { recOn: true }, 'отправлено · сегодня в 23:05', false, { clock: { car: 720 } }],
+            ['all sent, by a zone set by hand (UTC+12), the car silent', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(15, 11, 5); v.up.state = 'idle'; }, { recOn: true, timeZone: 10024 }, 'отправлено · сегодня в 23:05', false, { clock: { car: null } }],
+            ['all sent, the car\'s time not known', (v) => { v.store.unsentSegs = 0; v.store.lastSentAt = at(15, 11, 5); v.up.state = 'idle'; }, { recOn: true }, 'отправлено · сегодня', false, { clock: { car: null } }],
             ['waiting', (v) => { v.rec = 'wait'; v.up.state = 'offline'; }, on, 'ждёт машину · 4,2 МБ', false],
         ];
         for (const c of tileCases) {
@@ -2675,6 +2839,40 @@ async function wazeHud() {
     }
 }
 
+/**
+ * 0.30.0: «Карта ночью» on «Ещё › Вид приборов» (P3): only while the map is in the theme, right under «Карта в теме»,
+ * 100 % / 80 % / 60 % in a list, saved as c_mapNight; English «Map at night».
+ */
+async function mapNightRow() {
+    const T = 'map at night';
+    const item = APP_JSON.settings.find((x) => x.key === 'c_mapNight');
+    ok(!!item && item.default === 100 && JSON.stringify(item.options.map((o) => o[0])) === '[100,80,60]' && PAGE_TEXT && PAGE_TEXT.RU['Map at night'] === 'Карта ночью',
+        T + ': app.json c_mapNight 100 / 80 / 60 (100 by default), «Карта ночью» in page_text');
+    let w = await makeWorld({ name: T + ' off', lang: 'ru', values: { c_mapInTheme: false } });
+    let s = await open(w, 'p3');
+    ok(!s.has(/Карта ночью/) && s.keys.indexOf('set:mapNight') < 0, T + ': the map not in the theme: no «Карта ночью»', clip(s.all.join(' / '), 200));
+    dispose(w);
+    w = await makeWorld({ name: T, lang: 'ru', values: { c_mapInTheme: true } });
+    s = await open(w, 'p3');
+    checkFrame(s, { view: 'p3' });         // the size, cut, target and Latin checks on the view with the row (reported with the views)
+    const i = s.keys.indexOf('set:mapNight'), m = s.keys.indexOf('set:mapInTheme');
+    ok(i >= 0 && s.label(i).indexOf('Карта ночью') >= 0 && s.label(i).indexOf('100 %') >= 0 && m >= 0 && s.targets[i].y > s.targets[m].y && Math.abs(s.targets[i].x - s.targets[m].x) < 2,
+        T + ': the map in the theme: «Карта ночью · 100 %» under «Карта в теме», in the left column', i >= 0 ? s.label(i) : clip(s.keys.join(' '), 200));
+    s = await pressKey(w, s, 'set:mapNight');
+    const picks = s.keys.filter((k) => /^pick:\d/.test(k));
+    ok(w.page.picker && picks.join(' ') === 'pick:100 pick:80 pick:60' && s.has(/^100 %$/) && s.has(/^80 %$/) && s.has(/^60 %$/), T + ': a list of 100 %, 80 %, 60 %', picks.join(' '));
+    s = await pressKey(w, s, 'pick:80');
+    const j = s.keys.indexOf('set:mapNight');
+    ok(w.store.get('c_mapNight') === 80 && j >= 0 && s.label(j).indexOf('80 %') >= 0 && !w.page.picker, T + ': 80 % picked: saved as c_mapNight 80, the row says it', String(w.store.get('c_mapNight')));
+    dispose(w);
+    w = await makeWorld({ name: T + ' en', lang: 'en', values: { c_mapInTheme: true, c_mapNight: 60 } });
+    s = await open(w, 'p3');
+    checkFrame(s, { view: 'p3' });
+    const k = s.keys.indexOf('set:mapNight');
+    ok(k >= 0 && /Map at night/.test(s.label(k)) && /60 %/.test(s.label(k)), T + ' (en): «Map at night · 60 %»', k >= 0 ? s.label(k) : '');
+    dispose(w);
+}
+
 async function main() {
     const t0 = REAL.hrtime();
     const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js', 'page_recorder.js'];
@@ -2682,6 +2880,7 @@ async function main() {
     if (!ENGINES || !SHARED_KEYS) { fail('apps/cat_clusters/main.js', 'ENGINES / SHARED not readable'); return finish(t0); }
     const PT = PAGE_TEXT = optional('page_text.js');
     appJson();
+    try { await settingsGone(); } catch (e) { fail('0.30.0 settings', e.stack.split('\n').slice(0, 3).join(' | ')); }
     node8Apis();
     kitCatalog();
     atlasBoxes(PT);
@@ -2709,6 +2908,7 @@ async function main() {
     try { await recorderPage(); } catch (e) { fail('Самописец', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await recorderDocs(); } catch (e) { fail('Самописец docs', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await wazeHud(); } catch (e) { fail('map: the phone\'s stream lost', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await mapNightRow(); } catch (e) { fail('map at night', e.stack.split('\n').slice(0, 3).join(' | ')); }
     return finish(t0);
 }
 

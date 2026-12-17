@@ -14,15 +14,28 @@
  *     line; only while they name the same artist or album (a stale item of another song is not taken); USB / Bluetooth
  *     TITLE lines and radio texts always win; nothing plays while the unit says "no source";
  *   - the next song of the same album (only the item changes), a cover's bytes in the item (parsed fast, never logged
- *     whole), the "Now playing check" line, and the item read again when the song changes (a unit with no notifier).
- * Node 8 or later; loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js).
+ *     whole), the "Now playing check" line, and the item read again when the song changes (a unit with no notifier);
+ *   - 0.30.0, the region's letters ("Đorđe Balašević" was "ore Balasevic"): (a) the song's text keeps Serbian Latin and
+ *     Cyrillic, Latin-1 / Extended-A letters with their marks, also without ICU (String normalize as a no-op: a mark on
+ *     its own goes, its letter stays); other letters to their base (ơ to o) or kept as they are (ə, Greek: drawn "?"),
+ *     never left out; emoji and symbols go; "no source" still caught; (b) the seven music fonts have the Serbian
+ *     letters (the Roboto ones the Cyrillic ones too), drawn unlike their base letters, and tools/bake_fonts.py bakes
+ *     them; (c) Track's music cells keep their height (ru_title 48, ru_artist 35) and every text box with a music font
+ *     is at least its cell tall; (d) a corpus of the region's names drawn in every music font and in "head": every
+ *     letter folded to one the font has (shared/hud_text.js fold), each with ink, none blank, no "?" for a letter the
+ *     song text keeps, a letter no rule knows a "?"; (e) measure() is the folded text's advances, a pair of surrogates
+ *     one character.
+ * Node 8 or later; loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel is
+ * apps/cat_clusters/panel).
  */
+const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 
 const ROOT = path.resolve(__dirname, '..');
 const SHARED = path.join(ROOT, 'shared');
 const KIT = path.join(ROOT, 'kit', 'runtime');
+const APP = path.join(ROOT, 'apps', 'cat_clusters');
 const VERBOSE = process.argv.indexOf('--verbose') >= 0;
 const realResolve = Module._resolveFilename;
 Module._resolveFilename = function (req, parent, isMain, opts) {
@@ -30,7 +43,11 @@ Module._resolveFilename = function (req, parent, isMain, opts) {
     if (m && parent && parent.filename && path.dirname(parent.filename) === SHARED) return realResolve.call(this, path.join(KIT, m[1]), parent, isMain, opts);
     return realResolve.call(this, req, parent, isMain, opts);
 };
+const pack = require(path.join(KIT, 'pack.js'));
+const packOpen = pack.open;
+pack.open = (dir) => packOpen(path.dirname(dir) === SHARED ? path.join(APP, path.basename(dir)) : dir);
 const HudApp = require(path.join(SHARED, 'hud.js'));
+const hudText = require(path.join(SHARED, 'hud_text.js'));
 
 let failed = 0, passed = 0;
 const logs = [];
@@ -105,6 +122,126 @@ ok(run({ firstLineText: 'USB Song', firstLineType: 3, secondLineText: 'USB Band'
 ok(run({ firstLineText: 'BT Song', firstLineType: 'TITLE', secondLineText: 'BT Band', secondLineType: 'ARTIST' }, [['menu', { sink: 'FRONT', firstLineText: 'BT Band', secondLineText: 'x', thirdLineText: 'Other' }]]), ['BT Song', 'BT Band'], 'Bluetooth TITLE / ARTIST and a menu: Bluetooth\'s');
 ok(run({ firstLineText: 'Europa Plus', firstLineType: 0, secondLineText: 'Hit FM text', secondLineType: 0 }, [['player', item('Song', 'Band', 'The Album')]]), ['Europa Plus', 'Hit FM text'], 'radio, untagged, and a stale CarPlay item: the radio\'s');
 ok(run({ firstLineText: 'No active entertainment source', firstLineType: 0 }, [['player', item('Song', 'Band', 'The Album')]]), ['', ''], 'nothing plays and a stale CarPlay item: nothing');
+
+// ---- 0.30.0: the region's letters (Serbian first: "Đorđe Balašević" was "ore Balasevic")
+const SERBIAN = 'ĐđŠšČčĆćŽž', SERBIAN_CYR = 'ЂЈЉЊЋЏђјљњћџ';
+const title = (t) => run({ firstLineText: t, firstLineType: 'TITLE', secondLineText: 'x', secondLineType: 'ARTIST' })[0];
+{
+    // (a) the song's text, with ICU (Node 20 and the car's 8.16.2 in docker have it) and without
+    const keep = [['Đorđe Balašević', 'Đorđe Balašević'], ['Ђорђе Балашевић', 'Ђорђе Балашевић'], ['Јоксимовић', 'Јоксимовић'], ['Beyoncé', 'Beyoncé'],
+        ['Riblja Čorba', 'Riblja Čorba'], ['Џез и љубав', 'Џез и љубав'], ['Łódź', 'Łódź'], ['Motörhead', 'Motörhead'], ['Ștefan Bănică', 'Ștefan Bănică'],
+        ['Ǉubav', 'Ǉubav'], ['Fire 🔥 – Live…', 'Fire - Live...'], ['«Кино» × Ψ', '"Кино" x Ψ'], ['Love ♥ ★ © ™\u200d\ufe0f', 'Love']];
+    const withIcu = keep.map((c) => [c[0], title(c[0]), c[1]]);
+    const bad = withIcu.filter((x) => x[1] !== x[2]);
+    check(!bad.length, '(a) the song\'s text keeps the region\'s letters and their marks; emoji and symbols go', bad.map((x) => x[0] + ' -> ' + x[1]).join(', ') || withIcu.map((x) => x[1]).join(' | '));
+    check(title('Bals\u030cevic') === 'Balševic', '(a) a letter and a separate mark (s + caron) become one letter (NFC)', title('Bals\u030cevic'));
+    // a letter outside the region's: its base letter where it has one, else kept (the font's fold draws "?"), never left
+    // out (the review's C-7: "Sơn Tùng M-TP" was "Sn Tùng M-TP", a Greek title nothing at all)
+    const other = [['Sơn Tùng M-TP', 'Son Tùng M-TP'], ['Mỹ Tâm', 'My Tâm'], ['Rəşid Behbudov', 'Rəşid Behbudov'], ['Σαββατοκύριακο', 'Σαββατοκύριακο'],
+        ['\uff21\uff22\uff23 Band', 'ABC Band'], ['\ud835\udc00\ud835\udc01 Band', 'AB Band'], ['שלום', 'שלום'], ['東京', '東京']].map((c) => [c[0], title(c[0]), c[1]]).filter((x) => x[1] !== x[2]);
+    check(!other.length, '(a) other letters: ơ ỹ to o y, a fullwidth or bold ABC to ABC; ə, Greek, Hebrew, CJK kept (drawn as "?"), none left out; emoji and symbols go',
+        other.map((x) => x[0] + ' -> ' + x[1]).join(', '));
+    const P0 = hudText.of('panel'), drawn = P0.fold(title('Mỹ Tâm Rəşid Σα'), 'v_title');
+    check(drawn.length === 'My Tâm Rəşid Σα'.length && /^My T.m R\?.id \?\?$/.test(drawn), '(a) ... as v_title draws them: every letter there, unknown ones "?"', drawn);
+    const norm = String.prototype.normalize;
+    String.prototype.normalize = function () { return String(this); };
+    let noIcu;
+    try { noIcu = keep.map((c) => [c[0], title(c[0]), c[1]]).concat([['Bals\u030cevic', title('Bals\u030cevic'), 'Balsevic'], ['Beyonce\u0301', title('Beyonce\u0301'), 'Beyonce']]); } finally { String.prototype.normalize = norm; }
+    const bad2 = noIcu.filter((x) => x[1] !== x[2]);
+    check(!bad2.length, '(a) without ICU (normalize a no-op, as on a Node without it): the same letters; a mark on its own goes, its letter stays', bad2.map((x) => JSON.stringify(x[0]) + ' -> ' + x[1]).join(', '));
+    ok(run({ firstLineText: 'Нет источника', firstLineType: 0 }), ['', ''], '(a) "Нет источника" is still no track');
+}
+{
+    // (b) the seven music fonts: the Serbian letters baked, unlike their base letters; the tool bakes them
+    const P = hudText.of('panel'), H = hudText.of('hud');
+    const FONTS = [[P, 'ru_title', true], [P, 'ru_artist', true], [P, 'v_title'], [P, 'v_artist'], [H, 'np_title'], [H, 'np_title@18'], [H, 'np_small']];
+    const lack = [];
+    FONTS.forEach((f) => {
+        const g = f[0].loadFont(f[1]).metrics.glyphs;
+        (SERBIAN + (f[2] ? SERBIAN_CYR : '')).split('').forEach((ch) => { if (!g[ch]) lack.push(f[1] + ' ' + ch); });
+    });
+    check(!lack.length, '(b) every music font has Đ đ Š š Č č Ć ć Ž ž, ru_title / ru_artist also Ђ Ј Љ Њ Ћ Џ ђ ј љ њ ћ џ (real glyphs, baked)', lack.join(', '));
+    const same = [];
+    FONTS.forEach((f) => [['Š', 'S'], ['đ', 'd'], ['Ć', 'C']].forEach((p) => {
+        if (f[0].mask(60, 60, p[0], { font: f[1] }).equals(f[0].mask(60, 60, p[1], { font: f[1] }))) same.push(f[1] + ' ' + p[0]);
+    }));
+    check(!same.length, '(b) Š, đ, Ć are drawn with their marks (not as S, d, C)', same.join(', '));
+    let src = '';
+    try { src = fs.readFileSync(path.join(ROOT, 'tools', 'bake_fonts.py'), 'utf8'); } catch (e) { src = ''; }
+    const constOf = (name) => { const m = new RegExp('^' + name + " = '([^']*)'", 'm').exec(src); return m ? m[1] : null; };
+    const specs = ['np_title', 'np_small', 'v_title', 'v_artist', 'ru_title', 'ru_artist'].filter((n) => !new RegExp("\\('" + n + "', '[^']+', \\d+, [^\\n]*SERBIAN[^\\n]*REGION\\)").test(src));
+    check(constOf('SERBIAN') === SERBIAN && constOf('SERBIAN_CYR') === SERBIAN_CYR && !specs.length && /\('ru_title',[^\n]*SERBIAN_CYR/.test(src) && /\('ru_artist',[^\n]*SERBIAN_CYR/.test(src),
+        '(b) tools/bake_fonts.py: SERBIAN and SERBIAN_CYR as above, in every music font\'s spec with REGION (a re-bake keeps them)', JSON.stringify([constOf('SERBIAN'), constOf('SERBIAN_CYR'), specs]));
+}
+{
+    // (c) Track's cells did not move; every text box with a music font is at least its cell tall
+    const P = hudText.of('panel'), H = hudText.of('hud');
+    const cell = (tr, f) => tr.loadFont(f).metrics.cellHeight;
+    check(cell(P, 'ru_title') === 48 && cell(P, 'ru_artist') === 35, '(c) ru_title 48 and ru_artist 35 px cells, as before (Track does not move)', cell(P, 'ru_title') + ' / ' + cell(P, 'ru_artist'));
+    const MUSIC = /^(ru_title|ru_artist|v_title|v_artist|np_title|np_small)(@\d+)?$/;
+    const short = [];
+    let n = 0;
+    [['panel', P], ['hud', H]].forEach((t) => {
+        const dir = path.join(APP, t[0], 'layouts');
+        fs.readdirSync(dir).filter((f) => f.endsWith('.json')).forEach((f) => {
+            let lay;
+            try { lay = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { short.push(f + ' unreadable'); return; }
+            (lay.widgets || []).forEach((w) => {
+                // a song's text (a {{media...}} token), or a Vector music font (only songs use them); BMW's warning
+                // headers in ru_artist are capitals in a box made for them (not a song)
+                if (w.type !== 'text' || !MUSIC.test(String(w.font)) || !(/\{\{media/.test(String(w.text)) || /^(v_|np_)/.test(String(w.font)))) return;
+                n++;
+                const c = cell(t[1], w.font);
+                if (!(w.h >= c)) short.push(t[0] + '/' + f + ' ' + w.id + ' h ' + w.h + ' < ' + c + ' (' + w.font + ')');
+            });
+        });
+    });
+    check(n >= 10 && !short.length, '(c) every song text box (' + n + ') is at least its music font\'s cell tall (Vector\'s grew with Š: v_title 45, v_artist 34, np_title 28, np_title@18 22, np_small 21)', short.join(', '));
+}
+{
+    // (d) a corpus of the region's names in every music font and in "head" (a font with capitals only)
+    const P = hudText.of('panel'), H = hudText.of('hud');
+    const CORPUS = ['Đorđe Balašević', 'Ђорђе Балашевић', 'Željko Joksimović', 'Џез и љубав', 'Ћирилица Ђурђевдан', 'Riblja Čorba', 'Ceca Ražnatović',
+        'Звезда по имени Солнце', 'Щедрик Ґалаґан Їжак Єва', 'Лявон Вольскі ў', 'Тоше Проески Ѓорѓи Ќерка Ѕвезда', 'Łódź Żywiec Wałęsa',
+        'Příliš žluťoučký kůň', 'Őrült Lőrinc Űrhajó', 'Ștefan Bănică Țară', 'Mötley Crüe Straße', 'Şebnem Ferah Ğ ı İ', 'Ǆep Ǉubav Ǌiva ǅ ǈ ǋ ǆ ǉ ǌ',
+        'Æsir Øresund Þór Œuvre ĳs Ŋ ŉ ſ Ħ ŧ ĸ ŀ'];
+    const FONTS = [[P, 'ru_title'], [P, 'ru_artist'], [P, 'v_title'], [P, 'v_artist'], [H, 'np_title'], [H, 'np_title@18'], [H, 'np_small'], [P, 'head']];
+    const bad = [];
+    FONTS.forEach((f) => {
+        const tr = f[0], font = tr.loadFont(f[1]), g = font.metrics.glyphs;
+        CORPUS.forEach((name) => {
+            const t = title(name);
+            for (const ch of t) {
+                if (ch === ' ') continue;
+                const out = tr.fold(ch, f[1]);
+                if (!out.length || /\s/.test(out)) { bad.push(f[1] + ' ' + ch + ' blank'); continue; }
+                if (f[1] !== 'head' && out.indexOf('?') >= 0 && ch !== '?') { bad.push(f[1] + ' ' + ch + ' -> ?'); continue; }
+                for (const c of out) if (!g[c]) bad.push(f[1] + ' ' + ch + ' -> ' + c + ' not in the font');
+                const m = tr.mask(80, 80, ch, { font: f[1] });
+                if (tr.measure(ch, f[1]) <= 0 || !m.some((a) => a > 0)) bad.push(f[1] + ' ' + ch + ' no ink');
+            }
+        });
+    });
+    check(!bad.length, '(d) ' + CORPUS.length + ' names of the region in the seven music fonts and "head": every letter folded to ones the font has, each with ink, none blank, no "?"',
+        bad.slice(0, 12).join(', ') + (bad.length > 12 ? ' (' + bad.length + ')' : ''));
+    const v = P.fold('Ђорђе Балашевић', 'v_title'), hd = P.fold('Đorđe Balašević · Ђорђе Балашевић', 'head'), np = H.fold('Щедрик Ж', 'np_title@18');
+    check(v === 'Đorđe Balašević' && hd === 'DORDE BALASEVIC · DORDE BALASEVIC' && np === 'Ščedrik Ž',
+        '(d) Serbian Cyrillic on Vector (Barlow, no Cyrillic) as Serbian Latin; on "head" as capitals; Щ as Šč', [v, hd, np].join(' | '));
+    const q = ['v_title', 'ru_title'].map((f) => P.fold('a\u2603b\u03a9', f)).concat([H.fold('\u2603', 'np_small'), P.fold('\u03a9', 'head')]);
+    const ink = P.mask(120, 60, 'a\u2603b', { font: 'v_title' }), w0 = P.measure('a', 'v_title');
+    let mid = 0;
+    for (let y = 0; y < 60; y++) for (let x = w0 + 2; x < w0 + P.measure('?', 'v_title') - 2; x++) mid = Math.max(mid, ink[y * 120 + x]);
+    check(q.join('|') === 'a?b?|a?b?|?|-' && mid > 0, '(d) a character no rule knows is a "?" (a "-" where the font has no "?"), drawn: never a blank', q.join('|') + ', ink ' + mid);
+}
+{
+    // (e) measure() is the folded text's advances; a pair of surrogates is one character
+    const P = hudText.of('panel'), g = P.loadFont('v_title').metrics.glyphs;
+    const adv = (s) => { let w = 0; for (const ch of s) w += g[ch].advance; return w; };
+    const cases = ['Đorđe', 'Ђорђе', 'a\ud83d\ude00b', 'Ǉubav'];
+    const bad = cases.filter((c) => P.measure(c, 'v_title') !== adv(P.fold(c, 'v_title')));
+    check(!bad.length && P.fold('a\ud83d\ude00b', 'v_title') === 'a?b' && P.measure('a\ud83d\ude00b', 'v_title', 3) === adv('a?b') + 6,
+        '(e) measure() is the folded text\'s advances (with the spacing between); an emoji\'s surrogate pair is one "?"', bad.join(', ') + ' ' + P.fold('a\ud83d\ude00b', 'v_title'));
+}
 
 // ---- the next song of the same album: only the item changes
 {

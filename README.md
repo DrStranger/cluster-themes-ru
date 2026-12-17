@@ -5,15 +5,19 @@ Fork of [bimmer-lab/apps](https://github.com/bimmer-lab/apps) (MIT) for the MGU 
 HUD. It replaces our two apps Cluster Themes RU and HUD Widgets RU: the same engine runs once per display in one
 process, and one simple page on the center screen shows both displays (in Russian on a Russian iDrive, since 0.26.0).
 
-- **Track** ("Daily+"): the speed big in the middle, the gear as a capsule (D4 / S3, blue with a
-  "COLD · SHIFT" note while the cold-engine guard holds the shift point down: a hint, the engine is not limited),
-  shift lights, a shift bar whose red zone starts at the live shift point, six readout cells on the right (2 x 3
-  since 0.27.0: oil, coolant, boost, intake, gearbox oil, rear axle drive out of the box, each changeable) with solid
-  bars zoned for the sensor shown, fuel, compact tyre boxes,
-  a NOW PLAYING panel (title, artist, progress) or THIS TRIP (km, time, average) when nothing plays, and the
-  Maps on cluster map in the middle ("Show Waze map inside the theme"; the speed moves next to the gear; since 0.28.0
-  the phone's map scaled so its car shows whole, and the next turn in the window's top-left corner, from BMW's
-  guidance or else Maps on cluster's own turn);
+- **Track** ("Daily+"): the speed big in the middle, the gear as a capsule (D4 / S3, blue while the cold-engine
+  guard holds the shift point down: a hint, the engine is not limited), shift lights, a shift bar whose red zone starts
+  at the live shift point, six readout cells on the right (2 x 3 since 0.27.0: oil, coolant, boost, intake, gearbox
+  oil, rear axle drive out of the box, each changeable) with solid bars zoned for the sensor shown (a hot gearbox, rear
+  axle drive or charge air red), fuel, compact tyre boxes (since 0.30.0 a pressure under BMW's own target amber, far
+  under red, and once a drive a «ШИНЫ» card for a real loss), while the engine is cold a warm-up line in the bottom
+  strip (`WARM-UP · OIL 54° · GEARBOX 22°`, then `WARM` once; since 0.30.0),
+  a NOW PLAYING panel (title, artist, progress) or THIS TRIP (km, time, average of this drive: from the car switched
+  on or driven to its switch-off, the head unit's sleep or 2 minutes standing, as the trip recorder counts one) when
+  nothing plays, and the Maps on cluster map in the middle ("Show Waze map inside the theme"; the speed moves next to
+  the gear; since 0.28.0 the phone's map scaled so its car shows whole, and the next turn in the window's top-left
+  corner, from BMW's guidance or else Maps on cluster's own turn; since 0.30.0 the arrival in its header while a route
+  runs, `ARRIVE 18:42 · 23 MIN · 12 KM`, and «Карта ночью» dims it at night);
   amber only on the speed and the music, grey headers elsewhere; at night headers and bars dim too;
 - BMW's Check Control messages and collision warnings as the theme's own notifications in every built-in cluster theme
   (since 0.27.0; Track only before; an own `my_*` layout made before 0.27.0 has none), in Russian; «Ещё › Демо ›
@@ -21,11 +25,14 @@ process, and one simple page on the center screen shows both displays (in Russia
 - «Самописец», a trip recorder (since 0.29.0, off by default): the car's sensors and GPS about ten times a second
   for every drive, sent to **your own server** when iDrive has internet; the server is in `server/` (Docker), with a
   Russian page of trips, charts, the track, CSV and GPX ([below](#trip-recorder-самописец)). Not yet checked on a car;
-- song titles keep Russian, Ukrainian and Belarusian letters (`shared/hud.js` `mediaText`, fonts `ru_title` / `ru_artist`
-  baked from Roboto Condensed, SIL OFL 1.1, `tools/bake_fonts.py`);
-- defaults: Track on the cluster in every drive mode, Daily on the HUD, km/h, °C, bar, 24-hour clock, Moscow time
-  (Russian time zones added), temperatures coloured by band (cold blue, hot red), demo data off (never a made-up
-  speed), holiday lights off.
+- song titles keep Russian, Ukrainian and Belarusian letters, and since 0.30.0 Serbian ones (Đ Š Č Ć Ž, Ђ Ј Љ Њ Ћ Џ)
+  and the rest of the region's Latin letters (`shared/hud.js` `mediaText`, fonts `ru_title` / `ru_artist` baked from
+  Roboto Condensed, SIL OFL 1.1, `tools/bake_fonts.py`); a letter a font lacks shows as its base letter, never as
+  nothing, and a letter from further away as its base letter (ơ as o) or «?»: only emoji and symbols are left out;
+- defaults: Track on the cluster in every drive mode, Daily on the HUD, km/h, °C, bar, 24-hour clock, temperatures
+  coloured by band (cold blue, hot red), demo data off (never a made-up speed), holiday lights off. The time is the
+  car's: since 0.30.0 the clocks follow the time the instrument cluster shows, in iDrive's own time zone, with no zone
+  to set.
 
 Add `DrStranger/idrive7-apps` as a source in the Store (channel: branch), and `DrStranger/idrive7-cluster` (channel:
 releases) for cluster-render: our fork of robertnisipeanu/idrive-apps, the same ids. Cat Clusters installs as an app of its own, with **Cat Clusters CarPlay mirror** (`tools/carplay-mirror`,
@@ -52,7 +59,9 @@ smaller picture and cut off; `docs/F_SERIES_HUD.md` is the technical side).
   goes away while our HUD shows, so **keep the directions on** («Ещё» › «Вид HUD» › «Подсказки поворотов»): our
   arrow is then the only one on the glass. BMW's pop-ups (calls, lists) still push our HUD aside as before.
 - **Directions on the small HUD:** Daily, Minimal, Cruise, Shift only and Boost keep a free corner for them and show
-  the next turn for the whole route, as before. In Sport, Track, Redline, M view, Retro, Vector and Warm-up there is no
+  the next turn for the whole route, as before; since 0.30.0 Daily also shows the arrival over them while a route runs
+  (`ARRIVE 18:42 · 23 MIN`: as much of the cluster's `ARRIVE 18:42 · 23 MIN · 12 KM` as fits, whole parts from the
+  end, the hour never cut; BMW's guidance or CarPlay; off with the directions). In Sport, Track, Redline, M view, Retro, Vector and Warm-up there is no
   free corner, so the directions take the right block (over the gauge or the readouts there) only **near a turn**:
   under 1 km, or with lanes, as the "near turns" choice does, even when Directions says "while a route runs". Far from
   a turn you see the whole layout; near one, the turn. They are full size (200x76) except in Boost, Redline and M view
@@ -145,7 +154,7 @@ off); the position and the server's key never go into the app's log. [More in th
 1. In the Store, add the `DrStranger/idrive7-cluster` source (channel: releases; our fork of `robertnisipeanu/idrive-apps`, same ids): the app draws through its **cluster-render** (0.8.2 or newer), and the Store installs it with the app if it is missing.
 2. In the Store, go to **Settings, Add source**, enter **`DrStranger/idrive7-apps`**, and install **Cat Clusters**. It brings its CarPlay mirror probe with it.
 3. Open the app from the apps menu on the center screen to pick a theme and a layout. After that, it starts with the car by itself; you only open it again to change something. To have it wait until you open it, turn off **Start with the car** in More › Car and units.
-4. The head unit's clock runs on UTC, so set **More › Car and units › Time zone** to your zone once (Moscow out of the box; for example US Eastern). Named zones change for daylight saving by themselves.
+4. Nothing to set for the time: the head unit's own clock runs on UTC, so since 0.30.0 the clocks follow the time the car's instrument cluster shows (iDrive's time zone and summer time). Until the car has said it, they show `--:--`. A zone set by hand in an older version is kept until the car's time agrees with it; while they differ, **More › Car and units** offers the car's time («Часы машины 13:57 · взять их»).
 
 The Store builds the app on the car from this repo. No BMW code is in it. The two apps it replaces were tested on a 2020 X3 M40i; [its page](apps/cat_clusters/README.md#on-the-car) says what has been checked on the car and what is still open. Version history is in [CHANGELOG.md](CHANGELOG.md).
 

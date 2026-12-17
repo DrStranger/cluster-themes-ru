@@ -46,11 +46,26 @@
  * and the directions are wanted (probe below), with a back-off after failures. view() also works out Redline's
  * "give way to BMW's card" (BMW's own navigation with no readable turn for 15 s); HUD Widgets only logs it (hud.js).
  * Never throws: everything is caught. Street names never go to the log (their length only).
+ *
+ * Arrival (0.30.0, Track's map window "ARRIVE 18:42 · 23 MIN · 12 KM", the HUD's {{eta}}): Guidance.finalDestinationInfo
+ * (the route's last destination: the time left, travelTime in s, the arrival's hour and minute as the phone or BMW's
+ * navigation gives them, and the distance; seen on the owner's F40 with CarPlay in waze-on-cluster's log of Dec 13-14
+ * 2026, every 20-40 s while a route runs). decodeDest walks the decoded value (the member names are logged once, never
+ * a value: the destination is where the driver goes): travelTime from 1 s to 4 days, a nested { hour, minute } whose
+ * "invalid" is not set, the distance as formattedDistance ({ distance, unit }). Anything else, no route, the route's
+ * end or another phone taking it over (not its start: the value may come just before): none.
+ * eta(now, offset) checks the hour against the head unit's local time (offset: minutes east of UTC, hud.js
+ * _localOffset) plus the time left when the value came (as waze-on-cluster's card does): within ARRIVE_SLACK_S its
+ * hour, off by whole quarter hours (a time zone) the local time plus the time left, else or with no local time no
+ * arrival time at all (the minutes and the distance still). The minutes count down between values by the steady clock.
+ * The distance: the value's, else the event list's distance to the destination while its turn is fresh, else none.
  */
 
 
 const STALE_MS = 3000;       // a turn or lanes older than this aren't shown
 const NEAR_M = 1000;         // "Near turns": under this ("1 km" is not yet; lanes always)
+const TRAVEL_MAX_S = 4 * 24 * 3600;   // finalDestinationInfo: a time left over this is no time (0xffffffff: no route)
+const ARRIVE_SLACK_S = 120;  // the arrival's hour agrees with the local time plus the time left within this
 
 const UNITS = { KM: 'km', METER: 'm', MILE_UK: 'mi', MILE_US: 'mi', YARD: 'yd', FEET: 'ft' };
 const UNIT_M = { km: 1000, m: 1, mi: 1609.344, yd: 0.9144, ft: 0.3048 };
@@ -134,6 +149,45 @@ function metres(m) {
     // "1,234" and "1 234" (thousands) are 1234, "1,5" (a decimal comma) is 1.5
     const t = String(m.dist).trim(), v = parseFloat(/^\d{1,3}([, ]\d{3})+$/.test(t) ? t.replace(/[, ]/g, '') : t.replace(',', '.'));
     return isFinite(v) ? v * UNIT_M[m.unit] : null;
+}
+
+/** The value's member names, nested ones as a.b (no values: the log's line), at most 400 characters. */
+function memberNames(v) {
+    const out = [];
+    const walk = (o, pre, depth) => {
+        if (!isObj(o) || depth > 4) return;
+        Object.keys(o).forEach((k) => { out.push(pre + k); walk(o[k], pre + k + '.', depth + 1); });
+    };
+    try { walk(v, '', 0); } catch (e) { /* what there is */ }
+    return out.join(' ').slice(0, 400);
+}
+
+/**
+ * Guidance.finalDestinationInfo as { travel (s), hm: { h, m, s } | null, dist: { dist, unit } | null }, or null (no
+ * route, or nothing readable): travelTime 1 s .. TRAVEL_MAX_S, a nested { hour, minute (, seconds) } not marked invalid,
+ * the distance from a nested formattedDistance / { distance, unit } (distOf). Walks at most 4 levels.
+ */
+function decodeDest(v) {
+    if (!isObj(v)) return null;
+    let travel = null, hm = null, dist = null;
+    const num = (x) => (typeof x === 'number' && isFinite(x) ? x : null);
+    const walk = (o, depth) => {
+        if (!isObj(o) || depth > 4) return;
+        if (travel === null && num(o.travelTime) !== null) travel = o.travelTime;
+        if (hm === null && num(o.hour) !== null && num(o.minute) !== null) {
+            const bad = Object.keys(o).some((k) => /invalid/i.test(k) && (o[k] === true || o[k] === 1));
+            const sec = num(o.seconds) !== null ? o.seconds : num(o.second) !== null ? o.second : 0;
+            hm = bad || o.hour < 0 || o.hour > 23 || o.minute < 0 || o.minute > 59 || sec < 0 || sec > 59 ? false : { h: o.hour, m: o.minute, s: sec };
+        }
+        if (dist === null) {
+            const f = isObj(o.formattedDistance) ? o.formattedDistance : o.distance !== undefined && o.unit !== undefined ? o : null;
+            if (f) { const d = distOf({ formattedDistance: f }); if (d.dist) dist = { dist: d.dist, unit: d.unit }; }
+        }
+        Object.keys(o).forEach((k) => { if (isObj(o[k])) walk(o[k], depth + 1); });
+    };
+    walk(v, 0);
+    if (travel === null || travel < 1 || travel > TRAVEL_MAX_S || !hm) return null;
+    return { travel: Math.round(travel), hm, dist };
 }
 
 /*
@@ -369,6 +423,8 @@ function Tracker() {
     let lastTurnAt = -Infinity, lastDataAt = -Infinity, turnKey = '';
     // given way for this route; when the directions were last asked for (coming back on after a pause restarts the count)
     let gaveWay = false, lastViewAt = -Infinity, resumedAt = -Infinity;
+    // the route's arrival (finalDestinationInfo, decodeDest) with the steady and the wall clock when it came
+    let dest = null;
     // the guides whose turns Redline has read this drive (CAR_PLAY, ANDROID_AUTO, BMW): never given way to again
     const readable = {};
     // a phone left named as the provider after its route was cancelled, on a car that sends the phones' "guiding"
@@ -395,7 +451,8 @@ function Tracker() {
     };
     /** Showing needs a route: once CarPlay / Android Auto / BMW said for certain, that; else the provider will do. */
     const routing = () => (route.sureSeen ? routeSure(route) : routingOf(route));
-    const reset = (now) => { turn = null; dart = null; lanes = null; turnKey = ''; route.resetAt = now; };
+    // keepDest: a route's start keeps an arrival that came just before it
+    const reset = (now, keepDest) => { turn = null; dart = null; lanes = null; turnKey = ''; route.resetAt = now; if (!keepDest) dest = null; };
     const self = {
         /** A field of one of the sources (navlog.js's names): guidance / phone / carplay / androidauto; 'available'. */
         field(src, name, v, now) {
@@ -412,6 +469,7 @@ function Tracker() {
             else if (name === 'projectedGuidanceActive') route[src === 'carplay' ? 'carplay' : 'aa'] = v === true;
             else if (name === 'conclusiveDart') { dart = decodeDart(v); dartAt = now; seen(dart, now); }
             else if (name === 'currentLaneGuiding') { lanes = decodeLanes(v); lanesAt = now; }
+            else if (name === 'finalDestinationInfo') { const d = decodeDest(v); dest = d ? Object.assign(d, { at: now, wall: Date.now() }) : null; }
             if (routeSure(route)) route.sureSeen = true;
             // the phone named as the provider says it isn't guiding (CarPlay can stay the provider after a cancel,
             // also when Redline starts after it): its flag counts from now on, the provider alone no longer does
@@ -423,7 +481,10 @@ function Tracker() {
             // the route ended (or stopped being certain: the provider may stay CAR_PLAY after a cancel) or changed
             // hands: nothing old comes back, nor a reply asked for before it; giving way is over
             if ((was && !is) || (wasSure && !routeSure(route)) || route.provider !== oldProvider) {
-                reset(now);
+                // the arrival goes with the route's end and with one phone handing it to another, not with its start or a
+                // provider named for a route already running (the value may have come just before)
+                const none = (p) => p === null || p === undefined || p === 'NONE' || p === 0;
+                reset(now, !((was && !is) || (wasSure && !routeSure(route)) || (!none(oldProvider) && !none(route.provider))));
                 // (sureSeen stays: a car that sends "guiding" flags always does, so the provider alone never counts again)
                 if (!is) { route.since = null; gaveWay = false; }
                 // another provider took the route (BMW to the phone, or back): its turns may be readable, so giving
@@ -491,6 +552,29 @@ function Tracker() {
             return { show: m, giveWay: false };
         },
         error: () => lastErr,
+        /**
+         * The arrival now: { arrive: minute of the day (local) or null, left: whole minutes (1 at least), dist: metres or
+         * null }, or null (no route, no arrival). offset: the local time's minutes east of UTC, null when not known.
+         */
+        eta(now, offset) {
+            if (!dest || !routing()) return null;
+            const leftS = dest.travel - Math.max(0, now - dest.at) / 1000;
+            const out = { arrive: null, left: Math.max(1, Math.round(leftS / 60)), dist: null };
+            if (typeof offset === 'number' && isFinite(offset)) {
+                // the local time of day when the value came, plus the time left, against the value's own hour
+                const sod = ((Math.floor((dest.wall + offset * 60000) / 1000) % 86400) + 86400) % 86400;
+                const got = dest.hm.h * 3600 + dest.hm.m * 60 + dest.hm.s, want = (sod + dest.travel) % 86400;
+                let d = ((got - want) % 86400 + 86400) % 86400;
+                if (d > 43200) d -= 86400;
+                const ad = Math.abs(d), q = ad % 900, toQuarter = Math.min(q, 900 - q);
+                if (ad <= ARRIVE_SLACK_S) out.arrive = dest.hm.h * 60 + dest.hm.m;
+                else if (ad >= 900 && toQuarter <= ARRIVE_SLACK_S) out.arrive = (Math.floor(sod / 60) + Math.floor(dest.travel / 60)) % 1440;
+            }
+            const m = dest.dist ? metres(dest.dist) : null;
+            if (m !== null && m >= 0) out.dist = m;
+            else if (turn && now - turnAt <= STALE_MS && typeof turn.dtd === 'number') out.dist = turn.dtd;
+            return out;
+        },
     };
     return self;
 }
@@ -567,7 +651,7 @@ function fromWoc(st, now, at) {
  */
 const SOURCES = [
     { name: 'guidance', iface: 'de.bmw.infotainment.navigation.guiding.Guidance', inst: 'Main_Instance',
-        fields: ['guidanceState', 'guidingProvider', 'conclusiveDart', 'currentLaneGuiding'] },
+        fields: ['guidanceState', 'guidingProvider', 'conclusiveDart', 'currentLaneGuiding', 'finalDestinationInfo'] },
     // where CarPlay / Android Auto hand BMW their lanes (read only; the car's catalog has a getter and a notifier)
     { name: 'phone', iface: 'de.bmw.infotainment.navigation.projectedmodeguiding.ProjectedModeGuiding', inst: 'Main_Instance',
         fields: ['currentLaneGuiding'] },
@@ -673,7 +757,7 @@ function probe(ctx, note, tap, opts) {
  */
 function start(ctx, log, opts) {
     const T = Tracker();
-    let lastLine = '', lastErrNote = null;
+    let lastLine = '', lastErrNote = null, destNamed = false;
     const note = (s) => { try { if (log) log.info('directions: ' + s); } catch (e) { /* no log */ } };
     const tap = (src, name, v, askedAt) => {
         try {
@@ -686,6 +770,8 @@ function start(ctx, log, opts) {
                 } else if (name === 'error') T.failed(v);
                 return;
             }
+            // the arrival's member names, once (its values never: where the driver goes)
+            if (name === 'finalDestinationInfo' && !destNamed && isObj(v)) { destNamed = true; note('arrival (finalDestinationInfo) members: ' + memberNames(v)); }
             T.field(src, name, v, now);
         } catch (e) { note('error ' + e); }
     };
@@ -703,6 +789,8 @@ function start(ctx, log, opts) {
             } catch (e) { return { show: null, giveWay: false }; }
         },
         routing: () => T.routing(),
+        /** The arrival now (Tracker eta), offset: minutes east of UTC or null. Never throws. */
+        eta(offset) { try { return T.eta(mono(), offset); } catch (e) { return null; } },
         stop() { P.stop(); },
     };
 }
@@ -724,5 +812,26 @@ function pick(v, woc, mode) {
     return { show: woc, from: 'woc' };
 }
 
-module.exports = { start, probe, mono, Tracker, decodeEvent, decodeEvents, decodeLanes, decodeDart, thenOf, staleThen, straightOn, metres, describe, routingOf,
-    fromWoc, wocDist, pick, STALE_MS, GIVE_WAY_MS, THEN_M, NEAR_M, WOC_KINDS };
+/**
+ * The arrival as Track's map window and the HUD write it: { at: '18:42' / '6:42 PM' / '', left: '23 MIN' / '1 H 05',
+ * dist: '12 KM' / '4.5 KM' / '850 M' / '7.5 MI' / '' }, from eta()'s; h12: the 12-hour clock, us: miles.
+ */
+function etaText(e, h12, us) {
+    const pad = (n) => (n < 10 ? '0' : '') + n;
+    let at = '';
+    if (e && typeof e.arrive === 'number') {
+        const h = Math.floor(e.arrive / 60) % 24, m = e.arrive % 60;
+        at = h12 ? ((h % 12) || 12) + ':' + pad(m) + (h < 12 ? ' AM' : ' PM') : pad(h) + ':' + pad(m);
+    }
+    const left = !e ? '' : e.left < 60 ? e.left + ' MIN' : Math.floor(e.left / 60) + ' H ' + pad(e.left % 60);
+    let dist = '';
+    if (e && typeof e.dist === 'number' && isFinite(e.dist)) {
+        if (us) { const mi = e.dist / UNIT_M.mi; dist = (mi >= 9.95 ? String(Math.round(mi)) : Math.max(0.1, mi).toFixed(1)) + ' MI'; }
+        else if (e.dist < 995) dist = Math.round(e.dist / 10) * 10 + ' M';
+        else dist = (e.dist >= 9950 ? String(Math.round(e.dist / 1000)) : (e.dist / 1000).toFixed(1)) + ' KM';
+    }
+    return { at, left, dist };
+}
+
+module.exports = { start, probe, mono, Tracker, decodeEvent, decodeEvents, decodeLanes, decodeDart, decodeDest, memberNames, etaText, thenOf, staleThen, straightOn, metres, describe, routingOf,
+    fromWoc, wocDist, pick, STALE_MS, GIVE_WAY_MS, THEN_M, NEAR_M, WOC_KINDS, TRAVEL_MAX_S, ARRIVE_SLACK_S };

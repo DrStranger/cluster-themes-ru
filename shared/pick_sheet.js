@@ -5,8 +5,8 @@
  * with a finger or the controller, the value in use ticked and in view. A pick sets it and closes the sheet; Back or
  * the controller pushed left closes it as it was. Where the kit runs the screen only (ctx.sheet() says false else).
  *
- *   ctx.sheet(pickSheet({ key: 'timeZone', title: 'Time zone', rows: [{ value, label }], value: current,
- *       pick: (v) => settings.set('timeZone', v), back: 'Back' }))
+ *   ctx.sheet(pickSheet({ key: 'tankLitres', title: 'Tank', rows: [{ value, label }], value: current,
+ *       pick: (v) => settings.set('tankLitres', v), back: 'Back' }))
  *
  * Texts come already in the page's language (page_text.js); drawn as they are.
  * Plain Node 8 (the car's 8.16.2).

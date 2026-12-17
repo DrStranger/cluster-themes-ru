@@ -15,6 +15,13 @@
  * c_<key>, the HUD's as h_<key>, the ones both use (units, clock, redline...) under their plain names. Each engine sees
  * its own and the shared ones under the plain names hud.js has always read, so 'hudLayout' is its own display's
  * choice, the other display's keys don't exist for it, and a change to one display's setting rebuilds only that one.
+ * A key no longer in app.json (0.30.0: timeZone) is in neither list: the engines never see it, the kit keeps it in
+ * settings.json as it was (a step back to an older version finds it). Hidden ones (tempUnits, pressureUnits, powerUnits,
+ * demo: no row) are still read.
+ *
+ * One clock for the process (shared/car_clock.js, 0.30.0): the local time as the car's cluster shows it (the head unit
+ * runs on UTC), read by both engines (ctx.clock: the clock, night colours, holidays), the trip recorder (tz_min) and the
+ * page («Машина и единицы»). Made first, in the same pass, so its KombiIF field joins the engines' one subscription.
  */
 const fs = require('fs');
 const path = require('path');
@@ -35,7 +42,7 @@ const ENGINES = {
     cluster: {
         name: 'Cluster', prefix: 'c_', dir: 'panel', hello: 'cat_clusters', tag: '[cluster]',
         own: ['on', 'hudLayout', 'byMode', 'inComfort', 'inSport', 'inEco', 'inHybrid', 'inElectric', 'showBoost', 'mapInTheme',
-            'bmwAlerts', 'keepStrip', 'cameraNotch', 'nightDim', 'badge', 'badgeBMW'],
+            'bmwAlerts', 'keepStrip', 'cameraNotch', 'nightDim', 'badge', 'badgeBMW', 'mapNight'],
     },
     hud: {
         name: 'HUD', prefix: 'h_', dir: 'hud', hello: 'cat_clusters_hud', tag: '[hud]',
@@ -45,7 +52,7 @@ const ENGINES = {
 };
 const ORDER = ['cluster', 'hud'];   // the page's order; the cluster also starts first and polls the engine unit for both
 /** The settings both engines read, stored without a prefix (app.json lists them after the two blocks). */
-const SHARED = ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'timeZone', 'tankLitres', 'engineNm', 'engineKw', 'redline',
+const SHARED = ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'tankLitres', 'engineNm', 'engineKw', 'redline',
     'shiftBefore', 'coldGuard', 'shiftCue', 'smartTemps', 'holiday', 'warnOil', 'warnCoolant', 'warnBoost', 'gFlipLat',
     'gFlipLong', 'gRange', 'gTrail', 'autoStart', 'demo'];
 
@@ -55,7 +62,6 @@ const CFG = {
         what: 'cluster',
         look: { name: 'Themes', style: 'hero', tags: { gt3: 'race dash', m: 'M8 style', mview: 'M3 / M5 look', vector: 'music panel', sport: 'Live Cockpit', minimal: 'just the speed', track: 'tyres + temps', drag: '0-60 timer', rally: 'rev arc · G-meter', retro80s: '80s digital', cruise: 'calm · trip', dyno: 'safety tiles', ribbon: 'calm · holidays' } },
         tabs: ['look', 'readouts', 'badge', 'map', 'alerts', 'gmeter', 'settings'],
-        settings: ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'timeZone', 'tankLitres', 'redline', 'shiftBefore', 'coldGuard', 'showBoost', 'nightDim', 'cameraNotch', 'keepStrip', 'bmwAlerts', 'autoStart', 'holiday', 'demo'],
         // the drive mode check's candidates app.json listens to (issue #8; shared/hud.js modeDiagLines)
         modeCheck: ['HMI', 'MDrive', 'Engine', 'Sport2'],
     },
@@ -63,8 +69,6 @@ const CFG = {
         what: 'HUD',
         look: { name: 'Layouts', style: 'cards', tags: { daily: 'gear · clock · oil', sport: 'rev bar · temps · boost', redline: 'shift lights · shift score', minimal: 'round BMW speed', shiftonly: 'lights · gear', boost: 'boost · peak', warmup: 'oil · coolant · intake', track: 'lights · G-meter', cruise: 'range · trip', retro: 'amber digital', mview: 'rev band · km/h', vector: 'lights · now playing' } },
         tabs: ['look', 'readouts', 'position', 'colours', 'alerts', 'gmeter', 'settings'],
-        // the temperature, pressure and power units are shared now, and the HUD's readouts follow them too (sensors.js)
-        settings: ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'timeZone', 'tankLitres', 'redline', 'shiftBefore', 'coldGuard', 'showClock', 'showOil', 'showCoolant', 'showBoost', 'autoStart', 'holiday', 'demo'],
         // Engine too: the merged manifest has FES statusVehicleDynamicEngine, which only the cluster app had
         modeCheck: ['HMI', 'MDrive', 'Engine', 'Sport2'],
     },
@@ -85,12 +89,12 @@ function mkdirOne(dir, log) {
 }
 
 /**
- * The ctx an engine gets: hud.js reads only log, settings, signals, spec (config, id) and dataDir from it, so the
- * screens (ui, display, loop) stay out and the same works from background() and start(). spec.id is the engine's
- * hello name (hud.js _clientAt and the layer status match in _stallsFromStatus read it from here); spec.config is the
- * shared config with the engine's own block (config.cluster or config.hud) laid over it.
+ * The ctx an engine gets: hud.js reads only log, settings, signals, spec (config, id), dataDir and clock (the process's
+ * car_clock.js, or null) from it, so the screens (ui, display, loop) stay out and the same works from background() and
+ * start(). spec.id is the engine's hello name (hud.js _clientAt and the layer status match in _stallsFromStatus read it
+ * from here); spec.config is the shared config with the engine's own block (config.cluster or config.hud) laid over it.
  */
-function engineCtx(base, id, settings, signals) {
+function engineCtx(base, id, settings, signals, clock) {
     const e = ENGINES[id];
     const all = (base.spec && base.spec.config) || {};
     const config = {};
@@ -102,10 +106,13 @@ function engineCtx(base, id, settings, signals) {
         signals,
         spec: Object.assign({}, base.spec, { id: e.hello, config }),
         dataDir: path.join(base.dataDir, e.dir),
+        clock: clock || null,
     };
 }
 
 let engines = null;
+/** The car's clock (shared/car_clock.js), one for the process; null when it did not start (the clocks show --:--). */
+let clock = null;
 /** The trip recorder «Самописец» (shared/recorder.js), made with the engines; null when it did not start. */
 let recorder = null;
 /**
@@ -120,10 +127,21 @@ function startEngines(base) {
     // pass, and the hub subscribes once for all the fields they asked for (shared/signal_hub.js)
     const hub = new SignalHub(base.signals, base.log);
     mkdirOne(base.dataDir, base.log);
+    // the car's clock first, in this same pass (its KombiIF field joins the engines' subscription); required here, not
+    // at the top: a broken clock module must never stop the engines (they show --:-- without it). It reads the raw
+    // store (the "timeZone" an owner set by hand before 0.30.0 is no setting any more) and keeps data/clock.json.
+    try {
+        const CarClock = require('./car_clock');
+        clock = new CarClock({ hub, settings: base.settings, dataDir: base.dataDir, log: tagged(base.log, '[clock]') });
+        if (clock.broken) { base.log.error('[clock] the car\'s clock failed to start'); clock = null; }
+    } catch (err) {
+        base.log.error('[clock] the car\'s clock failed to start: ' + (err && err.stack || err));
+        clock = null;
+    }
     engines = ORDER.map((id) => {
         const e = ENGINES[id];
         const settings = new SettingsView(base.settings, { prefix: e.prefix, own: e.own, shared: SHARED });
-        const ctx = engineCtx(base, id, settings, hub);
+        const ctx = engineCtx(base, id, settings, hub, clock);
         let hud = null;
         try {
             mkdirOne(ctx.dataDir, ctx.log);
@@ -141,7 +159,7 @@ function startEngines(base) {
         const TripRecorder = require('./recorder');
         let Uploader = null;
         try { Uploader = require('./rec_upload'); } catch (err) { base.log.error('[rec] uploader not loaded: ' + (err && err.stack || err)); }
-        recorder = new TripRecorder({ hub, settings: base.settings, log: tagged(base.log, '[rec]'), dataDir: base.dataDir, spec: base.spec, Uploader });
+        recorder = new TripRecorder({ hub, settings: base.settings, log: tagged(base.log, '[rec]'), dataDir: base.dataDir, spec: base.spec, Uploader, clock });
         if (recorder.broken) {
             // its constructor caught and logged why; the page then shows «не запустился»
             base.log.error('[rec] recorder failed to start');
@@ -206,7 +224,7 @@ mgu.run({
         const list = ctx.background || startEngines(ctx);
         if (!list.some((en) => en.hud)) return;
         // the page drops an engine that failed: with one left it shows that one without the Cluster / HUD switch.
-        // recorder: «Ещё › Самописец» (null when it did not start: the tile then says so)
-        new Page(ctx, list, { recorder }).start();
+        // recorder: «Ещё › Самописец» (null when it did not start: the tile then says so); clock: «Машина и единицы»
+        new Page(ctx, list, { recorder, clock }).start();
     },
 });

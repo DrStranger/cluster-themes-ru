@@ -1,8 +1,10 @@
 'use strict';
 /**
- * Time zones for the clock. The head unit's clock runs on UTC and no car signal gives the local zone (issues #6, #8),
- * so the "timeZone" setting picks one. Its value is minutes from UTC (a fixed offset), AUTO (the head unit's own),
- * or a ZONES code (10000+): a named zone that follows its daylight saving rules by itself.
+ * Time zones. The head unit's clock runs on UTC (issues #6, #8); since 0.30.0 the local time is the car's own, the time
+ * its cluster shows (shared/car_clock.js, KombiIF statusShowTimeDate), and there is no time zone setting. What is here
+ * serves car_clock.js: the zone an owner had set by hand before (the old "timeZone" value, kept in settings.json: minutes
+ * from UTC, a fixed offset; AUTO, "Not set"; or a ZONES code, 10000+, a named zone that follows its daylight saving rules
+ * by itself) until the car agrees with it, and the middle of a zone for sunrise and sunset (place).
  * US rules: from the second Sunday of March, 2:00 local, to the first Sunday of November, 2:00 local (since 2007).
  * EU rules: from the last Sunday of March to the last Sunday of October, both at 1:00 UTC.
  */
@@ -36,8 +38,6 @@ const ZONES = {
     10023: ['Magadan, Sakhalin (UTC+11)', 660, null, [55, 148]],
     10024: ['Kamchatka (UTC+12)', 720, null, [55, 159]],
 };
-// no zone set ("Not set"): the middle of the contiguous US, where most of the apps' users are
-const FALLBACK = { lat: 39.8, lon: -98.6 };
 
 /** Where to work out sunrise / sunset for a setting value: a zone's middle, or for a plain offset 15 degrees of
  *  longitude per hour at latitude 40; null for AUTO or anything unknown. */
@@ -79,7 +79,7 @@ function offset(v, t) {
     return z[1] + (dst(t, z[1], z[2]) ? 60 : 0);
 }
 
-/** The setting value as the settings row shows it. */
+/** A zone value as a name (the old settings row's; the log). */
 function name(v) {
     if (v === AUTO || typeof v !== 'number') return 'Not set (UTC)';   // the head unit's clock is UTC: pick a zone
     if (ZONES[v]) return ZONES[v][0];
@@ -88,4 +88,4 @@ function name(v) {
     return 'UTC' + (v < 0 ? '-' : '+') + h + (m ? ':' + (m < 10 ? '0' : '') + m : '');
 }
 
-module.exports = { AUTO, ZONES, FALLBACK, offset, name, place, dst };
+module.exports = { AUTO, ZONES, offset, name, place, dst };

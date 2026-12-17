@@ -24,8 +24,100 @@
  *   tr.capHeight(name)      the ink rows (alpha >= 128) of "0", else "H", else the first inked glyph
  *   tr.minPx(name, capPx)   the smallest px of name's base whose digits are capPx tall: ceil(capPx * size / capHeight)
  *   tr.isBaked(name)        a file of that name exists        tr.parseName(name) -> { base, px: Number | null }
+ *   tr.fold(text, name)     the text as the font draws it (below)
+ *
+ * A letter the font has no glyph for (0.30.0: "Đorđe Balašević" lost its Đ) is never dropped and never drawn as a
+ * blank: measure() and mask() fold their text once, a character at a time (for..of, so a pair of surrogates is one):
+ * FOLD's letter or letters, each folded again, up to 3 steps (Đ -> D, Ђ -> Đ -> D, Щ -> Šč -> Sc, Љ -> Lj, Ł -> L, ß ->
+ * ss: Latin to its base letter, Cyrillic to Serbian Latin); else the same letter in the other case; else "?" (where
+ * the font has none, "-"). A combining mark the font lacks goes (the letter before it stays). An explicit table, no
+ * String normalize(): the car's Node may have no ICU.
  */
 const hudData = require('./hud_data');
+
+/**
+ * What a character is drawn as when the font lacks it (see the top): a letter with its marks to the letter, the ones
+ * with no decomposition by hand, Cyrillic to Serbian Latin (whose letters the music fonts have), Romanian's comma
+ * letters to the cedilla ones, a few marks to plain ones.
+ */
+const FOLD = Object.create(null);
+[
+    ['ÀÁÂÃÄÅĀĂĄ', 'A'], ['àáâãäåāăą', 'a'], ['ÇĈĊ', 'C'], ['çĉċ', 'c'], ['Ď', 'D'], ['ď', 'd'], ['ÈÉÊËĒĔĖĘĚ', 'E'], ['èéêëēĕėęě', 'e'],
+    ['ĜĞĠĢ', 'G'], ['ĝğġģ', 'g'], ['Ĥ', 'H'], ['ĥ', 'h'], ['ÌÍÎÏĨĪĬĮİ', 'I'], ['ìíîïĩīĭį', 'i'], ['Ĵ', 'J'], ['ĵ', 'j'], ['Ķ', 'K'], ['ķ', 'k'],
+    ['ĹĻĽ', 'L'], ['ĺļľ', 'l'], ['ÑŃŅŇ', 'N'], ['ñńņň', 'n'], ['ÒÓÔÕÖŌŎŐ', 'O'], ['òóôõöōŏő', 'o'], ['ŔŖŘ', 'R'], ['ŕŗř', 'r'],
+    ['ŚŜŞ', 'S'], ['śŝş', 's'], ['ŢŤ', 'T'], ['ţť', 't'], ['ÙÚÛÜŨŪŬŮŰŲ', 'U'], ['ùúûüũūŭůűų', 'u'], ['Ŵ', 'W'], ['ŵ', 'w'],
+    ['ÝŶŸ', 'Y'], ['ýÿŷ', 'y'], ['ŹŻ', 'Z'], ['źż', 'z'],
+].forEach((g) => { for (const ch of g[0]) FOLD[ch] = g[1]; });
+Object.assign(FOLD, {
+    // Serbian Latin (and Croatian, Bosnian, Montenegrin)
+    'Đ': 'D', 'đ': 'd', 'Š': 'S', 'š': 's', 'Č': 'C', 'č': 'c', 'Ć': 'C', 'ć': 'c', 'Ž': 'Z', 'ž': 'z',
+    'Ǆ': 'DŽ', 'ǅ': 'Dž', 'ǆ': 'dž', 'Ǉ': 'LJ', 'ǈ': 'Lj', 'ǉ': 'lj', 'Ǌ': 'NJ', 'ǋ': 'Nj', 'ǌ': 'nj',
+    // no decomposition: by hand
+    'Æ': 'AE', 'æ': 'ae', 'Ð': 'D', 'ð': 'd', 'Ø': 'O', 'ø': 'o', 'Þ': 'Th', 'þ': 'th', 'ß': 'ss', 'Ħ': 'H', 'ħ': 'h', 'ı': 'i',
+    'Ĳ': 'IJ', 'ĳ': 'ij', 'ĸ': 'k', 'Ŀ': 'L', 'ŀ': 'l', 'Ł': 'L', 'ł': 'l', 'ŉ': '\'n', 'Ŋ': 'N', 'ŋ': 'n', 'Œ': 'OE', 'œ': 'oe',
+    'Ŧ': 'T', 'ŧ': 't', 'ſ': 's',
+    // Romanian
+    'Ș': 'Ş', 'ș': 'ş', 'Ț': 'Ţ', 'ț': 'ţ',
+    // Cyrillic to Serbian Latin (Russian, Ukrainian, Belarusian, Macedonian letters too)
+    'А': 'A', 'Б': 'B', 'В': 'V', 'Г': 'G', 'Д': 'D', 'Е': 'E', 'Ж': 'Ž', 'З': 'Z', 'И': 'I', 'Й': 'J', 'К': 'K', 'Л': 'L', 'М': 'M',
+    'Н': 'N', 'О': 'O', 'П': 'P', 'Р': 'R', 'С': 'S', 'Т': 'T', 'У': 'U', 'Ф': 'F', 'Х': 'H', 'Ц': 'C', 'Ч': 'Č', 'Ш': 'Š', 'Щ': 'Šč',
+    'Ъ': '\'', 'Ы': 'Y', 'Ь': '\'', 'Э': 'E', 'Ю': 'Ju', 'Я': 'Ja',
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ж': 'ž', 'з': 'z', 'и': 'i', 'й': 'j', 'к': 'k', 'л': 'l', 'м': 'm',
+    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'c', 'ч': 'č', 'ш': 'š', 'щ': 'šč',
+    'ъ': '\'', 'ы': 'y', 'ь': '\'', 'э': 'e', 'ю': 'ju', 'я': 'ja',
+    'Ђ': 'Đ', 'Ј': 'J', 'Љ': 'Lj', 'Њ': 'Nj', 'Ћ': 'Ć', 'Џ': 'Dž', 'ђ': 'đ', 'ј': 'j', 'љ': 'lj', 'њ': 'nj', 'ћ': 'ć', 'џ': 'dž',
+    'Ѐ': 'È', 'Ё': 'E', 'Ѓ': 'Gj', 'Є': 'Je', 'Ѕ': 'Dz', 'І': 'I', 'Ї': 'Ji', 'Ќ': 'Kj', 'Ѝ': 'Ì', 'Ў': 'U', 'Ґ': 'G',
+    'ѐ': 'è', 'ё': 'e', 'ѓ': 'gj', 'є': 'je', 'ѕ': 'dz', 'і': 'i', 'ї': 'ji', 'ќ': 'kj', 'ѝ': 'ì', 'ў': 'u', 'ґ': 'g',
+    // marks
+    '\u2018': '\'', '\u2019': '\'', '\u201c': '"', '\u201d': '"', '\u201e': '"', '«': '"', '»': '"', '\u2013': '-', '\u2014': '-',
+    '\u2026': '...', '×': 'x', '№': 'No',
+});
+const FOLD_STEPS = 3;
+const isMark = (ch) => ch >= '\u0300' && ch <= '\u036f';
+
+/** ch as has() can draw it (see the top), or null: FOLD's letters (each folded again), then the other case. */
+function foldChar(ch, has, depth) {
+    if (has(ch)) return ch;
+    if (depth >= FOLD_STEPS) return null;
+    const to = FOLD[ch];
+    if (to !== undefined) {
+        let out = '';
+        for (const c of to) {
+            const f = foldChar(c, has, depth + 1);
+            if (f === null) { out = null; break; }
+            out += f;
+        }
+        if (out !== null) return out;
+    }
+    const up = ch.toUpperCase(), other = up !== ch ? up : ch.toLowerCase();
+    if (other !== ch) {
+        let out = '';
+        for (const c of other) {
+            const f = foldChar(c, has, depth + 1);
+            if (f === null) { out = null; break; }
+            out += f;
+        }
+        if (out !== null) return out;
+    }
+    return null;
+}
+
+/** text with every character has(ch) lacks folded (see the top); has(ch) -> whether the font draws ch. */
+function foldText(text, has) {
+    const s = String(text);
+    let all = true;
+    for (const ch of s) if (!has(ch)) { all = false; break; }
+    if (all) return s;
+    const unknown = has('?') ? '?' : has('-') ? '-' : '?';
+    let out = '';
+    for (const ch of s) {
+        if (has(ch)) { out += ch; continue; }
+        if (isMark(ch)) continue;                    // a mark on its own: the letter before it stays as it is
+        const f = foldChar(ch, has, 0);
+        out += f === null ? unknown : f;
+    }
+    return out;
+}
 
 /** Separable box blur on a coverage mask, radius r, `passes` times (~gaussian at 3). */
 function blur(src, w, h, r, passes) {
@@ -202,13 +294,27 @@ function make(dir, data) {
         return font.metrics.glyphs[' '] || { x: 0, y: 0, w: 0, h: 0, ox: 0, advance: 0 };
     }
 
-    /** Width in px of `text` in `fontName` with `spacing`. */
+    /** text as fontName draws it: every character it lacks folded (see the top). */
+    function fold(text, fontName) {
+        const g = loadFont(fontName).metrics.glyphs;
+        return foldText(text, (ch) => !!g[ch]);
+    }
+
+    /** Width in px of text already folded, a character (code point) at a time. */
+    function width(font, s, spacing) {
+        let w = 0, first = true;
+        for (const ch of s) {
+            if (!first) w += spacing || 0;
+            first = false;
+            w += glyphOf(font, ch).advance;
+        }
+        return w;
+    }
+
+    /** Width in px of `text` in `fontName` with `spacing` (folded first, as mask draws it). */
     function measure(text, fontName, spacing) {
         const font = loadFont(fontName);
-        const chars = String(text).split('');
-        let w = 0;
-        chars.forEach((ch, i) => { w += glyphOf(font, ch).advance + (i < chars.length - 1 ? (spacing || 0) : 0); });
-        return w;
+        return width(font, fold(text, fontName), spacing);
     }
 
     /** Coverage mask (boxW*boxH bytes) of the text laid out in the box. */
@@ -216,10 +322,11 @@ function make(dir, data) {
         const font = loadFont(opts.font);
         const spacing = opts.spacing || 0;
         const out = Buffer.alloc(boxW * boxH, 0);
-        const width = measure(text, opts.font, spacing);
-        let pen = (opts.x || 0) + (opts.align === 'right' ? boxW - width : opts.align === 'center' ? Math.round((boxW - width) / 2) : 0);
+        const s = fold(text, opts.font);
+        const w = width(font, s, spacing);
+        let pen = (opts.x || 0) + (opts.align === 'right' ? boxW - w : opts.align === 'center' ? Math.round((boxW - w) / 2) : 0);
         const offY = opts.offsetY || 0;
-        for (const ch of String(text)) {
+        for (const ch of s) {
             const g = glyphOf(font, ch);
             const x0 = Math.round(pen + g.ox);       // spacing can be fractional: snap each glyph to a pixel
             for (let y = 0; y < g.h; y++) {
@@ -271,7 +378,7 @@ function make(dir, data) {
         return out;
     }
 
-    return { drawText, mask, tint, measure, loadFont, capHeight, minPx, isBaked, parseName };
+    return { drawText, mask, tint, measure, fold, loadFont, capHeight, minPx, isBaked, parseName };
 }
 
 const made = Object.create(null);
@@ -283,4 +390,4 @@ function of(target) {
     return made[dir];
 }
 
-module.exports = { of, parseName, deriveFont };
+module.exports = { of, parseName, deriveFont, FOLD, foldText };

@@ -145,7 +145,7 @@
  *             settings "gFlipLat" (the car's left / right the other way round) / "gFlipLong" (brake on top) swap the
  *             drawing, a layout's "flipX" / "flipY" swap again. g is averaged over 150 ms and a sample over 3 g is
  *             dropped (also for the tokens). The envelope and the bests (tokens, the page's G-meter tab) last until
- *             resetG(), the app's restart or the switch between demo and car data.
+ *             resetG(), the next drive's start (THIS TRIP, _trip), the app's restart or the switch between demo and car data.
  *   revarc    effect layer (shaders.js revarc): a segmented rev arc, the Rally theme's: centre "center" [x, y] (layer px, may
  *             sit below the layer), outer radius "r", "band" px (40), "start" / "sweep" degrees clockwise from 12 o'clock,
  *             "segments" (30); colours, flash and scale as the shiftbar.
@@ -236,7 +236,9 @@
  * Text "showWhen": "media" / "!media" (something with a title is playing, HmiMediaState, or not) and "mapUp" / "!mapUp"
  *   (the Waze map shows inside the theme): empty otherwise, without a rebuild. Text "ellipsis": true: a text wider than
  *   the box is cut to fit, ending in "..."; with "fit" too, only after the smallest fit font is still too wide (a long
- *   Check Control name shows whole in a smaller font first).
+ *   Check Control name shows whole in a smaller font first). Text "dropTail": " · " (0.30.0): a text wider than the box
+ *   in its own font loses its last part after that separator, then the next, never the first (HUD Daily's arrival:
+ *   "ARRIVE 10:13 AM · 11 H 05 · 1050 KM" shows "ARRIVE 10:13 AM · 11 H 05"); before "fit" and "ellipsis".
  * Switch-off guard (vehicle_state.js): no new layer while BMW's vehicle state is off / switching on / off, the layers
  *   dropped at 12 or 5 and under, built again when the car is on.
  * HUD holiday colours (shared/hud_holiday.js, the "holiday" setting on the HUD target): the theme's accents in the holiday's
@@ -264,13 +266,13 @@
  * {{spd:<i>}} (speed scale label i of SPEED_SCALE: 0..200 mph, 0..320 km/h) {{range}} {{u:distLc}} (mi, km) {{u:dist}} (MI, KM) {{ambient}} (outside, signed: +75) {{u:speedLc}} (mph, km/h) {{speed2}} {{u:speed2Lc}} {{u:speed2}} (the speed in the other unit) {{mediaTitle}} {{mediaArtist}} {{mediaElapsed}} {{mediaLeft}} (now playing, HmiMediaState; empty without) {{ampmLc}} (am, pm) {{torque}} {{u:torque}} (lb-ft, Nm) {{torquePct}} {{powerPct}} (% of config.engine's peak) {{boostHi}} {{boostMid}}
  * (gauge labels for 1.4 / 0.7 bar in the display unit) {{stage}} (P R N, D / S / M by the shifter programme) {{gearInD}} (gear number while in D) {{mode}} (COMFORT, SPORT, SPORT PLUS, SPORT INDIVIDUAL, ECO PRO, ...)
  * {{temp:<deg C>}} (that temperature in the display unit, °F rounded to 10, for gauge labels) {{setup:engine|chassis|steering|gearbox}} (what that part is set to in the drive mode now)
- * {{time}} {{ampm}} {{u:temp}} (°F / °C) {{gLat}} {{gLong}} (g, 2 decimals) {{gSide}} ("0.42 L", "0.42 R")
+ * {{time}} {{ampm}} (the car's local time, ctx.clock: shared/car_clock.js; "--:--" and no AM / PM while it is not known) {{u:temp}} (°F / °C) {{gLat}} {{gLong}} (g, 2 decimals) {{gSide}} ("0.42 L", "0.42 R")
  * {{gFwd}} ("0.31 ACC", "0.31 BRK") {{gBest}} (the most g this drive) {{gMax}} (the G-meter's range, "1.2") {{signal:<car.data() key>}} (raw, 1 decimal).
  * Redline (shift_score.js): {{rpm10}} (rpm to 10) {{shiftAt}} {{lastShift}} {{lastGears}} (4 > 5)
  * {{verdict}} {{shiftPrompt}} (SHIFT at the shift point) {{coldNote}} (only while the oil is cold).
  * Units follow the "units" setting: us = mph, °F, psi; metric = km/h, °C, bar.
  * {{intake}} (intake air, from the engine unit: app.json config.dme.intake) {{boostPeak}} (the highest boost since the last
- * 0-60 run started) {{avgSpeed}} (average moving speed this drive, from its first minute) {{run}} (the 0-60 clock running, else the last time, s) {{runBest}} {{runState}} (READY / GO / DONE)
+ * 0-60 run started) {{avgSpeed}} (average moving speed this drive, from its first minute; THIS TRIP: _trip) {{run}} (the 0-60 clock running, else the last time, s) {{runBest}} {{runState}} (READY / GO / DONE)
  * {{runLabel}} (0-60 MPH, 0-100 KM/H): runs.js. {{warm}}: WARMING UP while the oil is under 80 C, then ENGINE WARM.
  * 0.27.0's readouts (sensors.js, a readout slot or the token; '--' without a value, plausible numbers on demo data):
  * {{gearboxOil}} {{rearAxleTemp}} {{chargeAirTemp}} {{exhaustTemp}} {{radiatorOutTemp}} (temperature unit), {{oilPressure}}
@@ -283,6 +285,20 @@
  * sensor) flashes in the shift red while the value is over "warnOil" / "warnCoolant" (C) / "warnBoost" (bar); 0 = off.
  * Shift-light test (testShift(), the page's Alerts tab): for about 4 s the rpm every widget sees climbs from 1500 to just
  * past the shift point and holds there; only while the car stands. Shift scoring keeps the car's own rpm.
+ * 0.30.0 (Track): {{warmLine}} the warm-up line in the bottom strip while the engine is cold ("WARM-UP · OIL 54° · GEARBOX
+ * 22°", then "WARM" once; smart_temps.js warmLine, a widget's "warmFrom" asks for the gearbox oil and draws the line in
+ * the oil number's colour while it warms, smart_temps.js warmRole: blue, from 60 C the warming yellow, with
+ * "smartTemps" on); a hot gearbox, rear axle drive or charge air red in its cell (smart_temps.js HOT, SLOT_ZONES's hi);
+ * the cold shift point from the engine's own limit where the car gives one (shift_score.js EngineMax,
+ * <data>/engine_max.json). {{mapHead}} the map window's head: "ARRIVE 18:42 · 23 MIN · 12 KM" while a route runs and
+ * the car says when it arrives (nav.js eta: finalDestinationInfo, the hour checked against _localOffset()), else "MAP";
+ * {{eta}} the same for the HUD ('' without a route; Daily 480x240 shows as many of its parts as fit, "dropTail", so the
+ * arrival keeps its ARRIVE and its hour is never cut). "mapNight" (Cluster: Map at night, 100 / 80 / 60 %): a
+ * layout's map window gets a black fill under its frame, over the hosted map (map_dim, _rebuildInner), whose alpha is
+ * 1 - pct / 100 at night by the same sun as the night colours (_mapNight; whatever "nightDim" says) and 0 by day, set by
+ * the minute timer without a rebuild (_mapDimTick); none at 100 %. Each tyre's pressure ("tyreTone": the corner) amber
+ * or red by how far it is under BMW's own target (TPMS statusTargetTyrePressure, tyres.js), and once a drive a card in
+ * the warnings box for a real loss (bmw_alerts.js own, behind BMW's and the demos').
  * Play demo (demo_script.js, the page's button): a scripted one-minute drive on the real HUD / cluster with a DEMO tag,
  * only while the car stands; it stops past 5 km/h of the car's own speed. this.car is its stand-in for the kit's Car.
  * Show BMW warnings (alerts_demo.js, the page's second demo button, the cluster only): about a minute of BMW's warnings
@@ -290,8 +306,9 @@
  * 3 km/h) and only while the cluster shows it (_alertsDemoWhy: the theme up and ours on the display, the alert block,
  * the DEMO tag on the cluster). One demo at a time: each stops the other (alertsDemoBlocked, playAlertsDemo,
  * stopAlertsDemo, alertsDemoPlaying...).
- * Night colours (Cluster Themes "nightDim" on Auto): after sunset (sun.js, at _sunPlace(): the time zone's middle) a layout's own theme is
- * built with its whites and greys at 60 %; the minute timer rebuilds at sunset and sunrise.
+ * Night colours (Cluster Themes "nightDim" on Auto): after sunset (sun.js, at _sunPlace(): the middle of the car's time zone,
+ * car_clock.js place(); none while no time is known: day) a layout's own theme is built with its whites and greys at 60 %;
+ * the minute timer rebuilds at sunset and sunrise.
  *
  * Boost is a PUSH signal, not a diagnostic poll: tracing cauliflowermossgrape's
  * car_vitals showed its boost reading is de.bmw.infotainment.drivingexcitement.FES /
@@ -321,7 +338,6 @@ const Waze = require('./waze');
 const Screen = require('./screen');
 const badges = require('./badges');
 const Runs = require('./runs');
-const tz = require('./tz');
 const holidays = require('./holidays');
 const VehicleState = require('./vehicle_state');    // the switch-off guard: no new layer while the car switches off
 const ShiftCue = require('./shift_cue');            // the count-in shift lights (setting "shiftCue")
@@ -331,6 +347,7 @@ const DemoShow = require('./demo_script');
 const Garland = require('./garland');               // the holiday light string (widget type "garland")
 const BmwAlerts = require('./bmw_alerts');          // BMW's Check Control messages and collision warnings as the theme's notifications
 const AlertsDemo = require('./alerts_demo');        // "Show BMW warnings": the cluster's notifications, scripted, while parked
+const tyres = require('./tyres');                   // 0.30.0: the tyres against BMW's target (colours, the morning card)
 const DEMO_AMBER = [255, 176, 40];      // the DEMO tag's colour
 const CAL_LAYOUTS = { grid: true, wincal: true, mapcal: true };
 // sharing the HUD with other kit apps (Redline, issue #4): kit/runtime/hud_claim.js, from cauliflowermossgrape's kit
@@ -432,9 +449,10 @@ const SLOT_ZONES = {
     coolant: { c: [VERDICT.COLD, 'fg', 'hot'], lo: 60, hi: 115, warn: 'warnCoolant' },
     boost: { c: ['fg', 'head', 'hot'], lo: 0.96, hi: 1.44, warn: 'warnBoost' },
     intake: { c: ['fg', 'fg', 'hot'], lo: 60, hi: 60 },
-    chargeAirTemp: { c: ['fg', 'fg', 'hot'], lo: 60, hi: 60 },
-    gearboxOil: { c: [VERDICT.COLD, 'fg', 'hot'], lo: 60, hi: 120 },
-    rearAxleTemp: { c: [VERDICT.COLD, 'fg', 'hot'], lo: 40, hi: 100 },
+    // 0.30.0: the warm-up line's and the hot cells' limits (smart_temps.js WARM, HOT): bar and number change together
+    chargeAirTemp: { c: ['fg', 'fg', 'hot'], lo: 60, hi: smartTemps.HOT.chargeAirTemp },
+    gearboxOil: { c: [VERDICT.COLD, 'fg', 'hot'], lo: smartTemps.WARM.gearboxOil, hi: smartTemps.HOT.gearboxOil },
+    rearAxleTemp: { c: [VERDICT.COLD, 'fg', 'hot'], lo: 40, hi: smartTemps.HOT.rearAxleTemp },
 };
 // 0.27.0's readouts: how each value is written ('temp' whole degrees in the temperature unit, 'bar1' / 'bar0' bar with 1 / 0
 // decimals or whole psi, 'boost' as {{boost}}, 'nm' whole Nm or lb-ft by the units, 'int', 'f1', 'f2' decimals), and
@@ -461,18 +479,37 @@ const MEDIA_PLAYER_IF = 'de.bmw.infotainment.entertainment.mediaplayer.MediaPlay
 const MEDIA_KEYS = { 3: 'TITLE', 5: 'ARTIST', 7: 'ALBUM' };
 // what the head unit says when nothing plays (English and Russian menus): no track
 const MEDIA_NONE = /^(no (active )?entertainment source|no media( playing| source)?|no source|no device connected|нет (активного |доступного )?(источника|устройства)( развлечений)?|источник не (выбран|подключ[её]н))$/i;
-/** A song's text for the baked fonts: accents dropped from Latin letters, curly quotes and dashes made plain, Russian,
- *  Ukrainian and Belarusian letters kept (the ru_title / ru_artist fonts have them; tools/bake_fonts.py CYRILLIC), the
- *  rest left out. Accents come off non-Cyrillic runs only: NFD would also split \u0439, \u0451, \u0457, \u045e into a letter and a mark. */
-const MEDIA_CYR = '\u0410-\u044f\u0401\u0451\u0406\u0456\u0407\u0457\u0404\u0454\u0490\u0491\u040e\u045e';
-const MEDIA_KEEP = new RegExp('[^\\x20-\\x7e' + MEDIA_CYR + ']', 'g');
-const MEDIA_LATIN_RUN = new RegExp('[^' + MEDIA_CYR + ']+', 'g');
+/** A song's text for the baked fonts (0.30.0: "Đorđe Balašević" was "ore Balasevic"): its letters KEPT, with their
+ *  marks: printable ASCII, Latin-1 and Latin Extended-A, the Serbian digraphs (\u01c4-\u01cc), Romanian's comma
+ *  letters, Cyrillic \u0400-\u045f and \u0490 \u0491 (Serbian, Russian, Ukrainian, Belarusian, Macedonian). A letter a
+ *  font has no glyph for is folded where it is drawn (shared/hud_text.js fold: Ł to L, Cyrillic to Serbian Latin on the
+ *  Barlow fonts), never left out. NFC joins a letter and its mark where ICU is there; a mark still on its own (no ICU on
+ *  the car's Node) goes and its letter stays. Curly quotes and dashes made plain. Any other letter is never dropped
+ *  either: its base letter where it has one (NFKD less the marks: ơ to o, ỹ to y, a fullwidth A to A), else kept as it
+ *  is (ə, Greek, Arabic, CJK...: fold draws "?"); only emoji, symbols and control characters are left out. */
+const MEDIA_KEEP = /^[\x20-\x7e\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u017f\u01c4-\u01cc\u0218-\u021b\u0400-\u045f\u0490\u0491]$/;
+// letters of scripts with no case (Hebrew, Arabic, the Indic scripts, Thai, Lao, Georgian, Hangul, kana, CJK): kept
+const MEDIA_CASELESS = /^[\u0590-\u08ff\u0900-\u0dff\u0e00-\u0eff\u10a0-\u10ff\u1100-\u11ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]$/;
+/** One character (a code point) of a song's text as mediaText keeps it: itself, its base letter(s), or '' (see above). */
+function mediaChar(ch) {
+    if (MEDIA_KEEP.test(ch)) return ch;
+    const cp = ch.codePointAt(0);
+    const letter = ch.toLowerCase() !== ch.toUpperCase() || MEDIA_CASELESS.test(ch) || (cp >= 0x1d400 && cp <= 0x1d7ff);   // or a styled one
+    if (!letter) return '';                                   // an emoji, a symbol (™ too), a control character
+    let b = '';
+    try { b = ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { b = ''; }
+    if (b && b !== ch && Array.from(b).every((c) => MEDIA_KEEP.test(c))) return b;
+    return ch;                                                // a letter with no base of ours: drawn as "?"
+}
 function mediaText(v) {
     let t = String(v === undefined || v === null ? '' : v);
-    try { t = t.normalize('NFC'); } catch (e) { /* no ICU: keep it */ }
-    t = t.replace(MEDIA_LATIN_RUN, (s) => { try { return s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { return s; } });
-    return t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d\u00ab\u00bb]/g, '"')
-        .replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/\s+/g, ' ').replace(MEDIA_KEEP, '').replace(/\s+/g, ' ').trim();
+    try { t = t.normalize('NFC'); } catch (e) { /* no ICU: the marks go below, their letters stay */ }
+    t = t.replace(/[\u0300-\u036f]/g, '');
+    t = t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d\u00ab\u00bb]/g, '"').replace(/\u00d7/g, 'x')
+        .replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/\s+/g, ' ');
+    let out = '';
+    for (const ch of t) out += mediaChar(ch);
+    return out.replace(/\s+/g, ' ').trim();
 }
 /** A player's current item (MediaPlayer currentItemMetadata) as { title, artist, album, keys }; null without a list. */
 function mediaItem(v) {
@@ -533,7 +570,6 @@ const unitName = (map, v) => map[v] || (Object.values(map).indexOf(v) >= 0 ? v :
 const PROGRAMS = { S_MINUS_PROGRAMM: 'S', M_MINUS_PROGRAMM: 'M', 1: 'S', 2: 'M' };
 const MODE_NAME = { comfort: 'Comfort', sport: 'Sport', eco: 'Eco Pro' };
 const FRESH_MS = 3000;
-const TZ_AUTO = -9999;           // the "timeZone" setting's Automatic: the head unit's own time zone
 // A plug-in hybrid's high-voltage battery charge: read-only UDS 22 DDBC from its battery unit (SME, 0x07), 0.1 %.
 // The read Redline 2.0 and eDrive use (cauliflowermossgrape/idrive7-apps, MIT; apps/redline/electrical.js).
 // Asked every HV_EVERY_MS only while a shown readout uses it; a car that doesn't answer is asked once a minute.
@@ -728,9 +764,11 @@ class HudApp {
         this.boostPeak = null;           // bar, the highest boost since the last 0-60 run started ({{boostPeak}})
         this.runs = new Runs(ctx.dataDir, this.log);   // the 0-60 timer (runs.js)
         this.runs.onStart = () => { this.boostPeak = null; };
-        this.tripKm = 0;                 // this drive (since the app started with the car): km driven and
+        this.tripKm = 0;                 // THIS TRIP, this drive (_trip: as the trip recorder counts one): km driven and
         this.tripMs = 0;                 // ms moving, for {{avgSpeed}}
-        this.tripT = 0;
+        this.tripT = 0;                  // monotonic ms of the last _trip
+        this.drive = new VehicleState.DriveSpan({ log: this.log });   // where a drive starts and ends (vehicle_state.js)
+        this.driveSeq = 0;               // +1 at each drive's start (what keeps "once a drive" latches: warm-up, tyres)
         this.driveMode = null;           // 'comfort' | 'sport' | 'eco', once the car has said
         this.driveRaw = null;            // a drive mode value the car sent that we don't know (shown in the status)
         this.driveVariant = null;        // 'plus' (Sport+ / Comfort+ / Eco Pro+), 'individual', 'adaptive' (Comfort), or null
@@ -740,7 +778,11 @@ class HudApp {
         this.program = null;             // 'S' / 'M' from the MDrive gearbox display, else null (D)
         this.gradeMode = null;           // the same display for the shift grades: D / S / M, null while unknown
         this.fuelL = null; this.rangeKm = null; this.ambient = null;   // KombiIF tank / range, outside temperature
-        this.tyres = { p: {}, t: {} };                                  // TPMS pressure (bar) and temperature (C) per corner FL FR RL RR
+        this.tyres = { p: {}, t: {}, tgt: {} };                         // TPMS pressure (bar), temperature (C), BMW's target (bar) per corner FL FR RL RR
+        // the tyres against BMW's target (tyres.js, the cluster only): their colours, the morning card in the warnings box
+        this.tyreWatch = this.target === 'panel' ? new tyres.Watch({ file: path.join(ctx.dataDir || '.', 'tyre_target.json'), log: this.log }) : null;
+        if (this.alerts && this.tyreWatch) this.alerts.own = () => (this._demoTagOn() ? null : this.tyreWatch.note(Date.now()));
+        this.warmSt = {};                // the warm-up line's latch (smart_temps.js warmLine)
         this.activeName = null;          // the layout shown now ('off' = nothing)
         this.pixelBytes = 0;             // what the layout's image layers and glyph atlases cost of cluster-render's pixel memory
         this.atlases = new Map();        // "<conn>:<font>" -> { ref, c, ci, cols, rows, cellW, cellH, chars, bytes }: R8 assets, kept across rebuilds
@@ -987,15 +1029,21 @@ class HudApp {
                 $pollMs: 10000,
                 statusTyrePressure: (v) => TYRE_CORNERS.forEach((k) => { this.tyres.p[k] = this._tyreBar(v && v['actualValuePressureTyre' + k + 'H']); }),
                 statusTyreTemperature: (v) => TYRE_CORNERS.forEach((k) => { this.tyres.t[k] = this._tyreC(v && v['actualValueTemperatureTyre' + k + 'H']); }),
+                // BMW's own target per corner (0.30.0, tyres.js), the same scale; outside 1..6 bar none
+                statusTargetTyrePressure: (v) => this._tyreTarget(v),
             },
             // the car's display units: the TPMS reports pressure as 0.1 x raw in the car's pressure unit and temperature
             // as the car's degrees + 40 (car_vitals, MIT; a car set to psi / F showed 32 psi as 464 psi until this was read)
             'de.bmw.infotainment.vehicle.Vehicle': {
                 statusNewCurrentUnitsStatusExt: (v) => {
                     const press = unitName(PRESS_UNITS, v && v.unitOfMeasurementAirPressure), temp = unitName(TEMP_UNITS, v && v.unitOfMeasurementTemperature);
-                    if (press === this.carUnits.press && temp === this.carUnits.temp) return;
-                    this.carUnits.press = press; this.carUnits.temp = temp;
-                    this.log.info('car units: pressure ' + (press || '?') + ', temperature ' + (temp || '?'));
+                    // 0.30.0: the car's speed and clock units too, said once each (the "units" / "clock" settings could
+                    // follow them once an F40 has shown its values; not checked on a car yet)
+                    const raw = (x) => (x === undefined || x === null ? '?' : String(typeof x === 'object' ? JSON.stringify(x) : x).slice(0, 24));
+                    const speedU = raw(v && v.unitOfMeasurementSpeedometerDigital), timeU = raw(v && v.unitOfMeasurementTime);
+                    if (press === this.carUnits.press && temp === this.carUnits.temp && speedU === this.carUnits.speedU && timeU === this.carUnits.timeU) return;
+                    this.carUnits.press = press; this.carUnits.temp = temp; this.carUnits.speedU = speedU; this.carUnits.timeU = timeU;
+                    this.log.info('car units: pressure ' + (press || '?') + ', temperature ' + (temp || '?') + ', speed ' + speedU + ', clock ' + timeU);
                 },
             },
             // S / M next to the gear: the gearbox status carries no programme on some cars, the M drive display does
@@ -1107,6 +1155,8 @@ class HudApp {
         this.score = new ShiftScore(this.car, () => ({
             redline: this.setting('redline'), shiftBefore: this.setting('shiftBefore'), coldGuard: this.setting('coldGuard'),
             mode: this.car.data().demo ? null : this.gradeMode || null,
+            // the engine's own limit now and whether it lowers it when cold (0.30.0); none on demo data
+            engineMax: this.car.data().demo ? null : this._engMax().now(this._sensor('revLimit'), this.hu && this.hu.revLimit ? this.hu.revLimit.red : null),
         }), this.log);
     }
 
@@ -1365,6 +1415,7 @@ class HudApp {
         this.tickTimer = setInterval(() => this._guard('tick', () => this._tick()), TICK_MS);
         // Auto theme: check for sunrise / sunset once a minute; the status line too
         this.themeTimer = setInterval(() => this._guard('theme check', () => {
+            this._mapDimTick();                             // the map at night: a uniform, at once, also while driving
             if (this._themeName() !== this.themeName || this._nightDim() !== this.nightOn || this._hudHoliday() !== (this.hudHoliday || null) ||
                 this._holidayNow() !== (this.holidayAt || null)) {
                 // a change by the clock (sunset, sunrise, auto theme, holiday) waits for the next stop while driving: a
@@ -1595,10 +1646,27 @@ class HudApp {
 
     /** The engine's allowed maximum read by diagnostics (DME 5544): its changes with the oil temperature, 20 lines. */
     _revLimitLog(v) {
+        this._engMax().feed(v, null, this.car.data().oil, this._limitMoving());   // 0.30.0: the cold shift point (shift_score.js EngineMax)
         if (v === this.revDiagLast || (this.revDiagLogs = (this.revDiagLogs || 0) + 1) > 20) return;
         this.revDiagLast = v;
         const oil = this.car.data().oil;
         this.log.info('rev limit from the engine (diagnostics): ' + v + ' rpm' + (isNum(oil) ? ', oil ' + Math.round(oil) + ' C' : ''));
+    }
+
+    /** Whether the engine's limit may teach "proven" now (shift_score.js EngineMax feed): the car's own data, moving
+     *  (5 km/h or more) in a forward gear, not in P, N or R (a limiter there is not the cold one). */
+    _limitMoving() {
+        const d = this.car && this.car.data();
+        return !!d && !d.demo && isNum(d.speed) && d.speed >= 5 && d.stage !== 'P' && d.stage !== 'N' && d.stage !== 'R';
+    }
+
+    /** The engine's own cold limit, learned and kept in <data>/engine_max.json (shift_score.js EngineMax); logged by the
+     *  engine that polls the engine unit only (both learn). */
+    _engMax() {
+        if (!this.engMaxS) {
+            this.engMaxS = new ShiftScore.EngineMax(path.join(this.ctx.dataDir || '.', 'engine_max.json'), { info: (s) => { if (!this.dmeOff) this.log.info(s); } });
+        }
+        return this.engMaxS;
     }
 
     stop() {
@@ -1933,7 +2001,7 @@ class HudApp {
         }
         const t = this.setting('hudTheme');
         if (t !== 'auto') return t;
-        return sun.isNight(Date.now(), ...this._sunPlace()) ? 'night' : this.setting('dayTheme');
+        return this._sunNight() ? 'night' : this.setting('dayTheme');
     }
 
     /** The holiday the HUD is drawn in now (hud_holiday.js; the "holiday" setting, as Cluster Themes'), or null. */
@@ -1973,7 +2041,38 @@ class HudApp {
     /** Night colours now: Cluster Themes' "nightDim" on Auto, a theme of the layout's own, and the sun down. */
     _nightDim() {
         if (!this.ctx.settings.item('nightDim') || this.setting('nightDim') !== 'auto' || !this.layoutTheme) return false;
-        return sun.isNight(Date.now(), ...this._sunPlace());
+        return this._sunNight();
+    }
+
+    /** The sun down now at _sunPlace(); false while the place is not known (no time from the car yet): the night colours,
+     *  the HUD's Auto theme and the map's dark layer stay as by day rather than follow a guess (0.30.0). */
+    _sunNight() {
+        const p = this._sunPlace();
+        return !!p && sun.isNight(Date.now(), p[0], p[1]);
+    }
+
+    /**
+     * "mapNight" (Cluster: Map at night, 100 / 80 / 60 %): the map window's dark layer's alpha now, 1 - pct / 100 at night
+     * (the night colours' sun, whatever "nightDim" says: the map has its own setting), 0 by day or at 100 %.
+     */
+    _mapNight() {
+        const pct = this._mapNightPct();
+        if (pct >= 100) return 0;
+        return this._sunNight() ? Math.round(100 - pct) / 100 : 0;
+    }
+    /** "mapNight" as a number: 100 (no dark layer), 80 or 60; 100 for anything else. */
+    _mapNightPct() {
+        const pct = this.ctx.settings.item('mapNight') ? Number(this.setting('mapNight')) : 100;
+        return isNum(pct) && pct > 0 && pct < 100 ? pct : 100;
+    }
+    /** The minute timer: the dark layer over the map (map_dim) follows sunset and sunrise by its uniform, no rebuild. */
+    _mapDimTick() {
+        const x = this.widgets.get('map_dim');
+        if (!x || !x.c || !x.ref) return;
+        const a = this._mapNight();
+        if (a === x.dimA) return;
+        x.dimA = a;
+        x.c.uniform(x.ref, 'u_color', [0, 0, 0, a]);
     }
 
     /** Start the shift-light test: the rpm the lights, bars and readouts see climbs to the shift point and holds there
@@ -2293,8 +2392,9 @@ class HudApp {
     /**
      * VehicleInformation DataPowerTrain2CRC: the engine's allowed maximum (rPMEngineMaximumAllowed x 50 rpm, 255 none) and
      * whether it has lowered the cut-off (reductionDownControlRPMDrive2: 0 no, 1 a little, 2 a lot). Logged as they change
-     * with the oil temperature (20 lines), to see on a drive whether a cold B48 really cuts off lower: the cold shift
-     * guard (shift_score.js) does not use it yet.
+     * with the oil temperature (20 lines), to see on a drive whether a cold B48 really cuts off lower. The cold shift
+     * guard uses it (0.30.0, shift_score.js EngineMax: "proven" learned only while the car moves, the limit followed only
+     * while it is lowered under its warm maximum).
      */
     _powerTrain2(v) {
         if (!v || typeof v !== 'object') return;
@@ -2303,6 +2403,7 @@ class HudApp {
         const raw = v.rPMEngineMaximumAllowed, red = v.reductionDownControlRPMDrive2;
         const rpm = isNum(raw) && raw !== 255 && raw * 50 >= 2000 && raw * 50 <= 9000 ? raw * 50 : null;
         hu.revLimit = { v: rpm, at: Date.now(), red };
+        this._engMax().feed(rpm, red, this.car && this.car.data().oil, this._limitMoving());   // 0.30.0: the cold shift point (shift_score.js)
         const key = rpm + '|' + JSON.stringify(red);
         if (key !== this.revLogKey && !this.dmeOff && (this.revLogs = (this.revLogs || 0) + 1) <= 20) {
             const oil = this.car && this.car.data().oil;
@@ -2347,6 +2448,26 @@ class HudApp {
         if (!this.car.data().demo) return null;
         const rear = corner === 'RL' || corner === 'RR';
         return kind === 'p' ? (rear ? 2.5 : 2.3) : (rear ? 27 : 24);
+    }
+
+    /** TPMS statusTargetTyrePressure: BMW's target per corner in bar (_tyreBar; outside 1..6 none), logged (tyres.js). */
+    _tyreTarget(v) {
+        try {
+            TYRE_CORNERS.forEach((k) => {
+                const b = this._tyreBar(v && v['targetPressureTyre' + k + 'H']);
+                this.tyres.tgt[k] = isNum(b) && b >= 1 && b <= 6 ? b : null;
+            });
+            if (this.tyreWatch) this.tyreWatch.logTarget(this.tyres.tgt, this.tyres.t);
+        } catch (e) { /* none this time */ }
+    }
+
+    /** Once a second (_tick): the target's mode and the morning card (tyres.js), on the car's own values. */
+    _tyreTick(now) {
+        if (!this.tyreWatch) return;
+        const corners = {};
+        TYRE_CORNERS.forEach((k) => { corners[k] = { tgt: this.tyres.tgt[k], p: this.tyres.p[k], t: this.tyres.t[k] }; });
+        const blocked = !!(this.alerts && this.alerts.realNow()) || this._demoTagOn();
+        this.tyreWatch.tick(now, { seq: this.driveSeq || 0, tripMs: this.tripMs, demo: !!this.car.data().demo, blocked, psi: this._us('pressure'), corners });
     }
 
     /** Peak hold for a gauge: the highest value of the last `hold` ms (true: 3 s), as 0..1. */
@@ -2562,7 +2683,7 @@ class HudApp {
             case 'u:distLc': return us ? 'mi' : 'km';
             case 'u:dist': return us ? 'MI' : 'KM';
             case 'avgSpeed': { const v = this._avgSpeed(); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
-            case 'tripKm': { const v = us ? this.tripKm * 0.621371 : this.tripKm; return v < 100 ? v.toFixed(1) : String(Math.round(v)); }   // this drive
+            case 'tripKm': { const v = us ? this.tripKm * 0.621371 : this.tripKm; return v < 100 ? v.toFixed(1) : String(Math.round(v)); }   // this drive, as the recorder counts one (_trip)
             case 'tripTime': { const m = Math.floor(this.tripMs / 60000); return Math.floor(m / 60) + ':' + pad2(m % 60); }   // h:mm moving
             case 'range': { const v = this._raw('range'); return fix(isNum(v) ? (us ? v * 0.621371 : v) : v, 0); }
             case 'ambient': {
@@ -2610,6 +2731,20 @@ class HudApp {
                 // SHIFT, not LIMIT (Dec 14 2026): the cold-engine guard is a hint for the shift point, it limits nothing
                 return sp.cold ? 'COLD · SHIFT ' + sp.rpm : 'OIL COLD · GO EASY';
             }
+            case 'warmLine': {                  // 0.30.0: Track's warm-up line (smart_temps.js warmLine; coloured while cold, _update)
+                const d = this.car.data();
+                const r = smartTemps.warmLine(this.warmSt, Date.now(), this._raw('oil'), this._raw('gearboxOil'),
+                    { seq: this.driveSeq || 0, demo: !!d.demo, f: this._us('temp') });
+                this.warmCold = r.cold;
+                return r.text;
+            }
+            case 'mapHead': case 'eta': {       // 0.30.0: the arrival (nav.js eta / etaText); MAP / '' without a route
+                const e = this.directions && typeof this.directions.eta === 'function' ? this.directions.eta(this._localOffset()) : null;
+                if (!e) return tok === 'mapHead' ? 'MAP' : '';
+                const t = this._navMods().Nav.etaText(e, this.setting('clock') !== '24h', this.setting('units') === 'us');
+                const parts = [t.at ? 'ARRIVE ' + t.at : '', t.left, t.dist].filter((x) => x);
+                return parts.join(' · ');
+            }
             case 'gearnum': {
                 const d = this.car.data();
                 if (d.stage === 'P' || d.stage === 'R' || d.stage === 'N') return d.stage;
@@ -2637,6 +2772,7 @@ class HudApp {
             }
             case 'time': case 'ampm': {
                 const now = this._now();
+                if (!now) return tok === 'ampm' ? '' : '--:--';      // the car has not said its time yet: never a wrong hour
                 const h = now.getHours(), m = now.getMinutes();
                 if (tok === 'ampm') return this.setting('clock') === '12h' ? (h < 12 ? 'AM' : 'PM') : '';
                 if (this.setting('clock') === '24h') return pad2(h) + ':' + pad2(m);
@@ -2659,39 +2795,46 @@ class HudApp {
     }
 
     /**
-     * Local time. The head unit's clock runs on UTC (issues #6, #8: the clock 5 to 7 hours ahead), so the "timeZone"
-     * setting wins (minutes from UTC, or a named zone that follows its own daylight saving: shared/tz.js;
-     * TZ_AUTO = the unit's own), then config.utcOffsetMinutes.
+     * Minutes east of UTC of the local time, or null while it is not known. The head unit's clock runs on UTC and has no
+     * zone of its own (issues #6, #8), so the time is the car's: the one the cluster shows (ctx.clock, the process's
+     * shared/car_clock.js: the car's value, the last one kept, or the zone set by hand before 0.30.0 until the car agrees).
+     * Never throws.
      */
+    _localOffset() {
+        try {
+            const c = this.ctx.clock;
+            const v = c && typeof c.offset === 'function' ? c.offset() : null;
+            return isNum(v) ? v : null;
+        } catch (e) { return null; }
+    }
+
+    /** Local time { getHours, getMinutes } by _localOffset(), or null while it is not known (the clock shows --:--). */
     _now() {
-        const setting = this.ctx.settings.item('timeZone') ? this.setting('timeZone') : TZ_AUTO;
-        const zoned = tz.offset(setting);            // a fixed offset, or a named zone with its daylight saving
-        const off = isNum(zoned) ? zoned : this.config.utcOffsetMinutes;
-        if (!isNum(off)) return new Date();
+        const off = this._localOffset();
+        if (!isNum(off)) return null;
         const d = new Date(Date.now() + off * 60000);
         return { getHours: () => d.getUTCHours(), getMinutes: () => d.getUTCMinutes() };
     }
 
-    /** Today's local date { y, m (1..12), d } by the same time zone as the clock (_now). */
+    /** Today's local date { y, m (1..12), d } by the same offset as the clock (_now); UTC's while it is not known (the
+     *  holidays only: a day early or late at most). */
     _localDate() {
-        const setting = this.ctx.settings.item('timeZone') ? this.setting('timeZone') : TZ_AUTO;
-        const zoned = tz.offset(setting);
-        const off = isNum(zoned) ? zoned : this.config.utcOffsetMinutes;
-        if (!isNum(off)) { const n = new Date(); return { y: n.getFullYear(), m: n.getMonth() + 1, d: n.getDate() }; }
-        const n = new Date(Date.now() + off * 60000);
+        const off = this._localOffset();
+        const n = new Date(Date.now() + (isNum(off) ? off : 0) * 60000);
         return { y: n.getUTCFullYear(), m: n.getUTCMonth() + 1, d: n.getUTCDate() };
     }
 
     /**
-     * Where sunrise and sunset are worked out (the Auto theme, Night colours): config.location if a layout author set
-     * one, else the middle of the zone the "timeZone" setting names (shared/tz.js), else the middle of the US.
+     * Where sunrise and sunset are worked out (the Auto theme, Night colours, the map at night): [lat, lon] of
+     * config.location if a layout author set one, else the middle of the car's time zone (car_clock.js place(): the zone
+     * set by hand, else the one the car's offset names); null while no time is known (_sunNight: day).
      */
     _sunPlace() {
         const c = this.config.location;
         if (c && isNum(c.lat) && isNum(c.lon)) return [c.lat, c.lon];
-        const setting = this.ctx.settings.item('timeZone') ? this.setting('timeZone') : TZ_AUTO;
-        const p = tz.place(isNum(setting) && setting !== TZ_AUTO ? setting : this.config.utcOffsetMinutes);
-        return p ? [p.lat, p.lon] : [tz.FALLBACK.lat, tz.FALLBACK.lon];
+        let p = null;
+        try { const k = this.ctx.clock; p = k && typeof k.place === 'function' ? k.place() : null; } catch (e) { p = null; }
+        return p && isNum(p.lat) && isNum(p.lon) ? [p.lat, p.lon] : null;
     }
 
     _resolve(template) { return String(template).replace(/\{\{([a-zA-Z0-9:]+)\}\}/g, (_, t) => this._token(t)); }
@@ -2789,6 +2932,16 @@ class HudApp {
         if (res.source === 'fit') {
             const moved = (res.spread || 0) + hudFit.spread(shown, (l) => HudApp.planBudget(l, this.size, layout.packWaste).counts, LAYER_BUDGET, MAX_CONN);
             if (moved) this.log.info('layout "' + layout.name + '" (fitted): ' + moved + ' widget' + (moved > 1 ? 's' : '') + ' on more connections, its overlapping texts take more layers');
+        }
+        // "mapNight" under 100 % (0.30.0): a black fill over the whole map window, under its frame and on its connection,
+        // so the hosted map (drawn right under the lowest layer of that connection over it, cluster-render's hosting from
+        // layers) shows through it; its alpha by night and day (_mapNight, _mapDimTick). Without hosting from layers the
+        // order is not promised: it may end up under the map (no harm).
+        const holeW = this.target === 'panel' && this.mapLayout && this.setting('mapInTheme') === true && this._mapNightPct() < 100
+            ? shown.find((w) => w.holeWhen === 'mapUp' && Array.isArray(w.hole) && w.hole.length === 4) : null;
+        if (holeW) {
+            shown.unshift({ id: 'map_dim', type: 'fill', class: holeW.class || 'content', z: (isNum(holeW.z) ? holeW.z : 0) - 1, conn: this._connOf(holeW),
+                x: holeW.hole[0], y: holeW.hole[1], w: holeW.hole[2], h: holeW.hole[3], color: [0, 0, 0, 0], mapDim: true });
         }
         // plan the layers first (a sheet's size is only known once every member is placed), then make them
         // in that order: within a class and z, cluster-render puts the newer layer on top. Small sheets
@@ -3317,7 +3470,8 @@ class HudApp {
             });
         } else if (w.type === 'fill') {
             c.uniform(ref, 'u_size', [w.w, w.h]);
-            c.uniform(ref, 'u_color', rgba(color(t, w.color || 'bg')));
+            if (w.mapDim) { x.dimA = this._mapNight(); c.uniform(ref, 'u_color', [0, 0, 0, x.dimA]); }   // the map at night (_mapDimTick)
+            else c.uniform(ref, 'u_color', rgba(color(t, w.color || 'bg')));
             c.uniform(ref, 'u_hole', this._hole(w));
             c.uniform(ref, 'u_holeR', [this._holeRadius(w)]);
         } else if (w.type === 'box') {
@@ -3560,6 +3714,7 @@ class HudApp {
         this._smoothRpm(now);
         this._cueTick(now);
         if (now - (this.bumpAt || 0) >= 1000) { this.bumpAt = now; smartTemps.bumpTick(this); }
+        if (now - (this.tyreAt || 0) >= 1000 || now < (this.tyreAt || 0)) { this.tyreAt = now; this._tyreTick(now); }   // 0.30.0: tyres.js
         // the 0-60 timer only on the car's own data (the demo drive would set a best time)
         if (!this.car.data().demo) this.runs.update(this.car.data().speed, now, this.setting('units') === 'us' ? 'us' : 'metric');
         this._trip(now);
@@ -3593,16 +3748,32 @@ class HudApp {
         return !d.demo && this.car.moving(3);
     }
 
-    /** This drive's distance and moving time (the car's own data only; standing still doesn't count). */
-    _trip(now) {
-        const d = this.car.data(), dt = this.tripT ? Math.min(1000, now - this.tripT) : 0;
-        this.tripT = now;
+    /**
+     * THIS TRIP: this drive's distance and moving time (the car's own data only; standing still doesn't count). A drive
+     * is one as the trip recorder counts it (vehicle_state.js DriveSpan, recorder.js's rules): it starts when the car is
+     * on (vehicle state 7, 8 or 10, or a fresh rpm or speed) and ends at a switch-off state, at a sleep of the head unit
+     * (S3: the engines live on from one drive to the next) or after 2 min without a sign of the car (10 min with the
+     * lever in D, R, N or M: an auto start/stop halt). The numbers go back to 0 as the NEXT drive starts (the last one's
+     * stay until then), and so do the G-meter's bests ({{gBest}}, the page's "this drive" records: resetG). The car's
+     * own values only (car.live: the demo data never starts or ends a drive). Timed by the monotonic clock: a clock set
+     * while driving changes nothing. A restart of the app in the middle of a drive starts it again from 0, as the
+     * recorder does. The tick's wall time is not used.
+     */
+    _trip() {
+        const car = this.car, live = car.live || {}, vs = this.vstate;
+        const ev = this.drive.tick({ state: vs.known === false ? undefined : vs.state, stateAt: vs.at, rpm: live.rpm, rpmAt: car.rpmSampleAt,
+            speed: live.speed, speedAt: car.speedSampleAt, stage: live.stage });
+        if (ev === 'start') { this.tripKm = 0; this.tripMs = 0; this.driveSeq++; this.resetG(); }
+        if (ev) this.log.info('drive ' + (ev === 'start' ? 'started' : 'ended (' + ev.slice(4) + ')') + ': THIS TRIP ' + this.tripKm.toFixed(1) + ' km, ' + Math.round(this.tripMs / 1000) + ' s moving');
+        const t = this.drive.mono(), dt = this.tripT ? Math.max(0, Math.min(1000, t - this.tripT)) : 0;
+        this.tripT = t;
+        const d = car.data();
         if (d.demo || !isNum(d.speed) || d.speed < 2) return;
         this.tripKm += d.speed * dt / 3600000;
         this.tripMs += dt;
     }
 
-    /** km/h: the average moving speed this drive, from the first minute on (null before it, 54 on the demo). */
+    /** km/h: the average moving speed this drive (THIS TRIP, _trip), from its first minute on (null before it, 54 on the demo). */
     _avgSpeed() {
         if (this.car.data().demo) return 54;
         return this.tripMs >= 60000 ? this.tripKm / (this.tripMs / 3600000) : null;
@@ -3732,6 +3903,12 @@ class HudApp {
                 if (w.hotWhen && sp[w.hotWhen]) role = 'hot';
             }
             role = smartTemps.role(this, w, role);       // temperature bands (cold, warming, hot), outside ice
+            if (w.warmFrom && this.warmCold && role === (w.color || 'fg')) role = smartTemps.warmRole(this, role);   // 0.30.0: the warm-up line in the oil number's colour
+            if (w.tyreTone && this.tyreWatch) {
+                role = this.tyreWatch.tone(w.tyreTone, this.tyres.tgt[w.tyreTone], this.tyres.p[w.tyreTone], this.tyres.t[w.tyreTone], role);   // tyres.js
+                // a soft tyre is a lasting reading, not a passing warning: its amber dims at night as the theme's warm does
+                if (role === tyres.AMBER && this.nightOn) role = tyres.AMBER.map((v, i) => (i < 3 ? Math.round(v * Math.max(NIGHT_DIM, WARM_DIM)) : v));
+            }
             // over its warning limit: the value flashes in the shift red
             // ("warnFlash": false: not on a tile that turns red itself, the Dyno theme's)
             if (w.warnFlash !== false && this._warning(w) && Math.floor(now / WARN_FLASH_MS) % 2 === 0) role = 'hot';
@@ -3742,6 +3919,7 @@ class HudApp {
             // longer value than its default, a long Check Control name) or has a character the font lacks (Retro's
             // seven-segment digits have no letters, + or °), on the same baseline
             let font = w.font, offsetY = 0;
+            if (w.dropTail) s = dropTail(s, w, (t) => this.text.measure(t, font, w.spacing));
             const has = (n) => { const g = this.text.loadFont(n).metrics.glyphs; return s.split('').every((ch) => ch === ' ' || g[ch]); };
             if (w.fit && (this.text.measure(s, font, w.spacing) > w.w || !has(font))) {
                 const f = w.fit.find((n) => has(n) && this.text.measure(s, n, w.spacing) <= w.w) || w.fit[w.fit.length - 1];
@@ -4177,6 +4355,15 @@ function dimTheme(theme, k) {
     return out;
 }
 
+/** A text widget's "dropTail" (see the header): s less its last parts after w.dropTail while measure(s) is over w.w. */
+function dropTail(s, w, measure) {
+    const sep = typeof w.dropTail === 'string' ? w.dropTail : '';
+    let t = String(s);
+    if (!sep) return t;
+    while (t.lastIndexOf(sep) > 0 && measure(t) > w.w) t = t.slice(0, t.lastIndexOf(sep));
+    return t;
+}
+
 function pad2(n) { return n < 10 ? '0' + n : String(n); }
 function mib(bytes) { return (bytes / 1048576).toFixed(1) + ' MiB'; }
 
@@ -4184,6 +4371,7 @@ HudApp.LAYER_BUDGET = LAYER_BUDGET;
 HudApp.IMAGE_TYPES = IMAGE_TYPES;
 HudApp.TARGET_SIZES = TARGET_SIZES;
 HudApp.speedLead = speedLead;
+HudApp.dropTail = dropTail;
 HudApp.SPEED = { SPEED_TEXT_MS, SPEED_SLOW_MS, BUDGET_LOW_KB, SPEED_BIG_BYTES, SPEED_REVERSE_KMH, SPEED_REVERSE_MS, SPEED_LEAD_MS,
     SPEED_LEAD_MIN_A, SPEED_LEAD_MAX_A, SPEED_LEAD_MIN_KMH, SPEED_LEAD_MAX_KMH, SPEED_LEAD_SLOW_GAP_MS, SPEED_LEAD_MAX_AGE_MS };
 

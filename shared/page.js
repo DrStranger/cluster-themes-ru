@@ -81,11 +81,13 @@ function recorderPage(log) {
 class Page {
     /**
      * engines: the cluster's, then the HUD's (see the top). One whose hud is null failed: its card says so.
-     * opts: { recorder } the trip recorder (shared/recorder.js), null when it failed to start (its tile says so).
+     * opts: { recorder } the trip recorder (shared/recorder.js), null when it failed to start (its tile says so);
+     * { clock } the car's clock (shared/car_clock.js), null when it failed to start («Машина и единицы» says it waits).
      */
     constructor(ctx, engines, opts) {
         this.ctx = ctx;
         this.rec = (opts && opts.recorder) || null;
+        this.clock = (opts && opts.clock) || null;
         this.recPage = recorderPage(ctx.log);
         this.E = {};
         (engines || []).filter(Boolean).forEach((e) => {
@@ -121,6 +123,10 @@ class Page {
         // the recorder says when its view changed (at most once a second)
         if (this.rec && typeof this.rec.onChange === 'function') {
             try { this.rec.onChange(() => this.kick()); } catch (e) { ctx.log.warn('page: recorder onChange: ' + e); }
+        }
+        // the car's clock: its time known, or the zone set by hand met by the car (the «Часы» line)
+        if (this.clock && typeof this.clock.onChange === 'function') {
+            try { this.clock.onChange(() => this.kick()); } catch (e) { ctx.log.warn('page: clock onChange: ' + e); }
         }
         // the settings are More's last tile here: no Settings tab of the kit's where it runs the screen (the HMI's
         // bar keeps its "All settings" button on the picture path)

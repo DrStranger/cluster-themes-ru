@@ -16,7 +16,8 @@
  *      display's own theme keys in checks.json; "Remove calibration" puts them back, and so does leaving it on the page
  *      another way (the arrows, the gallery, the switch, page.js uncal()).
  *   Developer details: the engines' status lines, the drive mode check, the warnings' and media checks, the map, the
- *      HUD's pixels and hello, the trip recorder's line (page_recorder.js devLine), the page's language, the version.
+ *      HUD's pixels and hello, the car's clock (car_clock.js diag), the trip recorder's line (page_recorder.js devLine), the
+ *      page's language, the version.
  *      18 px, Latin is fine here.
  * Plain Node 8 (the car's 8.16.2).
  */
@@ -288,6 +289,8 @@ const details = {
             lines.push('HUD place: x ' + (pi.setX || 0) + ' y ' + (pi.setY || 0) + ' (' + pi.x + ', ' + pi.y + ' px on the ' + sz[0] + ' x ' + sz[1] + ' HUD), ' + Math.round((pi.scale || 1) * 100) + ' %' + (pi.estimated ? ', window estimated' : ''));
         }
         if (p.probe) { const st = p.probe.state(); lines.push('HUD probe: step ' + st.step + '/' + st.total + ' ' + st.status + (st.why ? ' (' + st.why + ')' : '') + (st.range ? ' · range ' + st.range : '')); }
+        // the car's clock (car_clock.js diag: offsets and zone codes only)
+        if (p.clock && typeof p.clock.diag === 'function') { try { lines.push(p.clock.diag()); } catch (e) { lines.push('Clock: ' + e.message); } } else lines.push('Clock: none (car_clock.js did not start)');
         // the trip recorder (page_recorder.js devLine: never its key, the server or a position)
         if (p.recPage && p.recPage.devLine) { try { lines.push(p.recPage.devLine(p)); } catch (e) { lines.push('Recorder: ' + e.message); } } else lines.push('Recorder: page_recorder.js did not load (see the log)');
         if (i18n && i18n.languageInfo) { const li = i18n.languageInfo(); lines.push('UI language: ' + li.language + (li.hmi ? ' (HMI ' + li.hmi + ')' : '') + (li.forced ? ', fixed by Page language' : '')); }

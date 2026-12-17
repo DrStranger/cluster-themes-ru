@@ -9,7 +9,8 @@
  *    checkbox press), so the kit's own wireSettings() handles it and saves bench/.data/<id>/settings.json.
  *  - The status row (ctx.ui.text('STATUS', ...)) is reported to the page.
  *  - Manual signals go in as RAW SOME/IP values through hu.feed, the scaling car.js undoes on the
- *    car; the FES boost field too. Demo mode is the kit's sim.js (the "demo" setting).
+ *    car; the FES boost field too. Demo mode is the kit's sim.js (the "demo" setting). The cluster's time
+ *    (KombiIF statusShowTimeDate) is the Mac's local time, so the clocks follow it (shared/car_clock.js).
  *  - HUD_CLUSTER_SOCKET points hud.js at the bench's fake cluster-render socket.
  *
  * Cat Clusters Studio (bench/studio/API.md §7, §8), all bench only: every HudApp engine is kept (the cluster and the
@@ -401,6 +402,14 @@ const feedP = () => hu.feed('de.bmw.infrastructure.VehicleInformation', 'statusG
 
 // the drive mode buttons, sent once a second as the car does on change (wire numbers: 1 Sport, 4 Comfort, 7 Eco Pro)
 setInterval(() => { if (drive !== null) hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusFESVehicleDynamicSwitchHMI', { actualValueModeDrivingExperience: drive }); }, 1000);
+// the cluster's time (shared/car_clock.js, 0.30.0): the Mac's own local time, shown (status 1), as the car's cluster shows
+// iDrive's; once a second in both modes (the manual values' beat sends it too), else the Studio's clocks say --:--
+function feedClock() {
+    const lt = new Date();
+    hu.feed('de.bmw.infotainment.KombiIF', 'statusShowTimeDate', { displayHour: lt.getHours(), displayMinute: lt.getMinutes(), displaySecond: lt.getSeconds(),
+        displayDateDay: lt.getDate(), displayDateWeekDay: ((lt.getDay() + 6) % 7) + 1, displayDateMonth: lt.getMonth() + 1, displayDateYear: lt.getFullYear(), statusDisplayClockTimeDate: 1 });
+}
+setInterval(() => { if (mode !== 'manual') feedClock(); }, 1000);
 setInterval(() => {
     if (mode !== 'manual') return;
     const v = current(), num = (k, d) => (typeof v[k] === 'number' && isFinite(v[k]) ? v[k] : d);
@@ -414,6 +423,7 @@ setInterval(() => {
     hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusActualValueTorque2', { actualValueTorqueCrankshaft: raw('torque', num('torque', 0)) });
     hu.feed('de.bmw.infotainment.drivingexcitement.FES', 'statusSwitchDriveDynamicSport2', { displayBoostPressure: raw('boost', Math.max(0, num('boost', 0))) });
     hu.feed('de.bmw.infotainment.KombiIF', 'statusRangeTankStatus', { fluidLevelFuelTank: Math.round(num('fuelL', 40)), range: Math.round(num('range', 450)) });
+    feedClock();
     // BMW's vehicle state (the switch-off guard, shared/vehicle_state.js), only when the POST carries `condition`
     // (a number such as 10, 12, 5, or a name such as 'FAHREN'): without it the app sees no state, as on an older car
     if (v.condition !== undefined && v.condition !== null) hu.feed('de.bmw.infrastructure.VehicleCondition', 'VehicleCondition', { statusConditionVehicle: v.condition });

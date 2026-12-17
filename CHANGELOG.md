@@ -4,6 +4,85 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 16 2026
 
+- **Cat Clusters 0.30.0: the car's own time, fewer settings, one drive in THIS TRIP, Serbian letters, a warm-up line,
+  the arrival time, the map dimmed at night, the tyres by colour.**
+  - **The time comes from the car** (`shared/car_clock.js`): the clock in every theme and HUD layout, the night colours,
+    the holidays, the recorder's `tz_min` and the page's times follow the time the instrument cluster shows (KombiIF
+    `statusShowTimeDate`), which has iDrive's own time zone and summer time. The head unit's own clock is UTC and has no
+    zone (issues #6, #8), so the «Часовой пояс» setting is gone. A zone set by hand before keeps working until the car's
+    time agrees with it, then the car's leads for good; while they differ, «Машина и единицы» shows «Часы машины 13:57 ·
+    взять их». The last good offset is kept with the car's zone (`data/clock.json`); once summer time has come or gone
+    since, it counts as unknown until the car speaks. With neither the car's time nor a kept one the clocks show
+    `--:--` and the page «Часы: ждём машину»: never a wrong hour. Sunset is worked out at the middle of the car's time
+    zone (of two with the same offset the one with summer time, unless the car's own history rules it out), so summer's
+    UTC+2 is still Central Europe and Eastern Europe is its own; after «взять их» the sun follows the car's zone, not the
+    one set by hand; with no time known at all there is no night (the night colours and «Карта ночью» stay as by
+    day). `config.utcOffsetMinutes` is gone from app.json; the bench feeds the Mac's local time. Seen on the F40 in the Dec 13-14 logs: UTC+1, the same as CarPlay's arrival time.
+  - **Fewer settings:** gone is the time zone (above). Hidden from BMW's settings list and the page, kept for other
+    cars: Temperature, Pressure and Power units (one «Единицы» row now names the whole set, «км/ч, °C, бар, кВт» or
+    «mph, °F, psi, л. с.»; a different choice saved before, such as the UK's mph with °C and psi or km/h with hp, is
+    kept and still used, and the row shows it), Cluster In Hybrid and In Electric (an F40 has no plug-in hybrid modes;
+    More › «Темы по режимам» still shows them once a car sends one), Leave room for the driver camera (an F40 has no
+    driver camera) and Demo data (a bench tool: its row on «Демо» is gone, so a saved On or Auto goes back to Off once
+    with this update). An old time zone in `settings.json` is ignored and stays in the file, so 0.29.1 still finds it.
+    «Машина и единицы» keeps «Единицы» and «Часы» on the right; its tile reads «км/ч · бак 50 л», no zone.
+  - **THIS TRIP is one drive** (`shared/vehicle_state.js` DriveSpan): the app lives through the head unit's sleeps, so
+    THIS TRIP added up the day's drives. A drive is now what the trip recorder calls one: it starts when the car is on
+    and ready (vehicle state 7, 8 or 10) or the engine turns or the car rolls, and ends when the car is switched off,
+    when the head unit sleeps, or after 2 minutes without any of that (10 minutes with the lever in D, R, N or M: an
+    auto stop). Its numbers stay until the next drive starts. BMW's own trip computer is not used: the app doesn't
+    receive it, the F40 hasn't shown it and it counts whole km. The G-meter's «Рекорды этой поездки» start again with
+    each drive too (Сбросить stays). Restarting the app mid-drive still starts a new one, as the recorder does.
+  - **Serbian letters in songs** (`shared/hud.js` `mediaText`, `shared/hud_text.js`, `tools/bake_fonts.py`): «Đorđe
+    Balašević» showed as «ore Balasevic». The music fonts now have Đ đ Š š Č č Ć ć Ž ž (and Ђ Ј Љ Њ Ћ Џ in Track's),
+    with the rest of Latin-1, Latin Extended-A and Ș ș Ț ț where the typeface has them. A letter a font lacks turns into
+    its base letter (Ł as L, Đ as D in Vector's Barlow), never into nothing or a gap; a letter from further away
+    shows as its base letter (ơ as o, ỹ as y) or «?» (ə, Greek), only emoji and symbols are left out. Seven fonts
+    re-baked (`--only`);
+    Vector's music rows are 1-3 px taller (cluster and HUD). Russian on Vector, which showed nothing, now shows in Latin
+    letters.
+  - **Warm-up line** (Track): while the engine is cold, the bottom strip reads `WARM-UP · OIL 54° · GEARBOX 22°` in the
+    oil's own colour (blue under 60 °C, yellow from 60 °C as the OIL cell; the oil alone while the gearbox doesn't
+    answer), also with the map window open, in the small header font right of BMW's seat-belt light (which BMW draws
+    over the strip: under it `WARM` read `ARM`); once the oil is at 80 °C and the
+    gearbox at 50 °C, `WARM` for 5 s, once a drive. It takes the place of the «COLD · SHIFT» note by the gear. Leave
+    BMW's bottom strip clear hides it with the strip. The gearbox oil cell is blue under 50 °C (was 60). A hot gearbox
+    (over 120 °C), rear axle drive (over 100 °C) or charge air (over 60 °C) is red in its cell always, «Температуры —
+    только когда важно» or not. The cold shift point follows the engine's own limit (`rPMEngineMaximumAllowed`) once the
+    engine has shown, while driving, that it lowers it when cold (kept in `engine_max.json` in `data/panel/` and
+    `data/hud/`), and only while that limit is lowered now; otherwise it can only lower the old guess (a cold engine
+    whose limit stays at its warm maximum keeps the guess), and without one the guess stays (`shared/shift_score.js`,
+    `shared/smart_temps.js`).
+  - **Arrival time** (`shared/nav.js`): while a route runs in BMW's navigation or CarPlay, the header of Track's map
+    window reads `ARRIVE 18:42 · 23 MIN · 12 KM` (`MAP` without a route), from the car's own
+    `Guidance.finalDestinationInfo` (seen in the Dec 13-14 logs). The hour is checked against the car's clock; when it
+    doesn't fit, ARRIVE is left out. HUD Daily (480x240) shows as much of the same text as fits over the directions,
+    whole parts from the end (`ARRIVE 18:42 · 23 MIN`; the hour is never cut, and ARRIVE tells it from the clock above;
+    a text widget's new `"dropTail"`). Only the value's member names go to the log, never where you are going.
+  - **«Карта ночью»** (More › «Вид приборов», under «Карта в теме»; 100 %, 80 % or 60 %, 100 by default): at night
+    (sunset as for the night colours, whatever «Ночью темнее» says) the app lays a dark layer over the map window in
+    Track, GT3, M, M view, Sport and Vector. Maps on cluster itself is not changed. It needs cluster-render's hosting
+    from layers: the older drawing path doesn't promise the order of layers, so there it may not dim (nothing else
+    changes).
+  - **Tyres by colour** (Track, `shared/tyres.js`): each wheel's pressure turns amber from 0.15 bar under BMW's own
+    target (TPMS `statusTargetTyrePressure`) and red from 0.3; a tyre that is low only because it is cold stays white;
+    at night the amber dims with the theme (a lasting reading, not a passing warning).
+    Once a drive, after its first minute and before its tenth, a card for 8 s: «ШИНЫ», «Давление ниже нормы», «Передняя
+    левая: 2,1 из 2,5 бар» (the worst wheel), after any BMW warning and the demos. No target from the car: as before,
+    white and no card.
+  - **Checks:** `tools/page_check.js` 345 → 367 (the settings gone and hidden, old values in settings.json, a mixed
+    units choice kept, demo data back to off once, «Единицы», the clock line and its button, «Карта ночью»),
+    `tools/rec_check.js` 291 → 332 (the car's time: offsets, refusals, the hand-set zone, clock.json and a kept offset
+    after the clocks change, the sun's place and its zone; DriveSpan against the recorder on the same drives),
+    `tools/speed_check.js` 47 → 61 (THIS TRIP, `--:--`, the HUD's arrival as drawn), `tools/media_check.js` 46 → 61,
+    `tools/sensor_poll_check.js` 122 → 185, `tools/nav_check.js` 132 → 199 (no text under BMW's seat-belt light, no
+    night without a time), `tools/alerts_check.js` 158 → 175, `tools/hud_fit_check.js` 97 → 102,
+    `tools/es2017_check.js` 249 → 257, `tools/rec_e2e_check.js` 53 → 54; the integration's own: the real drive and the
+    warm-up line over a night's sleep, the arrival and the map's night by the car's clock, the tyre card on two real
+    drives. On Node 20 and in Node 8.16.2. Not yet checked on a car: how often the cluster sends its time (and after a
+    sleep), the target tyre pressure and the engine's own limit on an F40, the distance in `finalDestinationInfo`, the
+    map's dark layer on the car's cluster-render, the car's units line in the log.
+
 - **Cat Clusters 0.29.1: the phone's map lost, said as such.** When Maps on cluster restarts in the middle of the
   phone's stream (an update installed while CarPlay is connected), it misses the one keyframe the phone sends when the
   stream starts and decodes nothing until the phone reconnects; its status then says "Stream lost". The page said «ждёт

@@ -21,6 +21,8 @@
  *      ('base64url', require('node:...')).
  * First the tokenizer proves itself on a corpus of snippets (each newer construct found, each ES2017 one let through).
  * With ACORN=/path/to/acorn set, the files are also parsed with it at ecmaVersion 2017 (an extra, never needed).
+ * And every require('./x') of the car's shared files and main.js is a file app.json "shared" lists (0.30.0); I5: the
+ * two new files of 0.30.0 (car_clock.js, tyres.js) among them.
  * One line per check ("ok", "FAIL"; per file only with --verbose or on a failure), exit 1 on any failure.
  * Node 8 or later; ES2017 and core modules only.
  */
@@ -498,6 +500,37 @@ function checkFiles(label, files, raw) {
     ok(!bad.length, label + ': ' + n + ' files compile, ES2017 syntax only, no library call newer than Node 8' + (acorn ? ', acorn 2017 too' : ''), bad.join(', '));
 }
 
+/**
+ * Every require('./x') of a car file in shared/ (app.json "shared") and of main.js names a file that "shared" lists (or
+ * the kit's './kit/x'): a shared file the build leaves out is a throw at the car's start, and that wipes data/ (0.30.0:
+ * car_clock.js, required by main.js and found nowhere else).
+ */
+function requiresShipped() {
+    const app = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'app.json'), 'utf8'));
+    const shared = app.shared || [];
+    const files = shared.map((f) => path.join(ROOT, 'shared', f)).concat([path.join(ROOT, 'apps', 'cat_clusters', 'main.js')]);
+    const missing = [];
+    let n = 0;
+    files.forEach((file) => {
+        let src = '';
+        try { src = fs.readFileSync(file, 'utf8'); } catch (e) { return; }
+        const re = /\brequire\(\s*'\.\/([^']+)'\s*\)/g;
+        let m;
+        while ((m = re.exec(src))) {
+            if (/^kit\//.test(m[1])) continue;
+            n++;
+            const f = /\.js$/.test(m[1]) ? m[1] : m[1] + '.js';
+            if (shared.indexOf(f) < 0) missing.push(path.relative(ROOT, file) + ' -> ' + f);
+        }
+    });
+    ok(n > 50 && !missing.length, 'every require(\'./x\') of the car\'s shared files and main.js (' + n + ') is a file app.json "shared" lists (the build ships only those)', missing.join(', '));
+    // I5 (0.30.0 integration): the two new files of 0.30.0 are listed and are what needs them requires
+    const src = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return ''; } };
+    const main = src(path.join(ROOT, 'apps', 'cat_clusters', 'main.js')), hud = src(path.join(ROOT, 'shared', 'hud.js'));
+    ok(shared.indexOf('car_clock.js') >= 0 && shared.indexOf('tyres.js') >= 0 && /require\(\s*'\.\/car_clock'\s*\)/.test(main) && /require\(\s*'\.\/tyres'\s*\)/.test(hud),
+        'I5 app.json "shared" lists car_clock.js (main.js requires it) and tyres.js (hud.js requires it)', JSON.stringify(shared.filter((f) => /car_clock|tyres/.test(f))));
+}
+
 function main() {
     selfTest();
     if (ARGS.length) {
@@ -507,6 +540,7 @@ function main() {
         const kitN = car.filter((f) => f.indexOf(path.join('kit', 'runtime')) >= 0).length;
         ok(car.length >= 60 && kitN >= 20, 'what the car runs: ' + (car.length - kitN - 1) + ' shared files (app.json), ' + kitN + ' kit/runtime files, main.js');
         checkFiles('the car\'s files', car, true);
+        requiresShipped();
         checkFiles('the car-side checks (meant for node:8.16.2 too)', TESTS.filter((f) => fs.existsSync(f)), false);
     }
     console.log('\n' + passed + ' ok, ' + failed + ' failed');

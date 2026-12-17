@@ -47,6 +47,15 @@
  *      screenshots: info), the DEMO tag clear of it, and the theme still within 8 layers a connection with the tag.
  *  10. Words: the cluster's texts are Russian (Latin only CHECK CONTROL, BMW, iDrive); the page's step names never say
  *      "Check Control"; no library call newer than Node 8 in the two modules (the car's 8.16.2).
+ *  11. (0.30.0) "Map at night" at 80 % in every cluster theme, the map down and up: map_dim only where there is a window,
+ *      on the window's connection, under its frame (z), over its whole hole, made as a layer; at most 8 layers a
+ *      connection with the DEMO tag.
+ *  12. (0.30.0) The tyre card (tyres.js, the box's own level in bmw_alerts.js): once a drive (driveSeq), only after 60 s
+ *      and before 10 min of driving, 8 s, red or amber by the shortfall, its words (the box's fonts and sizes are checked
+ *      in 9 with the rest); not for a cold tyre, nor without a target; behind a BMW warning and both demos (it waits for
+ *      them); in psi with the units on us. The words are in 9's lists.
+ *  I3 (0.30.0 integration): the tyre card on two real drives (vehicle_state.js DriveSpan on the car's rpm and speed, an
+ *      8 h sleep between them): once on each, after its first minute of driving, never twice in one.
  *
  * Node 8 or later, no dependencies. Nothing of the repo is written.
  */
@@ -566,8 +575,11 @@ async function engines() {
 function textsShown() {
     const titles = Object.keys(BmwAlerts.WBK_TEXT).map((k) => BmwAlerts.WBK_TEXT[k]).concat(['Опасность впереди', 'Возьмите руль', 'Помощь при уклонении', 'Возьмите управление', 'Сообщение BMW №65533']);
     AlertsDemo.STEPS.forEach((s) => titles.push(s.note.title));
-    const heads = ['ОПАСНОСТЬ СТОЛКНОВЕНИЯ', 'ВНИМАНИЕ', 'АССИСТЕНТ ВОЖДЕНИЯ', 'CHECK CONTROL'];
-    const subs = ['Тормозите', 'Подробности в iDrive: Мой автомобиль · ещё 2', '№65533 · ещё 2'].concat(AlertsDemo.STEPS.map((s) => s.note.sub));
+    // 0.30.0: the tyre card's (tyres.js), its longest lines
+    titles.push('Давление ниже нормы');
+    const heads = ['ОПАСНОСТЬ СТОЛКНОВЕНИЯ', 'ВНИМАНИЕ', 'АССИСТЕНТ ВОЖДЕНИЯ', 'CHECK CONTROL', 'ШИНЫ'];
+    const subs = ['Тормозите', 'Подробности в iDrive: Мой автомобиль · ещё 2', '№65533 · ещё 2', 'Передняя правая: 2,1 из 2,5 бар', 'Передняя правая: 30 из 36 psi',
+        'Передняя правая: 5,8 из 6,0 бар'].concat(AlertsDemo.STEPS.map((s) => s.note.sub));
     return { titles, heads, subs };
 }
 // the rev scales a block must leave clear: drawn in their whole rect, or along an arc / a blade (sampled below); the
@@ -729,6 +741,134 @@ async function themes() {
     if (composite.length) info('9: the block lies over a composite dashboard, whose own rev scale this check can\'t see (screenshots)', composite.join('; '));
 }
 
+/* ---------------- 11. "Map at night" in every theme ---------------- */
+async function mapDimThemes() {
+    const opts = (APP_JSON.settings.find((s) => s.key === 'c_hudLayout') || {}).options || [];
+    const names = opts.map((o) => o[0]).filter((n) => ['off', 'grid', 'mapcal', 'wincal'].indexOf(n) < 0);
+    const w = await T.makeWorld({ name: 'map at night', lang: 'ru', values: { c_byMode: false, c_mapInTheme: true, c_mapNight: 80 } });
+    await settle(1100);
+    const c = engOf(w, 'cluster');
+    const own = c.setting.bind(c);
+    let mapUp = false;
+    c.setting = (k) => (k === 'mapUp' ? mapUp : own(k));
+    const windows = [], bad = [], most = [];
+    for (const name of names) {
+        for (const up of [false, true]) {
+            mapUp = up;
+            if (!up) { w.store.set('c_hudLayout', name); await settle(400); } else { c._rebuild(); await settle(400); }
+            const where = name + (up ? ' (map up)' : '');
+            const shown = c.shown || [], frame = shown.find((x) => x.holeWhen === 'mapUp' && Array.isArray(x.hole)), dim = shown.find((x) => x.id === 'map_dim');
+            if (c.activeName !== name) { bad.push(where + ': not drawn'); break; }
+            // a theme may build its window only with the map up (M: its backdrop_map)
+            if (!frame) { if (dim) bad.push(where + ': map_dim without a map window'); if (up || !c.mapLayout) continue; }
+            if (!frame) continue;
+            if (windows.indexOf(name) < 0) windows.push(name);
+            const x = c.widgets.get('map_dim');
+            if (!dim || !x || !x.ref) { bad.push(where + ': no map_dim layer'); continue; }
+            if (c._connOf(dim) !== c._connOf(frame)) bad.push(where + ': map_dim on connection ' + c._connOf(dim) + ', the window on ' + c._connOf(frame));
+            if (!(dim.z < (frame.z || 0)) || (dim.class || 'content') !== (frame.class || 'content')) bad.push(where + ': map_dim z ' + dim.z + ' ' + dim.class + ', the frame z ' + frame.z);
+            if (J([dim.x, dim.y, dim.w, dim.h]) !== J(frame.hole)) bad.push(where + ': map_dim ' + J([dim.x, dim.y, dim.w, dim.h]) + ', the hole ' + J(frame.hole));
+            const counts = {};
+            c._layerRefs().forEach((r) => { counts[r.ci] = (counts[r.ci] || 0) + 1; });
+            const m = Math.max.apply(null, Object.keys(counts).map((k) => counts[k]));
+            most.push(where + ' ' + Object.keys(counts).sort().map((k) => counts[k]).join('+'));
+            if (m > 8 || !c.widgets.get('demo_tag')) bad.push(where + ': ' + J(counts) + ' layers' + (c.widgets.get('demo_tag') ? '' : ', no DEMO tag'));
+        }
+    }
+    c.setting = own;
+    ok(!bad.length && windows.slice().sort().join(' ') === 'gt3 m mview sport track vector',
+        '11: "Map at night" 80 %: map_dim in the six themes with a window only, on its connection, under its frame, over its hole; 8 layers a connection at most with the DEMO tag',
+        bad.join('; ') + ' | ' + windows.join(' ') + ' | ' + most.join(', '));
+    if (VERBOSE) info('11: layers with map_dim', most.join(', '));
+}
+
+/* ---------------- 12. the tyre card ---------------- */
+async function tyreCard() {
+    const w = await T.makeWorld({ name: 'tyre card', lang: 'ru', values: { c_byMode: false } });
+    await settle(1100);
+    const c = engOf(w, 'cluster');
+    ok(c.activeName === 'track' && !!c.tyreWatch && typeof c.alerts.own === 'function', '12: the cluster on Track with its tyre watch, the warnings box\'s own level set');
+    const tk = ticking(c);
+    const set = (p, tgt, t) => { ['FL', 'FR', 'RL', 'RR'].forEach((k) => { c.tyres.p[k] = 2.5; c.tyres.tgt[k] = tgt; c.tyres.t[k] = t; }); c.tyres.p.FR = p; };
+    const box = () => { const g = (id) => c.widgets.get(id); return (g('alert_red') && g('alert_red').vis) ? 'red' : (g('alert_amber') && g('alert_amber').vis) ? 'amber' : ''; };
+    set(2.1, 2.5, 20);
+    c.driveSeq = 1; c.tripMs = 30000;
+    await settle(2500);
+    ok(!drawn(c).box, '12: a loss (2.1 of 2.5 bar), under 60 s of driving: no card yet');
+    c.tripMs = 61000;
+    await settle(1100);
+    const d = drawn(c), col = box();
+    ok(d.box && col === 'red' && d.head === 'ШИНЫ' && d.title === 'Давление ниже нормы' && d.sub === 'Передняя правая: 2,1 из 2,5 бар' && d.tag === '',
+        '12: after 60 s: «ШИНЫ» / «Давление ниже нормы» / «Передняя правая: 2,1 из 2,5 бар» in the red box (0.4 bar under), no DEMO tag', J([d, col]));
+    await settle(7000);
+    const still = drawn(c).box;
+    await settle(1100);
+    ok(still && !drawn(c).box, '12: 8 s, then gone');
+    await settle(20000);
+    ok(!drawn(c).box, '12: once a drive (the loss still there: no second card)');
+    c.driveSeq = 2;
+    set(2.3, 2.5, 20);
+    await settle(1100);
+    ok(drawn(c).box && box() === 'amber' && drawn(c).sub === 'Передняя правая: 2,3 из 2,5 бар', '12: the next drive (driveSeq + 1): again, amber at 0.2 bar under', J(drawn(c)));
+    await settle(9000);
+    c.driveSeq = 3; c.tripMs = 601000;
+    await settle(2500);
+    ok(!drawn(c).box, '12: after 10 min of driving: no card');
+    c.tripMs = 120000;
+    c.driveSeq = 4; set(2.2, 2.5, -5);
+    await settle(2500);
+    ok(!drawn(c).box, '12: a cold morning (2.2 bar at -5 C against 2.5): no card');
+    c.driveSeq = 5; set(2.1, null, 20);
+    await settle(2500);
+    ok(!drawn(c).box, '12: no target from the car: no card');
+    // a BMW warning first: the card waits for it
+    c.driveSeq = 6; set(2.1, 2.5, 20);
+    c.alerts.cc(ccMsg(40));
+    await settle(2500);
+    const bmw = drawn(c);
+    c.alerts.cc(ccMsg(0));
+    await settle(3500);
+    const after = drawn(c);
+    ok(/№40|Сообщение BMW/.test(bmw.title) && bmw.head === 'CHECK CONTROL' && after.box && after.head === 'ШИНЫ', '12: a BMW warning up: it shows, the card waits and comes after it', J([bmw, after]));
+    await settle(9000);
+    // the card up, a BMW warning comes: BMW's at once (the card gives way)
+    c.driveSeq = 61;
+    await settle(1100);
+    const up = drawn(c);
+    c.alerts.assist(wbk(2, 11));
+    await settle(100);
+    const over = drawn(c);
+    c.alerts.assist({}); await settle(3100);
+    ok(up.head === 'ШИНЫ' && over.head === 'ОПАСНОСТЬ СТОЛКНОВЕНИЯ' && over.title === 'Машина впереди', '12: the card up, a collision warning comes: BMW\'s at the next tick', J([up, over]));
+    await settle(9000);
+    // the drive demo: the card waits for it too (never beside a DEMO tag)
+    c.driveSeq = 7;
+    const plays = c.playDemo();
+    await settle(2500);
+    const inDemo = drawn(c);
+    c.stopDemo ? c.stopDemo() : c.demo.stop('check');
+    await settle(2500);
+    const afterDemo = drawn(c);
+    ok(plays && inDemo.head !== 'ШИНЫ' && afterDemo.head === 'ШИНЫ' && afterDemo.tag === '', '12: the drive demo playing: no card beside its DEMO tag; after it, the card', J([plays, inDemo, afterDemo]));
+    await settle(9000);
+    // the warnings demo too: its notes first
+    c.driveSeq = 8;
+    const ad = c.playAlertsDemo(0);
+    await settle(2500);
+    const inAd = drawn(c);
+    c.stopAlertsDemo();
+    await settle(2500);
+    ok(ad && inAd.head !== 'ШИНЫ' && drawn(c).head === 'ШИНЫ', '12: the BMW warnings demo playing: its notes, not the card; after it, the card', J([ad, inAd, drawn(c)]));
+    await settle(9000);
+    // psi with the units on us
+    w.store.set('units', 'us');
+    await settle(600);
+    c.driveSeq = 9; set(30 / 14.5038, 36 / 14.5038, 20);
+    await settle(1100);
+    ok(drawn(c).sub === 'Передняя правая: 30 из 36 psi', '12: in psi with the units on us', drawn(c).sub);
+    tk.stop();
+}
+
 /* ---------------- 10. words ---------------- */
 function words() {
     const LATIN_OK = /CHECK CONTROL|BMW|iDrive/g;
@@ -759,6 +899,49 @@ function words() {
 }
 
 /* ---------------- the run ---------------- */
+/* ---------------- I3. the tyre card on two real drives ---------------- */
+async function tyreCardDrives() {
+    const w = await T.makeWorld({ name: 'tyre card, two drives', lang: 'ru', values: { c_byMode: false }, lever: 'D' });
+    await settle(1100);
+    const c = engOf(w, 'cluster');
+    // the head unit's sleep as DriveSpan sees it: the wall clock and /proc/uptime move on, the monotonic clock stands
+    let wallShift = 0, slept = 0;
+    const t0 = clock.now();
+    c.drive.now = () => Date.now() + wallShift;
+    c.drive.uptime = () => (clock.now() - t0 + slept) / 1000 + 1000;
+    const tk = ticking(c);
+    ['FL', 'FR', 'RL', 'RR'].forEach((k) => { c.tyres.p[k] = 2.5; c.tyres.tgt[k] = 2.5; c.tyres.t[k] = 20; });
+    c.tyres.p.FR = 2.1;
+    let cards = 0, up = false, firstAt = null;
+    const look = (ms) => { const on = drawn(c).head === 'ШИНЫ'; if (on && !up) { cards++; if (firstAt === null) firstAt = ms; } up = on; };
+    const go = async (ms, kmh, r) => {
+        for (let t = 0; t < ms; t += 100) {
+            w.signals.feed('statusCarSpeed2', { speedVehicleCentreOfGravity: Math.round(kmh / 0.015625) });
+            w.signals.feed('statusEngineSpeed2', { actualValueRPMEngineCrankshaft: Math.round(r / 0.25) });
+            await settle(100);
+            if (t % 500 === 0) look(t);
+        }
+    };
+    await go(50000, 50, 2000);
+    const early = [cards, c.driveSeq, Math.round(c.tripMs / 1000)];
+    await go(40000, 50, 2000);
+    const one = [cards, c.driveSeq, firstAt];
+    ok(early[0] === 0 && early[1] === 1 && one[0] === 1 && one[1] === 1 && firstAt >= 9000 && firstAt <= 13000,
+        'I3 the first real drive (DriveSpan on the car\'s rpm and speed): the card once, after its first minute of driving', J({ early, one }));
+    // parked, the engine off, then an 8 h sleep
+    await go(30000, 0, 0);
+    wallShift += 8 * 3600000; slept += 8 * 3600000;
+    await settle(2000);
+    const asleep = [c.drive.on, c.driveSeq];
+    cards = 0; up = false; firstAt = null;
+    await go(50000, 50, 2000);
+    const early2 = [cards, c.driveSeq];
+    await go(40000, 50, 2000);
+    ok(asleep[0] === false && asleep[1] === 1 && early2[0] === 0 && early2[1] === 2 && cards === 1 && c.driveSeq === 2,
+        'I3 after an 8 h sleep, the next drive (driveSeq 2): nothing in its first minute, then the card once more', J({ asleep, early2, cards, seq: c.driveSeq }));
+    tk.stop();
+}
+
 async function main() {
     const t0 = Date.now();
     table();
@@ -768,6 +951,9 @@ async function main() {
     await engines();
     await themes();
     words();
+    await mapDimThemes();
+    await tyreCard();
+    await tyreCardDrives();
     console.log('\n' + passed + ' ok, ' + failed + ' failed');
     void t0;
     process.exit(failed ? 1 : 0);

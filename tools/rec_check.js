@@ -42,6 +42,10 @@
  *      unset clock, recOn off and on (the getters read again; the notify-only fields, app.json "s" without "r", taken
  *      back as kept since the last sleep, T2-1), never an empty segment, the exit. 20b: a provider gone (cut after 2 s,
  *      at most once in 10 s; ends standing). The stand-in signals.js has a getter only where app.json asks for one.
+ *      20c (0.30.0): THIS TRIP's drives (vehicle_state.js DriveSpan) are the recorder's trips: its numbers are the
+ *      recorder's, and one scenario fed to both gives the same starts and ends (a red light, an auto start/stop halt
+ *      in D, parked in P, a sleep and a start right after the wake or 20 s after it, a vehicle state 10 held over a
+ *      sleep, the clock set back while driving, no /proc/uptime, a switch-off state).
  *  21. Hooks: want()'s gate and paces, the boost rule, put() into the right columns, poll's wake, never a throw.
  *  22. view(): its fields, states, the uploader's view field by field, gps, onChange at most once a second.
  *  23. Privacy (R4): a key and a position canary never in the log or the view; shapes, rates, process.versions.
@@ -55,6 +59,17 @@
  *  29. Node 8: no newer syntax or library call in the recorder's files. 30. Timing (information only).
  *  31. The 100 ms beat (T2-2): ten rows a second with every timer late (a busy loop), no burst after a stall, and on
  *      this Node's real timers under a 30 % load (under node:8.16.2 its setInterval gave 8.4).
+ *  32. The car's clock (shared/car_clock.js, 0.30.0): the offset from KombiIF statusShowTimeDate by the full date (+60,
+ *      +120, -300, +330, +780 and -660 at a year's turn; the F40's own bytes of Dec 13 2026: +60), to a quarter hour;
+ *      refused: an even status, 15, the head unit's clock before 2026, a field out of range, an offset past -12 / +14;
+ *      the zone set by hand before 0.30.0 (10012 met by the car's +60: the car's from then on; 180 against +60: the
+ *      hand-set one stays, the page's «взять их» takes the car's; 10014, the old default, and -9999: the car's at once),
+ *      kept in clock.json (a broken one is none), nothing known: null; where the sun is (the zone set by hand, the one
+ *      zone of the car's offset, kept over summer time); the log; never a throw. The recorder's tz_min from it: none
+ *      without a clock, a new offset from the next segment on, no cut. After the review: a kept +60 whose zone has +120
+ *      after the clocks went forward is none (--:--), not an hour behind; of two zones the one with summer time (a first
+ *      +120 in July: Central Europe; Eastern Europe all year), less one the car's own history rules out (Kaliningrad's
+ *      +120 all year); after «взять их» the sun by the car's zone, not the hand-set one; nothing known: no place.
  * Node 8 or later: ES2017 and Node 8 APIs only (it is meant to run under node:8.16.2 too). Data in a temporary folder.
  */
 const fs = require('fs');
@@ -78,6 +93,7 @@ const F = require(path.join(SHARED, 'rec_format.js'));
 const RecStore = require(path.join(SHARED, 'rec_store.js'));
 const RecSignals = require(path.join(SHARED, 'rec_signals.js'));
 const TripRecorder = require(path.join(SHARED, 'recorder.js'));
+const VehicleState = require(path.join(SHARED, 'vehicle_state.js'));
 const SignalHub = require(path.join(SHARED, 'signal_hub.js'));
 const sensors = require(path.join(SHARED, 'sensors.js'));
 const Car = require(path.join(ROOT, 'kit', 'runtime', 'car.js'));
@@ -1347,7 +1363,7 @@ class FakeUp {
     onChange(fn) { this.fns.push(fn); }
 }
 function fakeSettings(v) {
-    const s = { v: Object.assign({ recOn: true, timeZone: 180, autoStart: true }, v || {}), fns: [] };
+    const s = { v: Object.assign({ recOn: true, autoStart: true }, v || {}), fns: [] };
     s.get = (k) => s.v[k];
     s.set = (k, x) => { s.v[k] = x; s.fns.forEach((fn) => fn(k, x)); };
     s.onChange = (fn) => { s.fns.push(fn); };
@@ -1370,8 +1386,11 @@ async function mkRec(o) {
     if (o.eagerGps) hub.watch(IF.POS, 'Main_Instance', { currentLocation: noop }, log);
     const settings = o.settings || fakeSettings(o.values);
     const store = o.store || (o.real ? undefined : fakeStore());
+    // the car's clock (car_clock.js): by default a stand-in for a car whose cluster says UTC+3; carClock: null for none
+    const carClock = o.carClock === undefined ? { offset: () => 180 } : o.carClock;
     const rec = new TripRecorder(Object.assign({
         hub, settings, log, dataDir: o.dataDir || path.join(TMP, 'never'), spec: { version: '0.29.0', config: { recorder: o.cfg || {} } }, Uploader: o.Uploader === undefined ? FakeUp : o.Uploader,
+        clock: carClock,
         now: c.now, mono: c.monoFn, setInterval: c.setInterval, clearInterval: c.clearInterval, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout,
         uptime: c.uptime, bootId: '6f1c0a52-8d1e-4c33-9a43-1b2e3f4a5b6c', random: () => 'a1b2c3d4e5f6',
     }, store ? { store } : {}, o.extra || {}));
@@ -1974,6 +1993,394 @@ async function checkTrips() {
         X.rec.stop();
         ok(X.store.flushed.length === 1 && X.store.flushed[0].meta.why === 'exit' && X.store.flushed[0].meta.final === true && X.store.flushed[0].meta.rows === 40 &&
             X.up.calls.filter((c) => c === 'stop').length === 1 && X.c.beats() === 0, '20 stop(): the open segment to flushSync (final, why exit), once; the uploader stopped');
+    }
+}
+
+/* ---------------- 20c. THIS TRIP's drives are the recorder's trips (vehicle_state.js DriveSpan) ---------------- */
+
+async function checkDriveSpan() {
+    const D = VehicleState.DriveSpan;
+    const names = ['IDLE_END_MS', 'MSA_END_MS', 'CAR_FRESH_MS', 'JUMP_MS', 'SLEEP_DRIFT_MS', 'SLEEP_GAP_MS', 'UPTIME_EVERY_MS'];
+    const diff = names.filter((k) => !(typeof D[k] === 'number' && D[k] === TripRecorder[k]));
+    ok(!diff.length && JSON.stringify(D.MSA_LEVERS) === JSON.stringify(TripRecorder.MSA_LEVERS),
+        '20c DriveSpan\'s numbers are the recorder\'s (' + names.join(', ') + ', the levers)', diff.map((k) => k + ' ' + D[k] + ' / ' + TripRecorder[k]).join(', '));
+    /**
+     * A recorder and a DriveSpan on one virtual clock, fed the same values (the span as hud.js _trip feeds it: the last
+     * value of each and the monotonic time it came), the span ticked every 100 ms as the engine ticks. Their starts
+     * and ends: [['start', mono], ['end', mono, why]], the recorder's read off its trip at each of the span's ticks.
+     */
+    async function both(o) {
+        const X = await mkRec(o);
+        const inp = { state: undefined, stateAt: 0, rpm: undefined, rpmAt: 0, speed: undefined, speedAt: 0, stage: undefined };
+        const span = new D({ mono: X.c.monoFn, now: X.c.now, uptime: X.c.uptime, log: X.log });
+        const rpm0 = X.rpm, speed0 = X.speed, vs0 = X.vs;
+        X.rpm = (r) => { rpm0(r); inp.rpm = r; inp.rpmAt = X.c.mono; };
+        X.speed = (k) => { speed0(k); inp.speed = k; inp.speedAt = X.c.mono; };
+        X.vs = (n) => { vs0(n); inp.state = Car.conditionOf ? Car.conditionOf(n) : n; inp.stateAt = X.c.mono; };
+        X.lever = (st) => { X.d(IF.VI, 'statusGearboxDrive', { statusActualGearDrive: st === 'P' ? 'N_OR_P' : 'G2', statusActualStageDrive: st }); inp.stage = st; };
+        X.rEv = []; X.sEv = [];
+        let was = !!X.rec.trip;
+        X.c.setInterval(() => {
+            const e = span.tick(inp);
+            if (e) X.sEv.push(e === 'start' ? ['start', X.c.mono] : ['end', X.c.mono, e.slice(4)]);
+            const is = !!X.rec.trip;
+            if (is !== was) {
+                const m = X.metas(), last = m[m.length - 1];
+                X.rEv.push(is ? ['start', X.c.mono] : ['end', X.c.mono, last ? last.why : '?']);
+                was = is;
+            }
+        }, 100);
+        X.span = span;
+        return X;
+    }
+    // the span's reasons as the recorder's: 'off' and 'idle' are its 'end', 'sleep' its 'sleep'
+    const same = (X) => X.rEv.length === X.sEv.length && X.rEv.every((r, i) => {
+        const s1 = X.sEv[i];
+        return r[0] === s1[0] && Math.abs(r[1] - s1[1]) <= 200 && (r[0] === 'start' || (r[2] === 'sleep') === (s1[2] === 'sleep'));
+    });
+    const show = (X) => 'recorder ' + JSON.stringify(X.rEv.map((e) => [e[0], Math.round((e[1] - 5000000) / 100) / 10].concat(e[2] ? [e[2]] : []))) +
+        ' · span ' + JSON.stringify(X.sEv.map((e) => [e[0], Math.round((e[1] - 5000000) / 100) / 10].concat(e[2] ? [e[2]] : [])));
+    const starts = (X) => X.sEv.filter((e) => e[0] === 'start').length;
+    {
+        // a red light of 90 s (the engine off, nothing sent), then on: one drive
+        const X = await both();
+        X.drive(60000, 50);
+        X.rpm(0); X.speed(0);
+        X.c.go(90000);
+        X.drive(30000, 40);
+        ok(same(X) && starts(X) === 1 && X.span.on, '20c a red light of 90 s: one drive, as the recorder\'s trip', show(X));
+        X.rec.stop();
+    }
+    {
+        // an auto start/stop halt of 5 min with the lever in D: one drive; then parked in P, the engine off 3 min: it
+        // ends 120 s in, and the next drive is a new one
+        const X = await both();
+        X.lever('D');
+        X.drive(60000, 50);
+        X.rpm(0); X.speed(0);
+        X.c.go(300000);
+        const held = X.span.on;
+        X.drive(30000, 40);
+        X.lever('P');
+        X.rpm(0); X.speed(0);
+        X.c.go(180000);
+        X.lever('D');
+        X.drive(30000, 30);
+        ok(held && same(X) && starts(X) === 2 && X.sEv[1][2] === 'idle', '20c auto start/stop 5 min in D: the same drive; 3 min parked in P: it ended after 120 s, the next is new', show(X));
+        X.rec.stop();
+    }
+    {
+        // parked 26 s, the head unit sleeps 30 s, the car started 20 s after the wake: the drive ended at the sleep, a new one
+        const X = await both();
+        X.drive(60000, 50);
+        X.rpm(0); X.speed(0);
+        X.c.go(26000);
+        X.c.sleep(30000);
+        X.c.go(20000);
+        X.drive(30000, 30);
+        ok(same(X) && starts(X) === 2 && X.sEv[1][2] === 'sleep', '20c a sleep of 30 s, started 20 s after the wake: the drive ended at the sleep (S3), the next is new', show(X));
+        X.rec.stop();
+    }
+    {
+        // the car started at once after the wake (an rpm sent before the first tick): still a new drive
+        const X = await both();
+        X.drive(60000, 50);
+        X.rpm(0); X.speed(0);
+        X.c.go(26000);
+        X.c.sleep(30000);
+        X.drive(30000, 30);
+        ok(same(X) && starts(X) === 2 && X.sEv[1][2] === 'sleep', '20c a sleep, the car driven right at the wake: the drive ended at the sleep, the next is new', show(X));
+        X.rec.stop();
+    }
+    {
+        // a vehicle state 10 held over a sleep (no switch-off state sent): no drive after the wake from it alone
+        const X = await both();
+        X.vs(10);
+        X.drive(30000, 40);
+        X.rpm(0); X.speed(0);
+        X.c.go(30000);
+        X.c.sleep(3600000);
+        X.c.go(600000);
+        ok(same(X) && starts(X) === 1 && !X.span.on && X.sEv[1] && X.sEv[1][2] === 'sleep', '20c a vehicle state 10 held over a sleep: no new drive from it in 10 min after the wake', show(X));
+        X.rec.stop();
+    }
+    {
+        // the wall clock set back an hour while driving: no end, no new drive
+        const X = await both();
+        X.drive(30000, 50);
+        X.c.wall -= 3600000;
+        X.drive(30000, 50);
+        ok(same(X) && starts(X) === 1 && X.sEv.length === 1 && X.span.on, '20c the clock set back 1 h while driving: the same drive', show(X));
+        X.rec.stop();
+    }
+    {
+        // no /proc/uptime (the Mac): a wall jump is a clock set, not a sleep; parked, the drive ends 120 s later
+        const X = await both({ clock: { noUptime: true } });
+        X.drive(20000, 40);
+        X.c.sleep(600000);
+        X.drive(20000, 40);
+        const one = X.sEv.length === 1;
+        X.rpm(0); X.speed(0);
+        X.c.go(130000);
+        ok(one && same(X) && starts(X) === 1 && X.sEv[1] && X.sEv[1][2] === 'idle', '20c no /proc/uptime: a wall jump is no sleep; the idle end still ends it', show(X));
+        X.rec.stop();
+    }
+    {
+        // a switch-off state (5): the drive ends at once, and none starts while it holds, the engine still turning
+        const X = await both();
+        X.vs(10);
+        X.drive(20000, 30);
+        X.vs(5);
+        X.c.go(200);
+        X.drive(5000, 0, 800);
+        ok(same(X) && starts(X) === 1 && X.sEv[1] && X.sEv[1][2] === 'off' && !X.span.on, '20c vehicle state 5: the drive ends at once; no new one while it holds', show(X));
+        X.rec.stop();
+    }
+    {
+        // never a throw: garbage in, a clock that throws
+        const sp = new D({ mono: () => { throw new Error('boom'); }, log: quietLog() });
+        const sp2 = new D({ mono: () => 1000, now: () => NaN, uptime: () => { throw new Error('x'); } });
+        let threw = false, r1, r2;
+        try { r1 = sp.tick({ rpm: 900, rpmAt: 1000 }); r2 = [sp2.tick(null), sp2.tick('x'), sp2.tick({ rpm: 'fast', state: {}, stage: 5 })]; } catch (e) { threw = true; }
+        ok(!threw && r1 === null && r2.every((x) => x === null), '20c DriveSpan never throws (a clock that throws, garbage values)', JSON.stringify([r1, r2]));
+    }
+}
+
+/* ---------------- 32. the car's clock (car_clock.js) and the recorder's tz_min ---------------- */
+
+const CarClock = require(path.join(SHARED, 'car_clock.js'));
+const TZ = require(path.join(SHARED, 'tz.js'));
+
+/** statusShowTimeDate as the cluster sends it: the local time of UTC ms `utc` at `min` minutes east, status st. */
+function showOf(utc, min, st, extra) {
+    const d = new Date(utc + min * 60000);
+    return Object.assign({ displayHour: d.getUTCHours(), displayMinute: d.getUTCMinutes(), displaySecond: d.getUTCSeconds(), displayDateDay: d.getUTCDate(),
+        displayDateWeekDay: 'SONNTAG', displayDateMonth: d.getUTCMonth() + 1, displayDateYear: d.getUTCFullYear(), statusDisplayClockTimeDate: st === undefined ? 1 : st }, extra || {});
+}
+
+/** A CarClock on a stand-in hub: { c, feed(v), log, dir, file, now(t) }; values: the raw store's. */
+function mkClock(values, o) {
+    o = o || {};
+    const h = {}, log = quietLog(), wall = { t: o.at || Date.UTC(2026, 11, 13, 12, 57, 6, 800) };
+    const hub = { watch: (iface, inst, handlers) => { h.iface = iface + '|' + inst; Object.assign(h, handlers); return Promise.resolve({ iface, available: true }); } };
+    const dir = o.dir || newDir();
+    const settings = { get: (k) => (values || {})[k] };
+    const c = new CarClock({ hub, settings, dataDir: dir, log, now: () => wall.t, fs: o.fs });
+    return { c, h, log, dir, file: path.join(dir, 'clock.json'), wall, feed: (v) => h.statusShowTimeDate(v), car: (min, st) => h.statusShowTimeDate(showOf(wall.t - 4000, min, st)),
+        kept: () => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'clock.json'), 'utf8')); } catch (e) { return null; } } };
+}
+
+/** A clock's sun place as "lat,lon" ("null" when none). */
+function P2(c) { const p = c.place(); return p ? p.lat + ',' + p.lon : String(p); }
+
+async function checkCarClock() {
+    const off = CarClock.offsetOf;
+    {
+        // the offset by the full date, around a year's turn (UTC-11 and UTC+13 show the same time of day, a day apart)
+        const turn = Date.UTC(2026, 11, 31, 23, 50, 0);
+        const mins = [60, 120, -300, 330, 780, -660, 0, 840, -720];
+        const got = mins.map((m) => off(showOf(turn - 5000, m), turn));
+        ok(JSON.stringify(got) === JSON.stringify(mins), '32 the offset by the full date at a year\'s turn: +60, +120, -300, +330, +780, -660 (and 0, +14, -12), the cluster 5 s behind',
+            JSON.stringify(got));
+        // the F40's own: 0d 39 02 0d 07 0c 07ea 01 (13:57:02, Sunday 13.12.2026, shown) at 12:57:06.8 UTC
+        const at = Date.UTC(2026, 11, 13, 12, 57, 6, 800);
+        const bytes = [0x0d, 0x39, 0x02, 0x0d, 0x07, 0x0c, 0x07, 0xea, 0x01];
+        ok(off(bytes, at) === 60 && off(Buffer.from(bytes), at) === 60 && off(new Uint8Array(bytes), at) === 60 &&
+            off({ displayHour: 13, displayMinute: 57, displaySecond: 2, displayDateDay: 13, displayDateWeekDay: 7, displayDateMonth: 12, displayDateYear: 2026, statusDisplayClockTimeDate: 1 }, at) === 60,
+            '32 the F40\'s value of Dec 13 (0d39020d070c07ea01 at 12:57:06.8 UTC): +60, as bytes or as the struct');
+        ok(off(showOf(at, 67), at) === 60 && off(showOf(at, 68), at) === 75 && off(showOf(at, 52), at) === 45 && off(showOf(at, -7), at) === 0 && 1 / off(showOf(at, -7), at) > 0,
+            '32 to the nearest quarter hour (+67 min: +60, +68: +75, +52: +45, -7: 0, not -0)');
+        const bad = [
+            ['status 2 (--:--)', showOf(at, 60, 2)], ['status 0', showOf(at, 60, 0)], ['status 15 (not filled in)', showOf(at, 60, 15)], ['status missing', showOf(at, 60, undefined, { statusDisplayClockTimeDate: undefined })],
+            ['hour 24', showOf(at, 60, 1, { displayHour: 24 })], ['minute 60', showOf(at, 60, 1, { displayMinute: 60 })], ['month 13', showOf(at, 60, 1, { displayDateMonth: 13 })],
+            ['day 0', showOf(at, 60, 1, { displayDateDay: 0 })], ['31 February', showOf(at, 60, 1, { displayDateMonth: 2, displayDateDay: 31 })], ['year 1999', showOf(at, 60, 1, { displayDateYear: 1999 })],
+            ['an hour as text', showOf(at, 60, 1, { displayHour: '13' })], ['+15 h', showOf(at, 900)], ['-12:15', showOf(at, -735)], ['8 bytes', bytes.slice(0, 8)], ['null', null], ['a string', '13:57'],
+        ].filter((x) => off(x[1], at) !== null).map((x) => x[0]);
+        ok(!bad.length, '32 refused: an even status, 15, a field missing or out of range (31.02 too), an offset past -12 / +14, garbage', bad.join(', '));
+        const before = Date.UTC(2025, 5, 1, 10, 0, 0);
+        ok(off(showOf(before, 60), before) === null && off(showOf(CarClock.CLOCK_FLOOR_MS, 60), CarClock.CLOCK_FLOOR_MS) === 60 && CarClock.CLOCK_FLOOR_MS === F.CLOCK_FLOOR_MS,
+            '32 refused while the head unit\'s clock is before 2026 (its build time after a cold start), from 2026-01-01 on taken (rec_format CLOCK_FLOOR_MS)');
+    }
+    {
+        // nothing known: null everywhere; a value: the car's, kept
+        const K = mkClock({});
+        const none = [K.c.offset(), K.c.source(), K.c.carNow(), K.c.mismatch()];
+        ok(none.every((x) => x === null) && K.h.iface === 'de.bmw.infotainment.KombiIF|1' && typeof K.h.statusShowTimeDate === 'function',
+            '32 no car value and nothing kept: offset null (the clock shows --:--), source null; it watches KombiIF 1 statusShowTimeDate', JSON.stringify(none));
+        K.car(60);
+        const kept = K.kept();
+        ok(K.c.offset() === 60 && K.c.source() === 'car' && kept && kept.offset === 60 && kept.legacyDone === false && !fs.existsSync(K.file + '.tmp') &&
+            K.log.lines.some((l) => l === 'clock: UTC+1 from the car (was unknown, the clock shows --:--)'),
+            '32 the car\'s +60: from the car, kept in clock.json (through a temporary file), one log line', JSON.stringify(kept) + ' ' + K.log.lines.join(' | '));
+        const now = K.c.carNow();
+        ok(now && now.h === 13 && now.m === 57, '32 carNow(): the car\'s time now (13:57)', JSON.stringify(now));
+        K.car(60, 2); K.car(60, 15);
+        ok(K.c.offset() === 60 && K.log.lines.filter((l) => /not taken/.test(l)).length === 2, '32 a --:-- or an unfilled value after a good one: the good one stays; each kind said once');
+        // the next start: the kept value until the car speaks
+        const K2 = mkClock({}, { dir: K.dir });
+        ok(K2.c.offset() === 60 && K2.c.source() === 'saved', '32 the next start: the kept +60 ("saved") until the car speaks', K2.c.source());
+        K2.car(120);
+        ok(K2.c.offset() === 120 && K2.c.source() === 'car' && K2.kept().offset === 120 && K2.log.lines.some((l) => l === 'clock: UTC+2 from the car (was UTC+1 as last seen from the car)'),
+            '32 the car says +120 (summer time): taken at once, kept, said in the log', K2.log.lines.join(' | '));
+        // a broken clock.json is none
+        fs.writeFileSync(K.file, '{"offset": 60, "legacyDone": tr');
+        const K3 = mkClock({}, { dir: K.dir });
+        ok(K3.c.offset() === null && K3.log.lines.some((l) => /clock\.json unreadable/.test(l)), '32 a broken clock.json counts as none (logged)', K3.log.lines.join(' | '));
+        fs.writeFileSync(K.file, JSON.stringify({ offset: 61, legacyDone: 'yes', zone: 99999 }));
+        const K4 = mkClock({ timeZone: 180 }, { dir: K.dir });
+        ok(K4.c.offset() === 180 && K4.c.source() === 'manual', '32 clock.json with values out of place: offset 61, legacyDone "yes", an unknown zone: none of them taken', K4.c.source());
+    }
+    {
+        // the zone set by hand: 10012 (Central Europe) met by the car's +60 in December: the car's from then on
+        const A = mkClock({ timeZone: 10012 });
+        const before = [A.c.offset(), A.c.source()].join(' ');
+        A.car(60);
+        ok(before === '60 manual' && A.c.source() === 'car' && A.kept().legacyDone === true && A.c.mismatch() === null &&
+            A.log.lines.some((l) => /agrees with the zone set by hand \(UTC\+1\)/.test(l)), '32 a hand-set 10012 met by the car\'s +60: the car\'s from then on (legacyDone kept)', before + ' -> ' + A.c.source());
+        const A2 = mkClock({ timeZone: 10012 }, { dir: A.dir, at: Date.UTC(2026, 11, 20, 9, 0) });
+        const A3 = mkClock({ timeZone: 10012 }, { dir: A.dir, at: Date.UTC(2027, 6, 1, 9, 0) });
+        ok(A2.c.source() === 'saved' && A2.c.offset() === 60 && A3.c.source() === null && A3.c.offset() === null,
+            '32 ... and at the next start too (the car\'s kept value, not the hand-set zone); in July, summer time come since: none until the car speaks', [A2.c.source(), A3.c.source()].join(' '));
+        // 180 against the car's +60: the hand-set one stays; the page's button takes the car's
+        const B = mkClock({ timeZone: 180 });
+        B.car(60);
+        const mm = B.c.mismatch();
+        ok(B.c.offset() === 180 && B.c.source() === 'manual' && mm && mm.car === 60 && mm.manual === 180 && B.kept().legacyDone === false,
+            '32 a hand-set UTC+3 against the car\'s +60: the hand-set one stays (the clock does not jump), mismatch { car 60, manual 180 }', JSON.stringify(mm));
+        B.car(60); B.car(60);
+        ok(B.log.lines.filter((l) => /the car shows UTC\+1, the zone set by hand UTC\+3/.test(l)).length === 1, '32 ... said in the log once for the pair');
+        let changed = 0;
+        B.c.onChange(() => { changed++; });
+        B.c.adopt();
+        ok(B.c.offset() === 60 && B.c.source() === 'car' && B.c.mismatch() === null && B.kept().legacyDone === true && changed >= 1,
+            '32 ... the page\'s «взять их» (adopt): the car\'s +60, kept, listeners told', [B.c.offset(), B.c.source(), changed].join(' '));
+        // 10014 (the old default, Moscow) and -9999 ("Not set"): the car's at once
+        const C = mkClock({ timeZone: 10014 }), D0 = mkClock({ timeZone: -9999 });
+        const c0 = C.c.offset();
+        C.car(60); D0.car(60);
+        ok(c0 === null && C.c.source() === 'car' && C.c.offset() === 60 && C.c.mismatch() === null && D0.c.source() === 'car' && D0.c.offset() === 60,
+            '32 10014 (the old default: never told from one left alone) and -9999 ("Not set"): not a hand-set zone, the car\'s at once', [c0, C.c.source(), D0.c.source()].join(' '));
+        // a zone set by hand, the car never answering: it works as before (summer time by itself)
+        const E = mkClock({ timeZone: 10012 }, { at: Date.UTC(2026, 6, 1, 12, 0) });
+        ok(E.c.offset() === 120 && E.c.source() === 'manual' && E.c.offset(Date.UTC(2026, 11, 1)) === 60, '32 a hand-set 10012, no car: +120 in July, +60 in December (its own summer time)');
+    }
+    {
+        // where the sun is
+        const P = (c) => { const p = c.place(); return p ? p.lat + ',' + p.lon : String(p); };
+        const A = mkClock({ timeZone: 10012 });
+        A.car(60);
+        const a = P(A.c);
+        const B = mkClock({}, { at: Date.UTC(2026, 11, 16, 12, 0) });
+        B.car(60);
+        const b = P(B.c), bz = B.kept().zone;
+        B.wall.t = Date.UTC(2027, 6, 1, 12, 0);
+        B.car(120);
+        const b2 = P(B.c);
+        const C = mkClock({}, { at: Date.UTC(2027, 6, 1, 12, 0) });
+        C.car(120);
+        const c = P(C.c), cz = C.kept().zone;
+        const N = mkClock({});
+        const n = P(N.c);
+        const S = mkClock({ timeZone: 60 });
+        ok(a === '48,10' && b === '48,10' && bz === 10012 && b2 === '48,10' && c === '48,10' && cz === 10012 && n === 'null' && P(S.c) === '40,15',
+            '32 the sun\'s place: a hand-set 10012: its middle (48, 10); no zone set, +60 in December: the one zone, Central Europe (kept); +120 in July with it kept: still (48, 10), not 30 E; +120 in July and nothing kept: Central Europe too (the zone with summer time, not Kaliningrad), kept; nothing known: none (day, not the middle of the US); a hand-set +60: (40, 15)',
+            [a, b, bz, b2, c, cz, n, P(S.c)].join(' | '));
+        // Eastern Europe: +120 in winter, +180 in summer, each shared with a zone without summer time: Eastern Europe
+        const E1 = mkClock({}, { at: Date.UTC(2026, 11, 16, 12, 0) }), E2 = mkClock({}, { at: Date.UTC(2027, 6, 1, 12, 0) });
+        E1.car(120); E2.car(180);
+        ok(P(E1.c) === '46,25' && E1.kept().zone === 10013 && P(E2.c) === '46,25' && E2.kept().zone === 10013,
+            '32 Eastern Europe: +120 in December, +180 in July: its own middle (46, 25), kept, not 30 or 45 E', [P(E1.c), E1.kept().zone, P(E2.c), E2.kept().zone].join(' | '));
+        // the car's own history: +120 since December, still +120 in July: not Central Europe's summer, Kaliningrad
+        const K = mkClock({}, { at: Date.UTC(2026, 11, 16, 12, 0) });
+        K.car(120);
+        const k1 = K.kept().zone;
+        K.wall.t = Date.UTC(2027, 6, 1, 12, 0);
+        K.car(120);
+        ok(k1 === 10013 && P(K.c) === '54.7,21' && K.kept().zone === 10015,
+            '32 +120 in December (Eastern Europe), +120 still in July: the car has no summer time: Kaliningrad (54.7, 21), not Central Europe', [k1, P(K.c), K.kept().zone].join(' | '));
+        // «взять их»: the hand-set UTC+3 the owner turned down no longer places the sun
+        const H = mkClock({ timeZone: 180 }, { at: Date.UTC(2026, 11, 16, 12, 0) });
+        H.car(60);
+        const h0 = P(H.c);
+        H.c.adopt();
+        ok(h0 === '40,45' && H.c.source() === 'car' && P(H.c) === '48,10',
+            '32 a hand-set UTC+3 leading: its middle (40, 45); after «взять их» (the car\'s +60): Central Europe (48, 10), not 45 E', [h0, H.c.source(), P(H.c)].join(' | '));
+        // a hand-set 10012 the car agreed with: still its middle in summer (the owner's choice)
+        const G = mkClock({ timeZone: 10012 }, { at: Date.UTC(2027, 6, 1, 12, 0) });
+        G.car(120);
+        ok(G.c.source() === 'car' && P(G.c) === '48,10', '32 a hand-set 10012 met by the car\'s +120 in July: (48, 10)', P(G.c));
+    }
+    {
+        // a cold start after the clocks went forward: the kept +60 (zone 10012) is an hour behind, so none until the car
+        const W = mkClock({}, { at: Date.UTC(2027, 2, 26, 12, 0) });
+        W.car(60);
+        const kept = W.kept();
+        // the same file the day before the change (Saturday the 27th): still the kept +60
+        const W3 = mkClock({}, { dir: W.dir, at: Date.UTC(2027, 2, 27, 7, 0) });
+        const sat = [W3.c.offset(), W3.c.source()].map(String).join(' ');
+        const W2 = mkClock({}, { dir: W.dir, at: Date.UTC(2027, 2, 29, 7, 0) });
+        const cold = [W2.c.offset(), W2.c.source(), P2(W2.c), W2.c.offset(Date.UTC(2027, 2, 29, 7, 0))].map(String).join(' ');
+        W2.car(120);
+        const after = [W2.c.offset(), W2.c.source(), W2.kept().zone].map(String).join(' ');
+        ok(kept && kept.offset === 60 && kept.zone === 10012 && sat === '60 saved' && cold === 'null null null null' && after === '120 car 10012',
+            '32 kept +60 with Central Europe: the day before the clocks go forward the kept +60; a cold start on Monday after: none (--:--; offset(t), the recorder\'s tz_min, none too), not 8:00 for 9:00; the car\'s +120 taken',
+            [JSON.stringify(kept), sat, cold, after].join(' | '));
+        // a kept offset with no zone (+330: none of tz.ZONES): kept as it is
+        const I = mkClock({}, { at: Date.UTC(2026, 11, 16, 12, 0) });
+        I.car(330);
+        const I2 = mkClock({}, { dir: I.dir, at: Date.UTC(2027, 6, 1, 12, 0) });
+        ok(I.kept().zone === null && I2.c.offset() === 330 && I2.c.source() === 'saved' && P2(I2.c) === '40,82.5',
+            '32 a kept +330 (no zone of ours): the kept one until the car speaks, the sun by the offset', [I.kept().zone, I2.c.offset(), I2.c.source(), P2(I2.c)].join(' | '));
+        // the car moved from Central Europe to +330: the old zone goes with it, so the next start keeps +330
+        const Z = mkClock({}, { at: Date.UTC(2026, 11, 16, 12, 0) });
+        Z.car(60);
+        const z1 = Z.kept().zone;
+        Z.wall.t = Date.UTC(2026, 11, 20, 12, 0);
+        Z.car(330);
+        const Z2 = mkClock({}, { dir: Z.dir, at: Date.UTC(2026, 11, 21, 12, 0) });
+        ok(z1 === 10012 && Z.kept().zone === null && Z2.c.offset() === 330 && Z2.c.source() === 'saved',
+            '32 Central Europe kept, then the car at +330: the old zone dropped, the next start keeps +330 (not --:-- for a zone left behind)', [z1, Z.kept().zone, Z2.c.offset(), Z2.c.source()].join(' | '));
+    }
+    {
+        // never a throw: a hub that throws, writes that fail, listeners that throw, garbage
+        const throwing = new CarClock({ hub: { watch: () => { throw new Error('watch boom'); } }, settings: { get: () => { throw new Error('get boom'); } }, dataDir: newDir(), log: quietLog() });
+        const badFs = { readFileSync: () => { throw Object.assign(new Error('no'), { code: 'ENOENT' }); }, writeFileSync: () => { throw new Error('EROFS'); }, renameSync: () => {}, unlinkSync: () => {} };
+        const K = mkClock({}, { fs: badFs });
+        let threw = false;
+        try {
+            K.c.onChange(() => { throw new Error('listener boom'); });
+            K.car(60); K.feed(undefined); K.feed({ statusDisplayClockTimeDate: 'x' }); K.feed([1, 2]);
+            throwing.offset(); throwing.place(); throwing.diag(); throwing.adopt(); throwing.carNow(); throwing.mismatch();
+            new CarClock(null).offset(); new CarClock({ now: () => { throw new Error('now boom'); } }).place();
+        } catch (e) { threw = String(e && e.stack || e); }
+        ok(threw === false && K.c.offset() === 60 && throwing.broken === true && throwing.offset() === null && typeof K.c.diag() === 'string' && /Clock: UTC\+1 from the car/.test(K.c.diag()),
+            '32 never a throw: a hub that throws (no clock: null), a flash that refuses writes (the value still used), a listener that throws, garbage values', threw || K.c.diag());
+    }
+    {
+        // the recorder's tz_min: the clock's offset as each segment opens; none without a clock; no cut for a new one
+        let m = 60;
+        const X = await mkRec({ carClock: { offset: () => m } });
+        X.drive(30000, 50);
+        X.rec.sendNow();
+        m = 120;
+        X.drive(30000, 50);
+        X.rec.sendNow();
+        const tz = X.metas().map((x) => x.tz_min + ' ' + x.why);
+        ok(tz.join(',') === '60 cut,120 cut', '32 tz_min: the clock\'s offset as each segment opens; a new one from the next segment on, no cut of its own', tz.join(','));
+        X.rec.stop();
+        const Y = await mkRec({ carClock: null });
+        Y.drive(5000, 50);
+        Y.rec.sendNow();
+        const Z = await mkRec({ carClock: { offset: () => { throw new Error('clock boom'); } } });
+        Z.drive(5000, 50);
+        Z.rec.sendNow();
+        const W = await mkRec({ carClock: { offset: () => null } });
+        W.drive(5000, 50);
+        W.rec.sendNow();
+        ok(Y.metas()[0].tz_min === null && Z.metas()[0].tz_min === null && W.metas()[0].tz_min === null && Y.parse(Y.store.added[0]).ok,
+            '32 tz_min null without a clock, with one that throws or does not know yet (never the head unit\'s own UTC as if it were local)',
+            [Y.metas()[0].tz_min, Z.metas()[0].tz_min, W.metas()[0].tz_min].join(' '));
+        Y.rec.stop(); Z.rec.stop(); W.rec.stop();
     }
 }
 
@@ -2687,6 +3094,7 @@ async function main() {
         await checkHold();
         await checkFresh2();
         await checkTrips();
+        await checkDriveSpan();
         await checkProviders();
         await checkHooks();
         await checkView();
@@ -2697,6 +3105,7 @@ async function main() {
         await checkSendWipe();
         await checkRecNeverThrows();
         await checkBeat();
+        await checkCarClock();
         checkNode8();
         timing();
         await timingRec();

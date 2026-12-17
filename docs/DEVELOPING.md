@@ -144,7 +144,7 @@ The layouts are `apps/cat_clusters/<target>/layouts/<name>.json` (`schemaVersion
 - **Sport theme:** `sdash` draws the whole theme (brackets, fills, the map cut-out or a black middle, fuel and oil bars, bottom strip) in one shader. Text `near: ["speed" | "rpm", i]` lights up the scale label nearest the value.
 - **GT3 theme:** `boxes` draws the background, the map cut-out and every framed box in one shader (array uniforms, up to 12 boxes); the labels are text widgets on top.
 - **M theme pieces:** `mdash` (the whole backdrop: cards, the tyre block's car glyph, side gauges and the four setup bars in one shader, nothing uploaded), `mtach` (the bowed glass rev blade with its red marker), `icon` (line icons drawn in `shared/icons.js`), and text `color2` (a chrome fade).
-- **Layout generators:** the GT3, Sport and M layouts are written by `design/gen_gt3.py`, `gen_sport.py` and `gen_m.py` (next to the repo, `python3 design/gen_m.py apps/cat_clusters/panel/layouts/m.json`); edit the generator, not the JSON.
+- **Layout generators:** the GT3, Sport and M layouts are written by `design/gen_gt3.py`, `gen_sport.py` and `gen_m.py` (next to the repo, `python3 design/gen_m.py apps/cat_clusters/panel/layouts/m.json`); edit the generator, not the JSON. Track is written by `layouts/make_track.py`, also next to the repo (`python3 layouts/make_track.py --install` writes `apps/cat_clusters/panel/layouts/track.json`; `--stock` the version for bimmer-lab's engine, without this repo's tokens); `tools/nav_check.js` checks that the script says what track.json does.
 - **Calibration:** `grid` (lines every `step` px, brighter every `major` steps) and `gridlabels` (x/y labels every `step` px). Each app ships a `grid.json` layout.
 - **Off:** the layout name `off` draws nothing and releases the screen. With `byMode` on, the `inComfort` / `inSport` / `inEco` settings pick the layout from the car's drive mode (FES `statusFESVehicleDynamicSwitchHMI`). Each engine has its own set, stored with a prefix in the app's one settings file: `c_byMode`, `c_inSport`, ... for the cluster, `h_byMode`, `h_inSport`, ... for the HUD (`shared/settings_view.js`).
 - **Effect shaders:** cluster-render's `v_uv` has (0,0) at the top-left. The bench draws the same way.
@@ -169,6 +169,8 @@ Barlow and the other faces in `tools/fonts-src/`, pre-baked into alpha atlases b
 ```sh
 uv run --no-project --with pillow python tools/bake_fonts.py [panel] [hud] [hud@480x240]    # no argument: all three
 ```
+
+`--only ru_title,np_title@18` re-bakes only the fonts named (of the targets given, else of all): another Pillow build can move a pixel of the rest, so re-bake only what changed. The song fonts (0.30.0) carry the region's letters: Serbian Latin in every one, Serbian Cyrillic in the Roboto ones, and the rest of Latin-1, Latin Extended-A and Ș ș Ț ț only where the face really has the glyph and its ink fits the cell; `shared/hud_text.js` folds a letter a font lacks to one it has (`fold()`: Ł to L, Đ to D, Љ to Lj, then the other case, then `?`), never to nothing or a space.
 
 `hud@480x240` bakes the F-series HUD's font set (`shared/hud_fit.js` `PALETTE['480x240']`, read with node) from the HUD fonts' specs into `hud/fonts/<base>@<px>.json`; a name whose px is its base's own size is the base itself. Its pictures: `tools/previews.py hud@480x240 <bench port>` (the bench's HUD at 480x240) writes `hud/previews/<name>@480x240.json`, which the page shows on a 480x240 HUD.
 

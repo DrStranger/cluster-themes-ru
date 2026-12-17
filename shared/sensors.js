@@ -20,9 +20,10 @@ const KW = (us) => (us ? 'HP' : 'KW');
 T.kind = 'temp'; P.kind = 'pressure'; KW.kind = 'power';      // which units setting their `us` follows (imperial below)
 
 /**
- * Whether `kind` ('temp', 'pressure', anything else = speed) shows in US units. get(key) -> a setting. Cluster Themes
- * has Temperature, Pressure and Power settings (issues #24, #32, #37: mph with °C and psi in the UK, km/h with hp); "speed" (Match speed, the
- * default) or no such setting (HUD Widgets) follows Units.
+ * Whether `kind` ('temp', 'pressure', 'power', anything else = speed) shows in US units. get(key) -> a setting. Each kind
+ * follows the one "units" setting (us: mph, °F, psi, hp) unless its own Temperature, Pressure or Power setting says
+ * otherwise (issues #24, #32, #37: mph with °C and psi in the UK, km/h with hp). Those three are hidden since 0.30.0
+ * (no row; "speed", Match speed, by default): a choice saved before is kept and still read.
  */
 function imperial(get, kind) {
     const v = kind === 'temp' ? get('tempUnits') : kind === 'pressure' ? get('pressureUnits') : kind === 'power' ? get('powerUnits') : null;

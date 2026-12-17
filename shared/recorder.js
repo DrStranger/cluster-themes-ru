@@ -4,7 +4,7 @@
  * (rec_signals.js), 60 s to a segment (rec_format.js), segments queued on the flash (rec_store.js) and sent to the
  * owner's server by the uploader (rec_upload.js, given to the constructor).
  *
- *   const rec = new TripRecorder({ hub, settings, log, dataDir, spec, Uploader });   // never throws, touches no disk
+ *   const rec = new TripRecorder({ hub, settings, log, dataDir, spec, Uploader, clock });   // never throws, touches no disk
  *   en.hud.recHooks = rec.hooks();          // { want(id), put(id, v), poll(poller) }: hud.js _startDme
  *   rec.start();                            // after the engines' start
  *   process.on('exit', () => rec.stop());   // the open segment, written synchronously
@@ -35,7 +35,8 @@
  * clock becomes trusted), at sendNow() ('cut') and at a provider's loss while moving ('provider'). The trip's last
  * segment says final; a segment with no row is never written (a trip ending right after a cut gets one row at its end).
  * Time: utc_ms = mono_ms + the segment's off_ms (Date.now() - mono at its start, while the clock is at or past
- * 2026-01-01), empty before; tz_min from the "timeZone" setting.
+ * 2026-01-01), empty before; tz_min: the car's local time (opts.clock, shared/car_clock.js) as each segment opens, null
+ * while it is not known (no clock, or the car has not said its time yet): a new offset is the next segment's, no cut.
  *
  * The GPS watch breaker (R1's residual risk, rec_signals.js): data/rec/.newwatch (the app's version) is written just
  * before Positioning and GPSData are queued and removed once both settled. Still there at the next start (an init
@@ -55,8 +56,6 @@ const crypto = require('crypto');
 const F = require('./rec_format');
 const RecStore = require('./rec_store');
 const RecSignals = require('./rec_signals');
-let tz = null;
-try { tz = require('./tz'); } catch (e) { tz = null; }
 
 const TICK_MS = 100;
 const SEGMENT_MS = 60000;
@@ -82,7 +81,6 @@ const CHANGE_MS = 1000;           // onChange at most once a second
 const COLS = F.LEAD_COLS.length + F.COLUMNS.length;
 const UP_STATES = ['none', 'noserver', 'offline', 'hotspot', 'notrouted', 'clock', 'dns', 'tls', 'pairing', 'refused', 'sending', 'idle', 'retry', 'full'];
 const HOST_WHY = ['latin', 'format', 'https', 'none'];
-const TZ_AUTO = -9999;
 const NEW_MARK = '.newwatch';     // the GPS watch breaker in data/rec (see the top)
 /** The recorder's own pace of each engine-unit value (rec_format COLUMNS: uds / pace); 0: it never asks. */
 const PACE = {};
@@ -108,9 +106,9 @@ function readBootId() {
 
 class TripRecorder {
     /**
-     * opts: hub (shared/signal_hub.js), settings (the kit's store: recOn, timeZone, autoStart), log (tagged '[rec]'),
+     * opts: hub (shared/signal_hub.js), settings (the kit's store: recOn, autoStart), log (tagged '[rec]'),
      * dataDir (the app's data folder), spec (app.json: version, config.recorder { capBytes, segmentMs, idleEndMs }),
-     * Uploader (require('./rec_upload') or null). Tests only: now, mono, setTimeout, clearTimeout, uptime() (s | null),
+     * Uploader (require('./rec_upload') or null), clock (shared/car_clock.js: tz_min; null or none: tz_min null). Tests only: now, mono, setTimeout, clearTimeout, uptime() (s | null),
      * bootId (text or a function), random(bytes) -> hex, fs, store (a RecStore-like object). Never throws; touches no
      * disk; its hub.watch calls are made here, at once.
      */
@@ -129,6 +127,7 @@ class TripRecorder {
         this.hub = o.hub || null;
         this.settings = o.settings && typeof o.settings.get === 'function' ? o.settings : null;
         this.log = o.log && typeof o.log === 'object' ? o.log : null;
+        this.clock = o.clock && typeof o.clock.offset === 'function' ? o.clock : null;
         this.dataDir = typeof o.dataDir === 'string' && o.dataDir ? o.dataDir : null;
         // no data folder (and no store given): nothing is ever written (the store is never started)
         this.diskOk = !!o.store || this.dataDir !== null;
@@ -690,12 +689,10 @@ class TripRecorder {
         } catch (e) { this._err('add', e); }
     }
 
+    /** Minutes east of UTC of the car's local time (opts.clock), or null: never the head unit's own zone (UTC on the car). */
     _tzMin(wall) {
         try {
-            const v = this._setting('timeZone');
-            let m = null;
-            if (v === TZ_AUTO || v === undefined || v === null) m = -new Date(wall).getTimezoneOffset();
-            else if (tz && typeof tz.offset === 'function') m = tz.offset(v, wall);
+            const m = this.clock ? this.clock.offset(isNum(wall) ? wall : undefined) : null;
             return intIn(m, -840, 840);
         } catch (e) { return null; }
     }
@@ -824,6 +821,8 @@ class TripRecorder {
 TripRecorder.TICK_MS = TICK_MS;
 TripRecorder.PROVIDER_END_MS = PROVIDER_END_MS;
 TripRecorder.MSA_END_MS = MSA_END_MS;
+// the trip's rules, for THIS TRIP's DriveSpan (vehicle_state.js; tools/rec_check.js checks they are the same)
+Object.assign(TripRecorder, { IDLE_END_MS, CAR_FRESH_MS, JUMP_MS, SLEEP_DRIFT_MS, SLEEP_GAP_MS, UPTIME_EVERY_MS, MSA_LEVERS });
 TripRecorder.PACE = PACE;
 TripRecorder.UP_STATES = UP_STATES;
 

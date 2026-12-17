@@ -19,7 +19,6 @@
  *   sensorName(s), catName(cat)     a sensor (shared/sensors.js, its id or entry) and a sensor group
  *   sensorShort(s)         the sensor's short name, for a narrow cell (Dyno's 13 cells in two columns)
  *   wazeText(code, theme)  the map-in-the-theme status, by waze.js info().code ('noWindow': the theme has no map)
- *   zoneName(v), zoneOrder(values)  the clock's time zone (shared/tz.js) and the zone list, Russia's first in Russian
  *   probeWhy(reason)       cluster-render's reason for a HUD probe step that did not run, in a few words
  *   alertStep(id)          a step of the BMW warnings demo (alerts_demo.js ids: carEarly, car, person, ...)
  *   missing()              the keys L() was asked for in Russian and RU does not have (tools/page_check.js)
@@ -75,6 +74,7 @@ const RU = {
     /* ---- main screen (3.1) ---- */
     'CLUSTER': 'ПРИБОРЫ',
     'Map in the theme': 'Карта в теме',
+    'Map at night': 'Карта ночью',
     'Stock BMW cluster': 'Штатные приборы BMW',
     'Stock BMW HUD': 'Штатный HUD BMW',
     'Turn on to show a theme': 'Включите, чтобы показать тему',
@@ -307,16 +307,17 @@ const RU = {
     'As in iDrive': 'Как в iDrive',
     'UNITS AND TIME': 'ЕДИНИЦЫ И ВРЕМЯ',
     'Speed': 'Скорость',
-    'km/h and km': 'км/ч и км',
-    'mph and miles': 'mph и мили',
-    'Temperature': 'Температура',
-    'Pressure': 'Давление',
+    'Units': 'Единицы',
+    'km/h, °C, bar, kW': 'км/ч, °C, бар, кВт',
+    'mph, °F, psi, hp': 'mph, °F, psi, л. с.',
     'Power': 'Мощность',
-    'Match speed': 'Как скорость',
-    'as speed ({0})': 'как скорость ({0})',
     '24-hour': '24-часовой',
     '12-hour': '12-часовой',
-    'Time zone': 'Часовой пояс',
+    // the time is the car's (0.30.0, shared/car_clock.js): a line only while it is not known, or the zone set by hand differs
+    'Clock: waiting for the car': 'Часы: ждём машину',
+    'Car clock {0} · take it': 'Часы машины {0} · взять их',
+    'today': 'сегодня',
+    'yesterday': 'вчера',
 
     /* P9 Demo */
     'Play the demo': 'Показать демо',
@@ -329,8 +330,6 @@ const RU = {
     'The cluster is not drawing yet': 'Приборы ещё не рисуют',
     'The HUD is not drawing yet': 'HUD ещё не рисует',
     'About a minute: revs, shifts and warnings. Only when stopped.': 'Около минуты: обороты, переключения и предупреждения. Только стоя.',
-    'Demo data': 'Демо-данные',
-    'Auto, until the car sends data': 'Авто — пока машина не прислала данные',
     'a drive and BMW warnings, while parked': 'поездка и уведомления BMW, стоя',
     'DRIVE': 'ПОЕЗДКА',
     'BMW WARNINGS': 'УВЕДОМЛЕНИЯ BMW',
@@ -872,48 +871,6 @@ Object.assign(RU, {
 /** A step of the BMW warnings demo by its id (alerts_demo.js); unknown: ''. */
 function alertStep(id) { return Object.prototype.hasOwnProperty.call(ALERT_STEPS, id) ? L(ALERT_STEPS[id]) : ''; }
 
-/* ---- the clock's time zone (shared/tz.js names) ---- */
-Object.assign(RU, {
-    'Not set (UTC)': 'Не задан (UTC)',
-    'US Eastern': 'США, восточное время',
-    'US Central': 'США, центральное время',
-    'US Mountain': 'США, горное время',
-    'Arizona': 'Аризона',
-    'US Pacific': 'США, тихоокеанское время',
-    'Alaska': 'Аляска',
-    'Hawaii': 'Гавайи',
-    'Canada Atlantic': 'Канада, атлантическое время',
-    'Mexico': 'Мексика',
-    'UK, Ireland, Portugal': 'Великобритания, Ирландия, Португалия',
-    'Central Europe': 'Центральная Европа',
-    'Eastern Europe': 'Восточная Европа',
-    'Moscow (UTC+3)': 'Москва (UTC+3)',
-    'Kaliningrad (UTC+2)': 'Калининград (UTC+2)',
-    'Samara (UTC+4)': 'Самара (UTC+4)',
-    'Yekaterinburg (UTC+5)': 'Екатеринбург (UTC+5)',
-    'Omsk (UTC+6)': 'Омск (UTC+6)',
-    'Novosibirsk, Krasnoyarsk (UTC+7)': 'Новосибирск, Красноярск (UTC+7)',
-    'Irkutsk (UTC+8)': 'Иркутск (UTC+8)',
-    'Yakutsk (UTC+9)': 'Якутск (UTC+9)',
-    'Vladivostok (UTC+10)': 'Владивосток (UTC+10)',
-    'Magadan, Sakhalin (UTC+11)': 'Магадан, Сахалин (UTC+11)',
-    'Kamchatka (UTC+12)': 'Камчатка (UTC+12)',
-});
-/** The zone as the page shows it ("UTC+5:30" stays). */
-function zoneName(v) {
-    let name;
-    try { name = require('./tz').name(v); } catch (e) { name = String(v); }
-    return /^UTC([+-]\d{1,2}(:\d\d)?)?$/.test(name) ? name : L(name);
-}
-/** The zone list for a picker: in Russian, the unit's own first, then Russia's zones (10014-10024), then the rest. */
-function zoneOrder(values) {
-    const list = (values || []).slice();
-    if (lang() !== 'ru') return list;
-    const ru = (v) => typeof v === 'number' && v >= 10014 && v <= 10024;
-    const first = list.filter((v) => v === -9999), mid = list.filter(ru);
-    return first.concat(mid, list.filter((v) => v !== -9999 && !ru(v)));
-}
-
 /* ---- why a HUD probe step did not run (cluster-render PROTOCOL.md "Probing the HUD's slots") ---- */
 const PROBE_WHY = [
     [/its \d+ ms are over/, 'its time is over'],
@@ -980,6 +937,6 @@ function latinName(s) {
 function missing() { return Array.from(missed); }
 
 module.exports = {
-    L, N, lang, num, int, where, themeName, themeTag, sensorName, sensorShort, catName, wazeText, zoneName, zoneOrder,
+    L, N, lang, num, int, where, themeName, themeTag, sensorName, sensorShort, catName, wazeText,
     probeWhy, alertStep, missing, RU, RU_PLURAL, TAGS, NAMES, WAZE, WHERE, WHERE_SHORT, SENSOR_SHORT, ALERT_STEPS,
 };

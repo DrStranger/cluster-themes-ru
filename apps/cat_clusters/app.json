@@ -2,7 +2,7 @@
   "id": "cat_clusters",
   "title": "Cat Clusters",
   "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter and a 0-60 timer. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.29.1",
+  "version": "0.30.0",
   "requires": {
     "cluster-render": "0.8.2",
     "cat-clusters-mirror": "0.2.0"
@@ -42,6 +42,7 @@
     "screen.js",
     "runs.js",
     "tz.js",
+    "car_clock.js",
     "holidays.js",
     "vehicle_state.js",
     "shift_cue.js",
@@ -61,7 +62,8 @@
     "recorder.js",
     "rec_upload.js",
     "rec_roots.js",
-    "page_recorder.js"
+    "page_recorder.js",
+    "tyres.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -101,7 +103,8 @@
     },
     "de.bmw.infotainment.KombiIF": {
       "statusRangeTankStatus": "rs",
-      "statusMenuCCMessage": "rs"
+      "statusMenuCCMessage": "rs",
+      "statusShowTimeDate": "rs"
     },
     "de.bmw.infotainment.displaydataserver.DisplayDataServer": {
       "functionalLibraryData": "rs",
@@ -136,15 +139,17 @@
     "de.bmw.infotainment.vehicle.TPMS": {
       "statusTyrePressure": "rs",
       "statusTyreTemperature": "rs",
-      "_optional": "tyre pressures and temperatures in the M and Track themes"
+      "statusTargetTyrePressure": "rs",
+      "_optional": "tyre pressures and temperatures in the M and Track themes; BMW's target pressure for Track's tyre colours and its tyre card (tyres.js)"
     },
     "de.bmw.infotainment.navigation.guiding.Guidance": {
-      "_optional": "directions on the HUD: the route state, BMW navigation's turns and lanes",
+      "_optional": "directions on the HUD: the route state, BMW navigation's turns and lanes; finalDestinationInfo: the arrival time, time left and distance in Track's map window and the HUD's Daily (nav.js eta)",
       "_instances": "Main_Instance",
       "guidanceState": "rs",
       "guidingProvider": "rs",
       "conclusiveDart": "rs",
-      "currentLaneGuiding": "rs"
+      "currentLaneGuiding": "rs",
+      "finalDestinationInfo": "rs"
     },
     "de.bmw.infotainment.navigation.guiding.GuidanceEventList": {
       "_optional": "directions on the HUD: the phone's turns (CarPlay, Android Auto)",
@@ -481,6 +486,7 @@
       "label": "Cluster: In Hybrid",
       "type": "choice",
       "default": "same",
+      "hidden": true,
       "options": [
         [
           "same",
@@ -549,6 +555,7 @@
       "label": "Cluster: In Electric",
       "type": "choice",
       "default": "same",
+      "hidden": true,
       "options": [
         [
           "same",
@@ -625,6 +632,26 @@
       "default": false
     },
     {
+      "key": "c_mapNight",
+      "label": "Cluster: Map at night",
+      "type": "choice",
+      "default": 100,
+      "options": [
+        [
+          100,
+          "100 %"
+        ],
+        [
+          80,
+          "80 %"
+        ],
+        [
+          60,
+          "60 %"
+        ]
+      ]
+    },
+    {
       "key": "c_bmwAlerts",
       "label": "Cluster: BMW warnings as theme notifications",
       "type": "bool",
@@ -640,7 +667,8 @@
       "key": "c_cameraNotch",
       "label": "Cluster: Leave room for the driver camera",
       "type": "bool",
-      "default": false
+      "default": false,
+      "hidden": true
     },
     {
       "key": "c_nightDim",
@@ -1384,6 +1412,7 @@
       "label": "Temperature",
       "type": "choice",
       "default": "speed",
+      "hidden": true,
       "options": [
         [
           "speed",
@@ -1404,6 +1433,7 @@
       "label": "Pressure",
       "type": "choice",
       "default": "speed",
+      "hidden": true,
       "options": [
         [
           "speed",
@@ -1424,6 +1454,7 @@
       "label": "Power",
       "type": "choice",
       "default": "speed",
+      "hidden": true,
       "options": [
         [
           "speed",
@@ -1454,170 +1485,6 @@
           "24-hour"
         ]
       ]
-    },
-    {
-      "key": "timeZone",
-      "label": "Time zone (clock)",
-      "type": "number",
-      "default": 10014,
-      "steps": [
-        -9999,
-        10001,
-        10002,
-        10003,
-        10004,
-        10005,
-        10006,
-        10007,
-        10008,
-        10009,
-        10011,
-        10012,
-        10013,
-        10014,
-        10015,
-        10016,
-        10017,
-        10018,
-        10019,
-        10020,
-        10021,
-        10022,
-        10023,
-        10024,
-        -720,
-        -690,
-        -660,
-        -630,
-        -600,
-        -570,
-        -540,
-        -510,
-        -480,
-        -450,
-        -420,
-        -390,
-        -360,
-        -330,
-        -300,
-        -270,
-        -240,
-        -210,
-        -180,
-        -150,
-        -120,
-        -90,
-        -60,
-        -30,
-        0,
-        30,
-        60,
-        90,
-        120,
-        150,
-        180,
-        210,
-        240,
-        270,
-        300,
-        330,
-        360,
-        390,
-        420,
-        450,
-        480,
-        510,
-        540,
-        570,
-        600,
-        630,
-        660,
-        690,
-        720,
-        750,
-        780,
-        810,
-        840
-      ],
-      "labels": {
-        "-9999": "Not set (UTC)",
-        "10001": "US Eastern",
-        "10002": "US Central",
-        "10003": "US Mountain",
-        "10004": "Arizona",
-        "10005": "US Pacific",
-        "10006": "Alaska",
-        "10007": "Hawaii",
-        "10008": "Canada Atlantic",
-        "10009": "Mexico",
-        "10011": "UK, Ireland, Portugal",
-        "10012": "Central Europe",
-        "10013": "Eastern Europe",
-        "10014": "Moscow (UTC+3)",
-        "10015": "Kaliningrad (UTC+2)",
-        "10016": "Samara (UTC+4)",
-        "10017": "Yekaterinburg (UTC+5)",
-        "10018": "Omsk (UTC+6)",
-        "10019": "Novosibirsk, Krasnoyarsk (UTC+7)",
-        "10020": "Irkutsk (UTC+8)",
-        "10021": "Yakutsk (UTC+9)",
-        "10022": "Vladivostok (UTC+10)",
-        "10023": "Magadan, Sakhalin (UTC+11)",
-        "10024": "Kamchatka (UTC+12)",
-        "-720": "UTC-12",
-        "-690": "UTC-11:30",
-        "-660": "UTC-11",
-        "-630": "UTC-10:30",
-        "-600": "UTC-10",
-        "-570": "UTC-9:30",
-        "-540": "UTC-9",
-        "-510": "UTC-8:30",
-        "-480": "UTC-8",
-        "-450": "UTC-7:30",
-        "-420": "UTC-7",
-        "-390": "UTC-6:30",
-        "-360": "UTC-6",
-        "-330": "UTC-5:30",
-        "-300": "UTC-5",
-        "-270": "UTC-4:30",
-        "-240": "UTC-4",
-        "-210": "UTC-3:30",
-        "-180": "UTC-3",
-        "-150": "UTC-2:30",
-        "-120": "UTC-2",
-        "-90": "UTC-1:30",
-        "-60": "UTC-1",
-        "-30": "UTC-0:30",
-        "0": "UTC",
-        "30": "UTC+0:30",
-        "60": "UTC+1",
-        "90": "UTC+1:30",
-        "120": "UTC+2",
-        "150": "UTC+2:30",
-        "180": "UTC+3",
-        "210": "UTC+3:30",
-        "240": "UTC+4",
-        "270": "UTC+4:30",
-        "300": "UTC+5",
-        "330": "UTC+5:30",
-        "360": "UTC+6",
-        "390": "UTC+6:30",
-        "420": "UTC+7",
-        "450": "UTC+7:30",
-        "480": "UTC+8",
-        "510": "UTC+8:30",
-        "540": "UTC+9",
-        "570": "UTC+9:30",
-        "600": "UTC+10",
-        "630": "UTC+10:30",
-        "660": "UTC+11",
-        "690": "UTC+11:30",
-        "720": "UTC+12",
-        "750": "UTC+12:30",
-        "780": "UTC+13",
-        "810": "UTC+13:30",
-        "840": "UTC+14"
-      }
     },
     {
       "key": "tankLitres",
@@ -2112,6 +1979,8 @@
       "label": "Demo data",
       "type": "choice",
       "default": "off",
+      "hidden": true,
+      "reset": 1,
       "options": [
         [
           "auto",
@@ -2130,7 +1999,6 @@
   ],
   "config": {
     "socketPath": "/dev/shm/cluster-render/render.sock",
-    "utcOffsetMinutes": null,
     "tankLitres": 65,
     "engine": {
       "torqueNm": 500,
@@ -2245,7 +2113,7 @@
       "upBurstBytes": 8388608,
       "publicDns": true
     },
-    "_comment": "Two engines in one process (main.js): each gets these shared fields with its own block, cluster or hud, laid over them. socketPath: cluster-render's documented default. utcOffsetMinutes: leave null to use the head unit's own time zone; set it (e.g. -300 for EST) only if the clock shows the wrong hour on the car. tankLitres: the fuel gauge's full mark (the car sends litres, not the tank size; a G01 X3 holds 65). engine: the peak crank torque (Nm) and power (kW) the {{torquePct}} and {{powerPct}} tokens count from (an M40i: 500 Nm, 285 kW / 382 hp) when the settings engineNm / engineKw (0.27.0, the page's Car and units › Engine; the F40 question sets 450 / 225) are not there. dme: asked by the cluster's engine for both (the diagnostic link takes one request at a time); by the HUD's only when the cluster's did not start. cluster: target panel, the whole 1920x720 instrument cluster drawn over BMW's gauges; waze only here (one map host, on the panel). hud: target hud, the windshield HUD: 800x480 on G-series cars, 480x240 on F-series cars with the HUD Mid 1.5 (the F40; the size comes from cluster-render's hello, docs/F_SERIES_HUD.md).",
+    "_comment": "Two engines in one process (main.js): each gets these shared fields with its own block, cluster or hud, laid over them. socketPath: cluster-render's documented default. tankLitres: the fuel gauge's full mark (the car sends litres, not the tank size; a G01 X3 holds 65). engine: the peak crank torque (Nm) and power (kW) the {{torquePct}} and {{powerPct}} tokens count from (an M40i: 500 Nm, 285 kW / 382 hp) when the settings engineNm / engineKw (0.27.0, the page's Car and units › Engine; the F40 question sets 450 / 225) are not there. dme: asked by the cluster's engine for both (the diagnostic link takes one request at a time); by the HUD's only when the cluster's did not start. cluster: target panel, the whole 1920x720 instrument cluster drawn over BMW's gauges; waze only here (one map host, on the panel). hud: target hud, the windshield HUD: 800x480 on G-series cars, 480x240 on F-series cars with the HUD Mid 1.5 (the F40; the size comes from cluster-render's hello, docs/F_SERIES_HUD.md).",
     "cluster": {
       "target": "panel",
       "statusName": "Cluster",

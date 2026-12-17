@@ -15,6 +15,9 @@
  *      gear, temperatures, tyres, the position from Positioning and GPSData...), the engine unit's values through the
  *      recorder's hooks as hud.js's one poller asks for them; the head unit's clock is set 20 s in (a cold boot);
  *      «Отправить сейчас» at 100 s; the car switches off at 175 s. Segments land on the flash and go up as they come.
+ *      The car's clock (shared/car_clock.js, 0.30.0: made in the same pass, its KombiIF field in the one subscription)
+ *      hears the cluster's time, UTC+3, every 10 s: taken once the head unit's clock is set, so the segments after it
+ *      carry tz_min 180 and the one before none; the page says its times by it.
  *   4. On the server: the trip, its merged CSV (every row and cell the car wrote, utc back-filled for the segment
  *      before the clock was set), the Excel CSV, the GPX (a point for each fresh position), the trip page, the app log.
  *   5. The page's lines (page_recorder.js, in Russian) at each step; the key, the positions and the place names never
@@ -51,6 +54,7 @@ const TripRecorder = require(path.join(SHARED, 'recorder.js'));
 const Uploader = require(path.join(SHARED, 'rec_upload.js'));
 const SignalHub = require(path.join(SHARED, 'signal_hub.js'));
 const PR = require(path.join(SHARED, 'page_recorder.js'));
+const CarClock = require(path.join(SHARED, 'car_clock.js'));
 const i18n = require(path.join(KIT, 'i18n.js'));
 const testPki = require(path.join(__dirname, 'lib', 'test_pki.js'));
 const VERBOSE = process.argv.indexOf('--verbose') >= 0;
@@ -109,7 +113,8 @@ function deepFreeze(o) {
 const ls = (d) => { try { return fs.readdirSync(d).sort(); } catch (e) { return []; } };
 const exists = (p) => { try { fs.statSync(p); return true; } catch (e) { return false; } };
 /** No key, no position, no place name, no password in this text (the privacy canary, R4). */
-const clean = (s) => s.indexOf(KEY) < 0 && s.indexOf(KEY_SHA) < 0 && !GEO_RE.test(s) && s.indexOf(CITY) < 0 && s.indexOf(PASS) < 0;
+// (an ISO time's seconds, "...:37.616Z", are no position: taken out before GEO_RE looks; a run at hh:mm:37.6 failed once)
+const clean = (s) => s.indexOf(KEY) < 0 && s.indexOf(KEY_SHA) < 0 && !GEO_RE.test(s.replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g, '')) && s.indexOf(CITY) < 0 && s.indexOf(PASS) < 0;
 const firstDirty = (lines) => lines.filter((s) => !clean(s)).slice(0, 2).map((s) => s.slice(0, 160)).join(' | ');
 
 /* ---------------- the car: the virtual clock, SOME/IP, the kit's settings and log ---------------- */
@@ -495,12 +500,14 @@ async function main() {
         const c = vclock();
         const S = fakeSignals();
         const hub = new SignalHub(S, { info() {}, warn() {}, error() {}, debug() {} });
-        const settings = fakeSettings({ recOn: false, timeZone: 180, autoStart: true });
+        const settings = fakeSettings({ recOn: false, autoStart: true });
         // an engine's Car watches these in the same synchronous pass as the recorder (main.js startEngines)
         const eng = { rpm: 0 };
         hub.watch(IF.CDS, '1', { statusEngineSpeed2: (v) => { eng.rpm++; } }, log);
         hub.watch(IF.V2, '1', { statusCarSpeed2: () => {} }, log);
         hub.watch(IF.VC, '1', { VehicleCondition: () => {} }, log);
+        // the car's clock, as main.js makes it first in this pass (the cluster shows UTC+3 below)
+        const clock = new CarClock({ hub, settings, dataDir, log, now: c.now });
         const store = new RecStore({ dataDir, version: '0.29.0', log, machineIdPaths: [machineFile] });
         const segs = [];
         const realAdd = store.add.bind(store);
@@ -512,7 +519,7 @@ async function main() {
             constructor(o) { super(Object.assign({}, o, upOpts)); }
         }
         rec = new TripRecorder({ hub, settings, log, dataDir, spec: { version: '0.29.0', config: { recorder: { upBytesPerMin: 8388608, upBurstBytes: 8388608 } } },
-            Uploader: E2EUploader, store, now: c.now, mono: c.monoFn, setInterval: c.setInterval, clearInterval: c.clearInterval,
+            Uploader: E2EUploader, clock, store, now: c.now, mono: c.monoFn, setInterval: c.setInterval, clearInterval: c.clearInterval,
             setTimeout: c.setTimeout, clearTimeout: c.clearTimeout, uptime: c.uptime, bootId: BOOT, random: (n) => 'e2'.repeat(n) });
         const hooks = rec.hooks();
         let wakes = 0;
@@ -524,7 +531,7 @@ async function main() {
 
         /* --- the page (page_recorder.js) as it reads the recorder --- */
         const pageLog = [];
-        const p = { rec, kget: (k) => settings.get(k), sget: (k) => settings.get(k), ctx: { log: { warn: (m) => pageLog.push(String(m)), info() {}, error: (m) => pageLog.push(String(m)) } }, live: [] };
+        const p = { rec, clock, kget: (k) => settings.get(k), sget: (k) => settings.get(k), ctx: { log: { warn: (m) => pageLog.push(String(m)), info() {}, error: (m) => pageLog.push(String(m)) } }, live: [] };
         const views = [];
         const page = () => {
             const v = rec.view();
@@ -630,6 +637,10 @@ async function main() {
                 d(IF.TPMS, 'statusTyrePressure', { actualValuePressureTyreFLH: 25, actualValuePressureTyreFRH: 25, actualValuePressureTyreRLH: 27, actualValuePressureTyreRRH: 27 });
                 d(IF.TPMS, 'statusTyreTemperature', { actualValueTemperatureTyreFLH: 40 + 20, actualValueTemperatureTyreFRH: 40 + 21, actualValueTemperatureTyreRLH: 40 + 19, actualValueTemperatureTyreRRH: 40 + 19 });
                 d(IF.KOMBI, 'statusRangeTankStatus', { fluidLevelFuelTank: 41 - Math.floor(t / 100), range: 520 - Math.floor(t / 30), mileageKilometre: 12345 + Math.floor(t / 60) });
+                // the cluster's time: UTC+3, a few seconds behind (before the head unit's clock is set: not taken)
+                const shown = new Date(c.wall + 180 * 60000 - 4000);
+                d(IF.KOMBI, 'statusShowTimeDate', { displayHour: shown.getUTCHours(), displayMinute: shown.getUTCMinutes(), displaySecond: shown.getUTCSeconds(),
+                    displayDateDay: shown.getUTCDate(), displayDateWeekDay: 'MONTAG', displayDateMonth: shown.getUTCMonth() + 1, displayDateYear: shown.getUTCFullYear(), statusDisplayClockTimeDate: 1 });
             }
             // hud.js's one engine-unit poller, one request at a time: the boost (with the air pressure once a minute) at
             // each 400 ms tick while the recorder wants it, the other ids between, each at the recorder's own pace
@@ -667,6 +678,10 @@ async function main() {
         ok(metas.map((x) => x.why).indexOf('cut') > 0 && metas.map((x) => x.why).indexOf('time') > 0 && metas[metas.length - 1].why === 'end' &&
             metas[metas.length - 1].final === true && metas.slice(0, -1).every((x) => x.final === false),
             '3 cut at «Отправить сейчас», 60 s segments, the last one final (the car switched off)', metas.map((x) => x.why + (x.final ? '!' : '')).join(' '));
+        const tzs = metas.map((x) => x.tz_min), tzAt = tzs.indexOf(180);
+        ok(tzs[0] === null && tzAt > 0 && tzs.slice(tzAt).every((x) => x === 180) && tzs.slice(0, tzAt).every((x) => x === null) && clock.source() === 'car' && clock.offset() === 180,
+            '3 tz_min: none while the car\'s time was not known (the head unit\'s clock unset: the cluster\'s time not taken), then 180 (UTC+3) from the next segment on, no cut for it',
+            JSON.stringify(tzs));
         ok(metas.every((x) => x.boot === BOOT && x.app === '0.29.0' && x.cols === 65) && nRows >= 1700 && nRows <= 1760,
             '3 every meta: boot id, app 0.29.0, 65 columns; ' + nRows + ' rows (one a tick while the trip was open)', String(nRows));
 

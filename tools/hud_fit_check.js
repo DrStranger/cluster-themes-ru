@@ -16,6 +16,10 @@
  *   3. The fit: every built-in theme fitted to 480x240 and 353x203 is valid there, inside the target, its fonts resolve,
  *      its nav at least 150x57, at most 8 layers a connection (spread as the engine does); its parts under or near
  *      BMW's items and its image overlaps are counted, not failed.
+ *   2b. (0.30.0) Daily 480x240's arrival row ({{eta}}): over the directions, off with them, in the palette's label@15 and a
+ *      box tall enough, the longest arrival in its width as drawn ("dropTail": whole parts from the end, ARRIVE and the
+ *      hour never cut, also 12 h with two-digit hours and 4-digit km), clear of the clock, the oil and the nav, inside the window less
+ *      6 px and 6 px off BMW's items, at most 8 layers a connection with the DEMO tag with it and with the directions off.
  *   4. Units: the client's parseTargets, derived fonts (glyph set, cell height, tabular digits), a baked file winning,
  *      capHeight / minPx, the palette's ink, the proportional geometry, the fit moving a stacked label and value apart
  *      and growing a small nav, a nav's "nearOnly" asking the directions with near.
@@ -295,6 +299,42 @@ function handMade() {
     });
 }
 
+/* ---------------- 2b. Daily 480x240's arrival row (0.30.0) ---------------- */
+
+function etaRow() {
+    console.log('# 2b. Daily 480x240: the arrival over the directions');
+    const raw = readJson(path.join(builtinDir, 'daily@480x240.json'));
+    const ew = (raw.widgets || []).find((w) => w.text === '{{eta}}'), nav = (raw.widgets || []).find((w) => w.type === 'nav');
+    if (!ok(!!ew && !!nav, 'daily@480x240: an {{eta}} text and the nav')) return;
+    const geo = visible.hudGeometry(F40), win = geo.window, m = geo.margin;
+    const inWin = ew.x >= win.x + m && ew.y >= win.y + m && ew.x + ew.w <= win.x + win.w - m && ew.y + ew.h <= win.y + win.h - m;
+    const offBmw = geo.bmw.every((it) => !hit(ew, [it.box[0] - m, it.box[1] - m, it.box[2] + m, it.box[3] + m]));
+    ok(ew.toggle === nav.toggle && ew.toggle === '!navDirections=off' && hudFit.PALETTE['480x240'].indexOf(ew.font) >= 0 && ew.h >= (MIN_BOX_H[ew.font] || 0) &&
+        ew.y + ew.h <= nav.y && ew.x === nav.x && ew.w === nav.w && inWin && offBmw,
+        'daily@480x240 eta: over the nav, as wide, off with the directions, ' + ew.font + ' in a box tall enough, inside the window less ' + m + ' px, ' + m + ' px off BMW\'s items',
+        JSON.stringify([ew.x, ew.y, ew.w, ew.h]));
+    // the arrival as Track writes it (ARRIVE, the hour, the time left, the distance): what the HUD draws of it ("dropTail":
+    // whole parts from the end) fits, keeps ARRIVE and the whole hour (12 h, two-digit hours, 4-digit km: the review's L-2)
+    const longest = ['ARRIVE 18:42 \u00b7 23 MIN \u00b7 12 KM', 'ARRIVE 12:42 PM \u00b7 13 H 05 \u00b7 1250 KM', 'ARRIVE 10:13 AM \u00b7 11 H 05 \u00b7 1050 KM',
+        'ARRIVE 10:59 PM \u00b7 10 H 05 \u00b7 780 MI', 'ARRIVE 18:42 \u00b7 99 H 59 \u00b7 9999 KM', 'ARRIVE 10:59 PM \u00b7 59 MIN \u00b7 850 M', 'ARRIVE 9:05 \u00b7 5 MIN \u00b7 850 M',
+        '99 H 59 \u00b7 9999 KM'];
+    const meas = (t) => text.measure(t, ew.font, ew.spacing || 0), drawn = longest.map((t) => HudApp.dropTail(t, ew, meas));
+    const g = text.loadFont(ew.font).metrics.glyphs, widths = drawn.map((t) => Math.ceil(meas(t)));
+    const kept = drawn.every((t, i) => { const m = /^(ARRIVE [0-9:]+(?: [AP]M)?)/.exec(longest[i]); return !m || t.indexOf(m[1]) === 0; });
+    ok(ew.dropTail === ' \u00b7 ' && widths.every((x) => x <= ew.w) && kept && drawn[0] === 'ARRIVE 18:42 \u00b7 23 MIN' && drawn[2] === 'ARRIVE 10:13 AM' &&
+        !longest.join('').split('').some((ch) => ch !== ' ' && !g[ch]),
+        'daily@480x240 eta: the longest arrivals in ' + ew.w + ' px as drawn (' + widths.join(' / ') + '), ARRIVE and the whole hour kept ("dropTail"), every character in ' + ew.font,
+        drawn.join(' | '));
+    const pairs = hudFit.overlaps(raw.widgets).filter((pr) => pr.indexOf(ew.id) >= 0);
+    ok(!pairs.length && !(raw.widgets || []).some((w) => w !== ew && w.type === 'text' && !(w.toggle && !toggleOn(w.toggle)) && hit(ew, [w.x, w.y, w.x + w.w, w.y + w.h])),
+        'daily@480x240 eta: clear of every other text (the clock, the oil, the greeting)', JSON.stringify(pairs));
+    const b = budget(raw, F40, true);
+    const off = JSON.parse(JSON.stringify(raw));
+    off.widgets = off.widgets.filter((w) => w.toggle !== '!navDirections=off');
+    const b2 = budget(off, F40, true);
+    ok(b.most <= BUDGET && b2.most <= BUDGET, 'daily@480x240 with the arrival: at most ' + BUDGET + ' layers a connection with the DEMO tag (' + b.counts.join(' + ') + '; directions off ' + b2.counts.join(' + ') + ')');
+}
+
 /* ---------------- 3. the fit ---------------- */
 
 function fitFallback() {
@@ -412,6 +452,7 @@ let crashed = null;
 try {
     designPath();
     handMade();
+    etaRow();
     fitFallback();
     units();
 } catch (e) { crashed = e; }
