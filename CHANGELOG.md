@@ -4,6 +4,78 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 17 2026
 
+- **Cat Clusters 0.31.0: 0-100 and 80-120 timed on every drive, a signal probe for the test drive, the settings kept
+  safe.**
+  - **Runs timed by themselves** (`shared/runs.js`): no button and no theme needed. One timer for the whole app (both
+    displays read it), on the car's own speed samples, each stamped by the monotonic clock as it arrives: the wall
+    clock can jump mid-drive (GPS, iDrive) without touching a time. **0-100** from standing: stand at least 1 s, the
+    clock starts where the car passes 1 km/h (worked out between two samples; when the speed comes again after a
+    silence or out of the wheel sensors' dead zone, back along the next samples; a 0 right before 2 km/h or more counts
+    as that dead zone even when the speed comes many times a second). **80-120** rolling, from under 80.
+    One launch gives both. A run stops when the speed falls 3 km/h under its top, after 20 s, after half a second with
+    no sample (a sleep of the head unit is one), on a missing value, or when a launch's first samples were lost and its
+    start cannot be found; quicker than 3.0 s (0-100) or 1.5 s (80-120) is
+    a signal fault and is not kept. A run is «ok» at 8 samples a second and more with no gap over 250 ms, else
+    «неточно». With the units on US, 0-60 mph too (the card and Drag; never in the recorder).
+  - **Best times by drive mode** (SPORT, COMFORT, ECO PRO, other): only «ok» runs no slower than 12 s (0-100, 0-60 mph)
+    or 10 s (80-120). One file for both displays, `data/runs.json` (with the last 20 runs), written with a temporary
+    file, fsync and a rename. The old Drag bests (`data/panel/runs.json`, `data/hud/runs.json`) show as the best until
+    you set one of your own; they are left in place, so 0.30 still finds them.
+  - **A card for 6 s after a run** (a newer run replaces it). In every cluster theme it is the warnings box's own note:
+    «РАЗГОН 0-100» (or «80-120», «0-60 MPH»), «4,93 с», and «Рекорд в SPORT · было 5,02 с», «Первый замер в SPORT»,
+    «Лучший в SPORT: 4,81 с» or «Неточно: скорость приходит редко». The box turns green for a new best; for another run
+    its frame takes the theme's colour and its header a light grey (never a warning's amber nor the record's green), its
+    amber again after. Only with «Предупреждения BMW внутри темы» on (one box, one switch), after any BMW warning and
+    the demos; the tyre card waits for it and then shows its full 8 s. On the HUD's Daily (480x240) the line
+    `0-100 4.93 · NEW BEST` (green), `· FIRST`, `· BEST 4.81` or `· LOW RATE` takes the arrival's place for 6 s. Only
+    quick runs get a card (12 s and under for 0-100, 10 s for 80-120); every finished run still goes to the log and the
+    recorder.
+  - **Drag** reads the same timer: READY after standing 1 s, GO with the clock running (one decimal), DONE with the
+    time (two); the best is the quickest of every drive mode; the peak boost starts again at each 0-100 (0-60 mph).
+    Before, each display timed its own from its 50 ms tick, armed after half a second.
+  - **The trip recorder** puts each finished 0-100 and 80-120 into the next segment's meta (`runs`, at most 8 a
+    segment); the receiver keeps them in the stored segment and an older receiver ignores the field. The log has a
+    `sig run …` line for each run, `sig run aborted …` for one stopped past half the way (a city's lights never write
+    one) and `sig run dropped …` for a signal fault.
+  - **Signal probe for the test drive** (`shared/sig_probe.js`): what the car really sends for the drive modes, the
+    indicators, Auto Hold and the parking brake, cruise and ACC, full load and kickdown, the g sensors, and how often
+    speed, g and torque come, as `sig …` lines in the log (limits per field, at most 64 KB a run of the app and 800
+    bytes a minute) and a summary at the end of each drive. Seven new fields in app.json (FES drive dynamics, strategy,
+    display and DSC button, CDS2 yaw rate and indicators, Vehicle2 standstill functions; a field the car's config lacks
+    is not watched and the build leaves it out). Two new interfaces, `de.bmw.body.Light` (the indicators) and
+    `de.bmw.chassis.VehicleStabilizationManagement` (Auto Hold), are `_optional` and watched lazily: 15 s after the
+    start and after every other watch has settled. If their start does not finish within 30 s, the app says so and
+    leaves them out on the next starts (`data/.sig-newwatch`) until «Проверить снова» or a new version; when that file
+    cannot be written (data/ full or read-only), they are left out of that start too. No position in
+    the log: of nav's lanes only their number.
+  - **«Подробности для разработчика» in two tabs:** «Общее» (as before, plus the Signals, Runs and Settings lines) and
+    «Сигналы»: 23 rows with how many times each came (from a million on as `1.2M`) and its last value, or
+    «нет в машине», «ждёт», «пропущено: зависло в прошлый раз», «зависло»; «Проверить снова» when Light or Auto Hold
+    hung, now or on an earlier start. Redrawn every second while open.
+  - **Settings kept safe** (the kit's settings store): every write goes through `settings.json.tmp`, fsync and a
+    rename, so a power cut leaves the old file or the new one, never half. `settings.json.bak` is the last good copy
+    (at the start, and after a change at most every 10 minutes). A `settings.json` that is gone or torn comes back from
+    the copy (the torn one kept as `settings.json.torn`), and «Общее» says so; with no good copy the defaults hold and
+    the file is not overwritten until you change a setting. The bench's fresh start removes the copy too.
+  - app.json `config.engine`, what the torque and power % count from when the settings have no value, is the F40
+    M135i's 450 Nm and 225 kW (was the X3 M40i's 500 / 285); the settings' own defaults stay (the F40 question sets
+    them).
+  - **Checks:** new `tools/runs_check.js` (44: the timer on synthetic drives at 5-50 Hz, bursts, silences, the dead
+    zone sent on change and periodically, a launch's first samples lost, sleeps, the wall clock moved, bests,
+    runs.json, the card's words), `tools/sig_check.js` (147: every `sig` line, the limits, full load, rates, the g
+    check, the lazy group and its breaker, a breaker that cannot be written, app.json and the build) and
+    `kit/tools/test_settings.js` (22: the store over torn, empty and missing files, a full disk, the order tmp, write,
+    fsync, close, rename); `tools/page_check.js` 367 → 399, `tools/alerts_check.js` 175 → 185, `tools/rec_check.js`
+    332 → 344, `tools/receiver_check.js` 292 → 294, `tools/hud_fit_check.js` 102 → 109, `tools/speed_check.js` 61 → 66,
+    `tools/es2017_check.js` 257 → 273, `tools/rec_e2e_check.js` 54 → 57. The integration's own: a 0-100 through the
+    real hub, timer, recorder and receiver (its meta as the car's log line says it); the kit's store restoring a torn
+    file on the page; both real engines and the probe on one drive (one summary); the run card and the tyre card in
+    one drive; a 23-minute test drive through main.js with both engines, the timer and the probe. On Node 20 and in
+    Node 8.16.2. Not yet checked on a car: how often the F40 sends its speed and how it behaves at a standstill, the
+    wheel sensors' dead zone, Light and Auto Hold (VSM), the new FES fields, CDS2 `statusIndicate`, Vehicle2
+    `statusStandstillFunctions`, ACC, how often torque comes, the sign of the g sensors, the box's colours on the car's
+    cluster-render, `settings.json` restored on the car's flash.
+
 - **Receiver 0.31.0: cameras from open sources, a report of every trip, Telegram.** Server side only (`server/`,
   `shared/cams_pack.js`, `tools/`); the car app does not change, and reads the camera packs from Cat Clusters 0.35 on.
   - **Cameras** (`server/cams/`, `server/CAMS.md`): a new container, `cams`, from the same image, outbound https only,

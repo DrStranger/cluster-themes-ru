@@ -10,6 +10,7 @@
  *   process.on('exit', () => rec.stop());   // the open segment, written synchronously
  *   rec.view(); rec.onChange(fn);           // the page (shared/page_recorder.js; the shape: view() below)
  *   rec.setHost(text); rec.forget(); rec.reconnect(); rec.sendNow(); rec.wipe(); rec.pageOpen(bool); rec.carId; rec.store
+ *   rec.addRun(run);                        // a finished run (shared/runs.js, main.js runs.onRun): meta.runs
  *
  * The setting "recOn" (off by default): off, the recorder is idle: no timer, every SOME/IP handler and hook returns at
  * once (the seven notify-only fields' handlers keep the struct first: one assignment), the new GPS interfaces are never
@@ -44,6 +45,13 @@
  * the app restarts): they are not watched in that run (view().watch 'skipped', gps 'none'); turning recording off or
  * on then removes it (tried again at the next start), as does another app version. A watch queued and not settled
  * after 30 s: view().watch 'hung' (the developer line says what waits).
+ *
+ * Runs (0.31.0): the process's run timer (shared/runs.js) hands every finished 0-100 and 80-120 to addRun (main.js);
+ * while recording is on and a trip is open each is kept (only rec_format RUN.KINDS, only its meta fields) for the next
+ * segment that closes, whose meta carries them as "runs" (rec_format cleanMeta), at most RUN.MAX_IN_META: a ninth one
+ * pushes the oldest out (one log line a trip); one the receiver would refuse (rec_format cleanRun) is left out with a
+ * warning. Its m0 may lie in an earlier segment of the same boot: the receiver matches runs by mono_ms. Off, or no trip
+ * open: nothing is kept. addRun never throws, writes nothing, and is quick.
  *
  * Privacy: no coordinate, place name, server key, server.json or request header ever reaches a log line, the view or
  * the page; the log gets shapes and counts (rec_signals.js), and process.versions once.
@@ -207,6 +215,31 @@ class TripRecorder {
 
     /** The hooks hud.js's _startDme uses: { want(id) -> ms | 0, put(id, v), poll(poller) }. Never throw. */
     hooks() { return this._hooks || NOOP_HOOKS; }
+
+    /**
+     * A finished run (shared/runs.js onRun): kept for the meta of the open trip's next closed segment, while recording
+     * is on and a trip is open (RUN.KINDS only, its meta fields only; the ninth pushes the oldest out, one log line a
+     * trip). Never throws, synchronous, writes nothing.
+     */
+    addRun(run) {
+        try {
+            if (this.broken || this.stopped || !this.on || !this.trip) return;
+            if (!run || typeof run !== 'object' || F.RUN.KINDS.indexOf(run.k) < 0) return;
+            // its meta fields only, as the receiver checks them (rec_format cleanRun): a bad one is never written
+            const item = F.cleanRun({ k: run.k, t: run.t, m0: run.m0, m1: run.m1, n: run.n, hz: run.hz, gap: run.gap, q: run.q, mode: run.mode,
+                g0: run.g0 === undefined ? null : run.g0, g1: run.g1 === undefined ? null : run.g1 });
+            if (!item) { this._say('warn', 'rec: a ' + run.k + ' run left out of the meta (not as rec_format RUN wants it)'); return; }
+            const list = Array.isArray(this.trip.runs) ? this.trip.runs : (this.trip.runs = []);
+            list.push(item);
+            if (list.length > F.RUN.MAX_IN_META) {
+                list.shift();
+                if (!this.trip.runsCut) {
+                    this.trip.runsCut = true;
+                    this._say('info', 'rec: more than ' + F.RUN.MAX_IN_META + ' runs for one segment: the oldest left out');
+                }
+            }
+        } catch (e) { this._err('addRun', e); }
+    }
 
     /** After the engines' start: process.versions once, the boot id, the store (when on or used before), the timer. */
     start() {
@@ -669,6 +702,7 @@ class TripRecorder {
             v: F.VERSION, trip: this.trip.id, seq: seg.seq, final: !!final, why, app: this.version, node: process.version, boot: this.boot,
             clock: seg.clock, off_ms: seg.off, tz_min: seg.tz, mono0: seg.mono0, mono1: seg.mono1, rows: seg.lines.length, cols: COLS,
             upd: this.sig.takeUpd(),
+            runs: Array.isArray(this.trip.runs) && this.trip.runs.length ? this.trip.runs.splice(0) : [],
         };
         const body = F.segmentBody(F.KEYS, seg.lines);
         this.trip.segs++;

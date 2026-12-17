@@ -83,6 +83,18 @@ process.on('uncaughtException', (e) => { fileLog('FATAL', 'uncaught: ' + (e && e
 process.on('exit', (code) => fileLog(code ? 'FATAL' : 'INFO', 'exit code ' + code + ' rss=' + Math.round(process.memoryUsage().rss / 1048576) + 'MB'));
 
 /* ---------------- settings (persisted in data/settings.json) ---------------- */
+/**
+ * The app's settings, kept in data/settings.json. Every write (set(), the theme move, the "reset" marks) goes through
+ * Settings.save: settings.json.tmp, fsync, close, rename, so a power cut mid-write leaves the old file or the new one,
+ * never half; a write that fails leaves the file as it was and says so once per new error. settings.json.bak is the
+ * last good copy: written at the start from a good settings.json that differs from it, and after a set() with the same
+ * text, at most once in 10 min. At the start a settings.json that is gone (with a good .bak), or torn (not JSON, empty,
+ * a list, null) comes back from the .bak; a torn one is kept as settings.json.torn; with no good .bak the defaults hold
+ * and the .bak is left alone. restored says what happened (null: nothing): { from: 'bak' | 'none', why: 'missing' |
+ * 'torn', bytes: the torn file's size | null, bakAt: the .bak's time (ms) | null } (the page's developer details).
+ * Self-contained (tools/page_check.js and kit/tools/hu-stub.js take this class from the source): only fs, path,
+ * DATA_DIR, log and the language's own objects.
+ */
 class Settings {
     constructor(schema) {
         this.schema = schema || [];
@@ -92,16 +104,18 @@ class Settings {
         this.file = path.join(DATA_DIR, 'settings.json');
         this.values = {};
         this.listeners = [];
+        this.restored = null;
+        this.bakAt = 0;                  // when set() last wrote the .bak (Date.now())
+        this.saveErr = {};               // file -> the last write error's message (one warning per new one)
         for (const s of this.schema) this.values[s.key] = s.default;
-        try { Object.assign(this.values, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch (e) {}
+        const saved = this._load();      // values from settings.json or its .bak: written back as a saved file is
         // one-time move of saved settings to the new default theme (M Tricolour); later choices are kept
         const th = this.item('theme');
         if (th && this.values._themeV !== 2) {
-            const saved = fs.existsSync(this.file);
             this.values._themeV = 2;            // (a fresh install has the default: the mark is saved with its first setting)
             if (saved) {
                 this.values.theme = th.default;
-                try { fs.writeFileSync(this.file, JSON.stringify(this.values, null, 1)); } catch (e) { /* read-only */ }
+                this._saveMain();
             }
         }
         // a setting with "reset": n in app.json goes back to its default once when n changes
@@ -111,12 +125,127 @@ class Settings {
             const mark = '_reset_' + it.key;
             if (it.reset && this.values[mark] !== it.reset) { this.values[it.key] = it.default; this.values[mark] = it.reset; changed = true; }
         }
-        if (changed && fs.existsSync(this.file)) try { fs.writeFileSync(this.file, JSON.stringify(this.values, null, 1)); } catch (e) { /* read-only */ }
+        if (changed && saved) this._saveMain();
+        // the last good copy: from the good settings.json as it is now on the disk, when the .bak differs
+        if (saved && typeof this.diskText === 'string' && this.diskText !== this.bakText) this._save(this.file + '.bak', this.diskText);
+    }
+
+    /**
+     * Read settings.json (and its .bak when it is gone or torn) into this.values: true when values came from either.
+     * this.diskText: what settings.json holds now (as read or written back), this.bakText: the .bak's.
+     */
+    _load() {
+        const main = Settings.read(this.file), bak = Settings.read(this.file + '.bak');
+        // a write cut short at the last run leaves its .tmp: gone (the file it was for is as it was)
+        ['.tmp', '.bak.tmp', '.torn.tmp'].forEach((x) => { try { fs.unlinkSync(this.file + x); } catch (e) { /* none */ } });
+        this.diskText = main.state === 'ok' ? main.text : null;
+        this.bakText = bak.state === 'ok' ? bak.text : null;
+        if (main.state === 'ok') { Object.assign(this.values, main.value); return true; }
+        if (main.state === 'none' && bak.state !== 'ok') return false;           // a fresh install (or nothing good to go on)
+        const at = bak.state === 'ok' ? Settings.mtime(this.file + '.bak') : null;
+        const when = at === null ? 'unknown' : new Date(at).toISOString();
+        if (main.state === 'torn' && main.raw !== null) this._save(this.file + '.torn', main.raw);
+        if (bak.state !== 'ok') {
+            this.restored = { from: 'none', why: 'torn', bytes: main.bytes, bakAt: null };
+            log.error('settings: settings.json torn (' + (main.bytes === null ? '?' : main.bytes) + ' bytes, not JSON) and no good settings.json.bak: the defaults hold (the torn file kept as settings.json.torn)');
+            return false;
+        }
+        Object.assign(this.values, bak.value);
+        if (this._save(this.file, bak.text)) this.diskText = bak.text;
+        if (main.state === 'none') {
+            this.restored = { from: 'bak', why: 'missing', bytes: null, bakAt: at };
+            log.warn('settings: settings.json missing: restored from settings.json.bak (saved ' + when + ')');
+        } else {
+            this.restored = { from: 'bak', why: 'torn', bytes: main.bytes, bakAt: at };
+            log.error('settings: settings.json torn (' + (main.bytes === null ? '?' : main.bytes) + ' bytes, not JSON): restored from settings.json.bak (saved ' + when + ')');
+        }
+        return true;
+    }
+
+    /**
+     * One settings file: { state: 'ok' | 'none' | 'torn', value, text, raw (its bytes as read, a Buffer), bytes }. Good is
+     * JSON of an object (not a list, not null); gone is 'none'; anything else, an empty file too, is 'torn'.
+     */
+    static read(file) {
+        let raw = null;
+        try { raw = fs.readFileSync(file); } catch (e) {
+            return e && e.code === 'ENOENT' ? { state: 'none', value: null, text: null, raw: null, bytes: null } : { state: 'torn', value: null, text: null, raw: null, bytes: null };
+        }
+        const text = raw.toString('utf8');
+        let value = null;
+        try { value = JSON.parse(text); } catch (e) { value = null; }
+        const ok = !!value && typeof value === 'object' && !Array.isArray(value);
+        return { state: ok ? 'ok' : 'torn', value: ok ? value : null, text, raw, bytes: raw.length };
+    }
+
+    /** A file's modification time (ms), or null. */
+    static mtime(file) {
+        try { const t = fs.statSync(file).mtime.getTime(); return typeof t === 'number' && isFinite(t) ? t : null; } catch (e) { return null; }
+    }
+
+    /** The UTF-8 length of a string. */
+    static bytes(s) {
+        let n = 0;
+        for (let i = 0; i < s.length; i++) {
+            const c = s.charCodeAt(i);
+            if (c < 0x80) n += 1;
+            else if (c < 0x800) n += 2;
+            else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) { n += 4; i++; } else n += 3;
+        }
+        return n;
+    }
+
+    /**
+     * Every write of a settings file: <file>.tmp, written, fsync, close, then renamed over the file. Throws when it did
+     * not happen (the file then is as it was; the .tmp is gone).
+     */
+    static save(file, data) {
+        const tmp = file + '.tmp';
+        let fd = null;
+        try {
+            fd = fs.openSync(tmp, 'w');
+            const want = typeof data === 'string' ? Settings.bytes(data) : data.length;
+            const n = fs.writeSync(fd, data);
+            if (typeof n === 'number' && n !== want) throw new Error('short write (' + n + ' of ' + want + ' bytes)');
+            fs.fsyncSync(fd);
+            fs.closeSync(fd);
+            fd = null;
+            fs.renameSync(tmp, file);
+        } catch (e) {
+            if (fd !== null) { try { fs.closeSync(fd); } catch (x) { /* gone */ } }
+            try { fs.unlinkSync(tmp); } catch (x) { /* none */ }
+            throw e;
+        }
+    }
+
+    /** settings.json with the values now (Settings.save): true when written (this.diskText then holds it). */
+    _saveMain() {
+        const text = JSON.stringify(this.values, null, 1);
+        if (!this._save(this.file, text)) return false;
+        this.diskText = text;
+        return true;
+    }
+
+    /** Settings.save with one warning per new error: true when written. */
+    _save(file, data) {
+        try {
+            Settings.save(file, data);
+            this.saveErr[file] = null;
+            return true;
+        } catch (e) {
+            const m = String(e && e.message || e);
+            if (this.saveErr[file] !== m) { this.saveErr[file] = m; log.warn('settings save: ' + path.basename(file) + ': ' + m); }
+            return false;
+        }
     }
     get(key) { return this.values[key]; }
     set(key, value) {
         this.values[key] = value;
-        try { fs.writeFileSync(this.file, JSON.stringify(this.values, null, 1)); } catch (e) { log.warn('settings save: ' + e); }
+        if (this._saveMain()) {
+            // the last good copy follows, the same text, at most once in 10 min (or after the clock went back)
+            const now = Date.now();
+            if (!(now >= this.bakAt && now - this.bakAt < 600000) && this._save(this.file + '.bak', this.diskText)) { this.bakAt = now; this.bakText = this.diskText; }
+        }
         this.listeners.forEach((fn) => { try { fn(key, value); } catch (e) { log.error(e); } });
     }
     onChange(fn) { this.listeners.push(fn); }

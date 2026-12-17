@@ -12,7 +12,9 @@ kit/              cauliflowermossgrape's MGU App Kit (MIT, kit/LICENSE): runtime
                   tools/ builds it. Changes from upstream: kit/tools/build.py copies the app.json "shared"
                   files (marked "bimmer-lab addition"); the head unit's language (upstream d54fb2c, below);
                   the page hooks hideButton('BTN_SETTINGS'), onBack, openSettings; Cyrillic in the label and
-                  bold atlases (kit/tools/add_glyphs.py); the ru catalog's lines for Cat Clusters
+                  bold atlases (kit/tools/add_glyphs.py); the ru catalog's lines for Cat Clusters; the settings
+                  store's safe writes, settings.json.bak and its restore (0.31.0, runtime/mgu.js Settings,
+                  kit/tools/test_settings.js; tools/hu-stub.js's fresh start removes the .bak too)
 bench/            Mac test bench (fake cluster-render + the kit's stub head unit), see bench/README.md
 server/           the trip recorder's receiver for the owner's own server (Node 24 in Docker, core modules only;
                   server/README.md, server/API.md). It requires ../shared/rec_format.js, the car's segment format;
@@ -23,7 +25,8 @@ tools/            bake_fonts.py re-bakes each target's fonts from tools/fonts-sr
                   hud_fit_check.js checks the HUD layouts at 800x480 and 480x240 (docs/F_SERIES_HUD.md),
                   page_check.js checks the centre-screen page in English and Russian (below),
                   alerts_check.js BMW's warnings in the cluster themes and the «Показать уведомления BMW» demo,
-                  the trip recorder's checks (below) and es2017_check.js (every file the car runs: ES2017, Node 8)
+                  the trip recorder's checks (below), runs_check.js and sig_check.js (the run timer and the
+                  signal probe, below) and es2017_check.js (every file the car runs: ES2017, Node 8)
 scripts/          deploy.sh pushes layout files to the car over SSH
 docs/images/      the screenshots and GIFs in the READMEs, taken from the bench
 mgu-repo.json     tells the Store how to build the apps
@@ -127,11 +130,41 @@ node tools/rec_e2e_check.js      # a 3-minute drive from the car's signals to th
 node tools/es2017_check.js       # every file the car runs: compiles, ES2017 syntax only, no call newer than Node 8
 ```
 
-The car-side checks (rec_check, upload_check, rec_e2e_check, test_pki) are themselves ES2017 and Node 8, meant to run
-under `node:8.16.2` too: without openssl there, make the certificates elsewhere with `node tools/lib/test_pki.js --out
-DIR` and set `TEST_PKI_DIR=DIR`; rec_e2e_check then runs the receiver in a child process of `RECV_NODE` (a Node 20+
-binary). The receiver itself is `node server/receiver.js` with the settings of `server/.env.example`; `server/.env`
-and `server/data/` are gitignored.
+The car-side checks (rec_check, upload_check, rec_e2e_check, test_pki; since 0.31.0 also runs_check, sig_check and
+kit/tools/test_settings) are themselves ES2017 and Node 8, meant to run under `node:8.16.2` too: without openssl
+there, make the certificates elsewhere with `node tools/lib/test_pki.js --out DIR` and set `TEST_PKI_DIR=DIR`;
+rec_e2e_check then runs the receiver in a child process of `RECV_NODE` (a Node 20+ binary). The receiver itself is
+`node server/receiver.js` with the settings of `server/.env.example`; `server/.env` and `server/data/` are gitignored.
+
+## The run timer and the signal probe (0.31.0)
+
+Both are made once for the process in `apps/cat_clusters/main.js` `startEngines`, in the engines' synchronous pass, so
+their fields join the one subscription per interface (`shared/signal_hub.js`); a module that fails to load or start is
+left out and never stops the engines.
+
+- `shared/runs.js` (Runs): 0-100 and 80-120 on the car's own speed samples, stamped by `process.hrtime` as they
+  arrive. The rules it shares with the receiver are `shared/rec_format.js` `RUN` (frozen); the car's own constants are
+  at its top. Both engines get it as `ctx.runs` (the Drag theme's tokens, `{{runCard}}`, the warnings box's own note
+  through `bmw_alerts.js` `own`, the HUD's `"showWhen": "runCard"` / `"!runCard"` and `"runTone"`); main.js gives it
+  `conditions` (the cluster engine's drive mode, program, gear, outside and oil temperature) and hands every finished
+  run to the trip recorder (`recorder.addRun` -> the segment's `meta.runs`). Its bests are `data/runs.json`.
+- `shared/sig_probe.js` (SigProbe) with `shared/lazy_watch.js` (LazyWatch): a field is watched only when
+  `hub.loadConfig(iface)` has it. The new `_optional` interfaces (Light, VehicleStabilizationManagement) are watched
+  15 s after `start()` and after every watch the hub began has settled, with the breaker `data/.sig-newwatch` (the app
+  version) written before they are queued and removed once they settle: an init that never ends is left out on the
+  next starts until the page's «Проверить снова» or another version; a breaker that cannot be written keeps them out
+  of that start too. The engines hand it their drives (`hud.js`
+  `_trip` -> `onDrive`); the page's developer details show `rows()` in the «Сигналы» tab. Its log lines start with
+  `sig ` (the list and the limits in its header: a few lines per field, 64 KB of event lines a process, 800 bytes a
+  minute).
+
+```sh
+node tools/runs_check.js         # the timer on synthetic drives (rates, bursts, silences, the dead zone, lost first
+                                 # samples, sleeps, the wall clock moved)
+node tools/sig_check.js          # every sig line and limit, the lazy group and its breaker; I3 / I6: main.js itself
+                                 # with both engines, the timer and the probe on a 23-minute test drive
+node kit/tools/test_settings.js  # the kit's settings store: torn, empty and missing files, a full disk, the write order
+```
 
 ## Layouts
 

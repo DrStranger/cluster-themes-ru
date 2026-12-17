@@ -54,8 +54,19 @@
  *      and before 10 min of driving, 8 s, red or amber by the shortfall, its words (the box's fonts and sizes are checked
  *      in 9 with the rest); not for a cold tyre, nor without a target; behind a BMW warning and both demos (it waits for
  *      them); in psi with the units on us. The words are in 9's lists.
+ *  13. (0.31.0) The run card (shared/runs.js, the box's own level before the tyres'): a real timer fed one launch: the
+ *      0-100's card at its finish, the 80-120's replacing it, 6 s, gone; a quicker one: «Рекорд в SPORT · было ...» with
+ *      the box's u_line and u_head in the new best's literal green; behind a BMW warning and both demos, before the
+ *      tyres' (the literal amber back with them); none with «Предупреждения BMW» off; in every cluster theme every amber
+ *      box green for a new best, for another run the theme's line and a light header far from that green and from the
+ *      amber (the head role is amber in Track, green in Retro 80s), the literal amber after; no layer more. Its
+ *      words (every kind, mode and ending) are in 9's lists.
  *  I3 (0.30.0 integration): the tyre card on two real drives (vehicle_state.js DriveSpan on the car's rpm and speed, an
  *      8 h sleep between them): once on each, after its first minute of driving, never twice in one.
+ *  I4 (0.31.0 integration): the run card and the tyre card in one drive, on a real timer (shared/runs.js): the tyres'
+ *      due while the run card shows waits for it (hud.js _tyreTick holds it), then shows whole (8 s) in the literal
+ *      amber again; a real BMW warning over a run card with the tyres due: neither shows under it, the box's own colours,
+ *      and after it the tyres' card whole.
  *
  * Node 8 or later, no dependencies. Nothing of the repo is written.
  */
@@ -72,6 +83,8 @@ const SHARED = SHARED_ARG >= 0 ? path.resolve(ARGS[SHARED_ARG + 1]) : path.join(
 const T = require('./page_check.js')._;
 const clock = T.clock;
 const BmwAlerts = require(path.join(SHARED, 'bmw_alerts.js'));
+const Runs = require(path.join(SHARED, 'runs.js'));
+const { color } = require(path.join(SHARED, 'hud_themes.js'));
 const AlertsDemo = require(path.join(SHARED, 'alerts_demo.js'));
 const visible = require(path.join(SHARED, 'visible.js'));
 const APP_JSON = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'app.json'), 'utf8'));
@@ -580,7 +593,19 @@ function textsShown() {
     const heads = ['ОПАСНОСТЬ СТОЛКНОВЕНИЯ', 'ВНИМАНИЕ', 'АССИСТЕНТ ВОЖДЕНИЯ', 'CHECK CONTROL', 'ШИНЫ'];
     const subs = ['Тормозите', 'Подробности в iDrive: Мой автомобиль · ещё 2', '№65533 · ещё 2', 'Передняя правая: 2,1 из 2,5 бар', 'Передняя правая: 30 из 36 psi',
         'Передняя правая: 5,8 из 6,0 бар'].concat(AlertsDemo.STEPS.map((s) => s.note.sub));
+    // 0.31.0: the run card's (runs.js noteRu), every kind, bucket and ending, the widest times that still get a card
+    runNotes().forEach((n) => { [[titles, n.title], [heads, n.head], [subs, n.sub]].forEach((p) => { if (p[0].indexOf(p[1]) < 0) p[0].push(p[1]); }); });
     return { titles, heads, subs };
+}
+/** Every run card the box can show (runs.js noteRu): each kind, bucket and ending, with times and bests of every width. */
+function runNotes() {
+    const out = [];
+    ['0-100', '80-120', '0-60mph'].forEach((k) => ['sport', 'comfort', 'eco', 'other'].forEach((bucket) => {
+        [4.93, 9.99, Runs.CARD_MAX_S[k]].forEach((t) => [['new', 'ok', 12.0], ['first', 'ok', null], ['no', 'ok', 12.0], ['no', 'low', null]].forEach((e) => {
+            out.push(Runs.noteRu({ k, t, best: e[0], q: e[1], prev: e[2], bucket }));
+        }));
+    }));
+    return out;
 }
 // the rev scales a block must leave clear: drawn in their whole rect, or along an arc / a blade (sampled below); the
 // composite dashboards (M, Sport, Vector, M view) draw theirs inside one full-screen layer: those are seen on screenshots
@@ -869,6 +894,172 @@ async function tyreCard() {
     tk.stop();
 }
 
+/* ---------------- 13. the run card ---------------- */
+/** A stand-in timer whose card a check sets (hud.js asks card() and the class's noteRu). */
+class FakeRuns {
+    constructor() { this.c = null; }
+    card() { return this.c; }
+}
+FakeRuns.noteRu = Runs.noteRu;
+FakeRuns.hudText = Runs.hudText;
+const rgbaOf = (c) => [c[0] / 255, c[1] / 255, c[2] / 255, (c[3] === undefined ? 255 : c[3]) / 255].join(' ');
+/** The u_line / u_head every amber box of what the cluster shows was sent last: [{ id, line, head }]. */
+function amberTones(c) {
+    const out = [];
+    c.widgets.forEach((x) => {
+        if (x.w.type !== 'box' || x.sheet || [].concat(x.w.showWhen || []).indexOf('alertAmber') < 0 || !x.c || !x.ref) return;
+        const l = x.c.layers.get(x.ref), u = (l && l.uniforms) || {};
+        out.push({ id: x.w.id, line: u['0:u_line'] && u['0:u_line'].v, head: u['0:u_head'] && u['0:u_head'].v, w: x.w });
+    });
+    return out;
+}
+/** A uniform's "r g b a" (0-1) as [r, g, b] 0-255. */
+const rgbOfU = (u) => String(u || '').split(' ').slice(0, 3).map((x) => Math.round(Number(x) * 255));
+const apart = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+/**
+ * A run card's header that is no new best: light (the ink head text reads on it) and far (100 and more in RGB) from the
+ * new best's green and from the box's own head (BMW's warnings, the tyres: the literal amber). The theme's head role is
+ * neither in every theme: amber in Track, green in Retro 80s (0.31.0 review L-1, O-4).
+ */
+function runHeadOk(c, b) {
+    const h = rgbOfU(b.head), green = require(path.join(SHARED, 'hud_themes.js')).VERDICT['SPOT ON'];
+    const own = color(c.theme, b.w.headColor || 'head');
+    return h.length === 3 && 0.299 * h[0] + 0.587 * h[1] + 0.114 * h[2] >= 150 && apart(h, green) >= 100 && apart(h, own) >= 100;
+}
+/**
+ * Every amber box in the tone: 'record' (the green), 'run' (the theme's line, a neutral light header: runHeadOk), ''
+ * (the layout's own colours).
+ */
+function tonesAre(c, tone) {
+    const g = rgbaOf(require(path.join(SHARED, 'hud_themes.js')).VERDICT['SPOT ON']);
+    const list = amberTones(c);
+    return list.length > 0 && list.every((b) => {
+        if (tone === 'run') return b.line === rgbaOf(color(c.theme, 'line')) && runHeadOk(c, b);
+        const want = tone === 'record' ? [g, g] : [rgbaOf(color(c.theme, b.w.line || 'line')), rgbaOf(color(c.theme, b.w.headColor || 'head'))];
+        return b.line === want[0] && b.head === want[1];
+    });
+}
+async function runCard() {
+    // a real timer, fed one launch (standing, 0.5 g to 60, 0.4 g to 125) through its sample(): the cards in the box
+    const w = await T.makeWorld({ name: 'run card', lang: 'ru', values: { c_byMode: false } });
+    await settle(1100);
+    const c = engOf(w, 'cluster');
+    const quiet = { info() {}, warn() {}, error(m) { console.log('info runs error: ' + m); } };
+    const runs = new Runs({ settings: w.store, log: quiet, mono: () => clock.now() });
+    runs.conditions = () => ({ mode: 'sport', gear: 1 });
+    c.runs = runs;
+    const tk = ticking(c);
+    const feed = (kmh) => runs.sample({ speedVehicleCentreOfGravity: Math.round(kmh * 64) }, clock.now());
+    const seen = [];
+    const launch = async (g1, g2) => {
+        for (let i = 0; i < 15; i++) { feed(0); await settle(100); }
+        const t0 = clock.now();
+        const v1 = g1 * 35.30394, v2 = g2 * 35.30394, k = 60 / v1 * 1000;
+        for (let i = 0; i < 160; i++) {
+            const t = clock.now() - t0, v = t < k ? t / 1000 * v1 : Math.min(125, 60 + (t - k) / 1000 * v2);
+            feed(v);
+            await settle(100);
+            const d = drawn(c), last = seen[seen.length - 1];
+            const key = d.box ? d.head + ' | ' + d.title + ' | ' + d.sub : '';
+            if (!last || last.key !== key) seen.push({ key, at: clock.now(), tones: d.box ? ['record', 'run', ''].filter((x) => tonesAre(c, x)) : [] });
+        }
+        for (let i = 0; i < 10; i++) { feed(Math.max(0, 125 - i * 15)); await settle(100); }
+        feed(0);
+    };
+    const counts0 = J(c._layerRefs().map((r) => r.ci).reduce((m, k) => { m[k] = (m[k] || 0) + 1; return m; }, {}));
+    await launch(0.45, 0.35);
+    const shown = seen.filter((x) => x.key);
+    const c100 = shown[0], c120 = shown[1], gone = seen.find((x, i) => i > 0 && !x.key && seen[i - 1].key === (c120 && c120.key));
+    ok(shown.length === 2 && /^РАЗГОН 0-100 \| \d,\d\d с \| Первый замер в SPORT$/.test(c100.key) && /^РАЗГОН 80-120 \| \d,\d\d с \| Первый замер в SPORT$/.test(c120.key) &&
+        c120.at - c100.at > 1000 && c120.at - c100.at < 2500 && gone && Math.abs(gone.at - c120.at - Runs.CARD_MS) <= 200 && J(c100.tones) === J(['run']) && J(c120.tones) === J(['run']),
+        '13 one launch: «РАЗГОН 0-100» / «N,NN с» / «Первый замер в SPORT», replaced by the 80-120\'s at its finish, 6 s, then gone; the theme\'s line and a neutral header on the amber box',
+        J(seen.map((x) => [x.key, x.at - seen[0].at, x.tones])));
+    const counts1 = J(c._layerRefs().map((r) => r.ci).reduce((m, k) => { m[k] = (m[k] || 0) + 1; return m; }, {}));
+    seen.length = 0;
+    await launch(0.5, 0.4);
+    const rec = seen.filter((x) => x.key)[0];
+    ok(rec && /^РАЗГОН 0-100 \| \d,\d\d с \| Рекорд в SPORT · было \d,\d\d с$/.test(rec.key) && J(rec.tones) === J(['record']),
+        '13 a quicker one: «Рекорд в SPORT · было N,NN с», the amber box\'s u_line and u_head in the new best\'s literal green', J(rec));
+    await settle(8000);
+    ok(drawn(c).box === false && tonesAre(c, '') && counts0 === counts1 && counts1 === J(c._layerRefs().map((r) => r.ci).reduce((m, k) => { m[k] = (m[k] || 0) + 1; return m; }, {})),
+        '13 after the card: the box hidden, its own literal amber again; no layer more on any connection (' + counts1 + ')', J(amberTones(c).map((b) => [b.id, b.line])));
+    tk.stop();
+    // the order: BMW's, the demos', ours, then the tyres'
+    const fake = new FakeRuns();
+    c.runs = fake;
+    const tk2 = ticking(c);
+    const note = (best) => ({ k: '0-100', t: 4.93, q: 'ok', best, prev: best === 'first' ? null : 5.02, bucket: 'sport', mode: 'sport' });
+    fake.c = note('new');
+    c.alerts.cc(ccMsg(40));
+    await settle(2500);
+    const bmw = drawn(c);
+    c.alerts.cc(ccMsg(0));
+    await settle(3500);
+    const after = drawn(c);
+    ok(bmw.head === 'CHECK CONTROL' && after.head === 'РАЗГОН 0-100' && after.sub === 'Рекорд в SPORT · было 5,02 с' && tonesAre(c, 'record'),
+        '13 a BMW warning first: the run card waits behind it (and is the green one after)', J([bmw, after]));
+    const plays = c.playDemo();
+    await settle(2500);
+    const inDemo = drawn(c);
+    c.stopDemo();
+    await settle(1500);
+    const ad = c.playAlertsDemo(0);
+    await settle(2500);
+    const inAd = drawn(c);
+    c.stopAlertsDemo();
+    await settle(1500);
+    ok(plays && inDemo.head !== 'РАЗГОН 0-100' && ad && inAd.head !== 'РАЗГОН 0-100' && inAd.box && drawn(c).head === 'РАЗГОН 0-100',
+        '13 the drive demo (its DEMO tag) and the BMW warnings demo: no run card while they play; after them, the card', J([plays, inDemo.head, ad, inAd.head, drawn(c).head]));
+    // the tyre card due at the same time: ours first, then the tyres' in the literal amber
+    ['FL', 'FR', 'RL', 'RR'].forEach((k) => { c.tyres.p[k] = 2.5; c.tyres.tgt[k] = 2.5; c.tyres.t[k] = 20; });
+    c.tyres.p.FR = 2.3;
+    c.driveSeq = 41; c.tripMs = 61000;
+    fake.c = note('first');
+    await settle(1500);
+    const both = drawn(c), bothTone = tonesAre(c, 'run');
+    fake.c = null;
+    await settle(1100);
+    const tyre = drawn(c);
+    ok(both.head === 'РАЗГОН 0-100' && both.sub === 'Первый замер в SPORT' && bothTone && tyre.head === 'ШИНЫ' && tonesAre(c, ''),
+        '13 the tyre card due too: the run card first (the theme\'s line, a neutral header), then the tyres\' in the box\'s own amber', J([both, tyre]));
+    await settle(9000);
+    w.store.set('c_bmwAlerts', false);
+    fake.c = note('new');
+    await settle(1100);
+    ok(!drawn(c).box && c.alerts.now() === null, '13 «Предупреждения BMW» off: no run card in the theme (one box, one switch)', J(drawn(c)));
+    w.store.set('c_bmwAlerts', true);
+    await settle(600);
+    tk2.stop();
+    // every cluster theme: green for a new best, the theme's line and a neutral light header for another run (never the
+    // green nor the box's amber), the literal colours after
+    const opts = (APP_JSON.settings.find((x) => x.key === 'c_hudLayout') || {}).options || [];
+    const names = opts.map((o) => o[0]).filter((n) => ['off', 'grid', 'mapcal', 'wincal'].indexOf(n) < 0);
+    const bad = [];
+    for (const name of names) {
+        w.store.set('c_hudLayout', name);
+        await settle(400);
+        if (c.activeName !== name) { bad.push(name + ': not drawn'); continue; }
+        const layers0 = c._layerRefs().length;
+        const tk3 = ticking(c);
+        fake.c = note('new'); await settle(200);
+        const g = tonesAre(c, 'record'), n = amberTones(c).length;
+        fake.c = note('no'); await settle(200);
+        const r = tonesAre(c, 'run');
+        fake.c = null; await settle(200);
+        const l = tonesAre(c, '');
+        tk3.stop();
+        if (!g || !r || !l || c._layerRefs().length !== layers0) bad.push(name + ' ' + J({ boxes: n, green: g, roles: r, literal: l, layers: [layers0, c._layerRefs().length] }));
+    }
+    ok(names.length >= 13 && !bad.length, '13 every cluster theme (' + names.length + '): each amber box green for a new best; for another run the theme\'s line and a light header far from that green and from the amber; its literal colours after; no layer more',
+        bad.join('; '));
+    const tr = c.text, wide = (list, font) => Math.max.apply(null, list.map((s) => Math.ceil(tr.measure(s, font, 0))));
+    w.store.set('c_hudLayout', 'track');
+    await settle(400);
+    const sub = c.shown.find((x) => /\{\{alertSub\}\}/.test(String(x.text || ''))), head = c.shown.find((x) => /\{\{alertHead\}\}/.test(String(x.text || '')));
+    const notes = runNotes();
+    if (sub && head) info('13 Track: the run card\'s longest sub ' + wide(notes.map((n) => n.sub), sub.font) + ' px of ' + sub.w + ', head ' + wide(notes.map((n) => n.head), head.font) + ' px of ' + head.w);
+}
+
 /* ---------------- 10. words ---------------- */
 function words() {
     const LATIN_OK = /CHECK CONTROL|BMW|iDrive/g;
@@ -942,6 +1133,68 @@ async function tyreCardDrives() {
     tk.stop();
 }
 
+/* ---------------- I4. the run card and the tyre card in one drive ---------------- */
+async function runThenTyres() {
+    const w = await T.makeWorld({ name: 'I4 run card and tyres', lang: 'ru', values: { c_byMode: false } });
+    await settle(1100);
+    const c = engOf(w, 'cluster');
+    const quiet = { info() {}, warn() {}, error(m) { console.log('info runs error: ' + m); } };
+    const runs = new Runs({ settings: w.store, log: quiet, mono: () => clock.now() });
+    runs.conditions = () => ({ mode: 'sport', gear: 1 });
+    c.runs = runs;
+    const tk = ticking(c);
+    const feed = (kmh) => runs.sample({ speedVehicleCentreOfGravity: Math.round(kmh * 64) }, clock.now());
+    const key = () => { const d = drawn(c); return d.box ? d.head + ' | ' + d.sub : ''; };
+    const tone = () => ['record', 'run', ''].filter((x) => tonesAre(c, x)).join('/');
+    // what the box shows, as it changes: [key, at, tone]
+    const trace = [];
+    const look = () => { const k = key(), last = trace[trace.length - 1]; if (!last || last.k !== k) trace.push({ k, at: clock.now(), tone: tone() }); };
+    const tyresLow = (seq) => {
+        ['FL', 'FR', 'RL', 'RR'].forEach((k) => { c.tyres.p[k] = 2.5; c.tyres.tgt[k] = 2.5; c.tyres.t[k] = 20; });
+        c.tyres.p.FR = 2.3;
+        c.driveSeq = seq; c.tripMs = 61000;
+    };
+    // a launch from standing to 105 km/h at 0.5 g; the tyres fall due once the run card shows
+    const launch = async (onCard) => {
+        for (let i = 0; i < 15; i++) { feed(0); await settle(100); }
+        const t0 = clock.now();
+        let fired = false;
+        for (let i = 0; i < 80; i++) {
+            feed(Math.min(105, (clock.now() - t0) / 1000 * 0.5 * 35.30394));
+            await settle(100);
+            look();
+            if (!fired && /^РАЗГОН 0-100/.test(key())) { fired = true; onCard(); }
+        }
+        return fired;
+    };
+    // 1. the tyres due while the run card shows: they wait, then show whole in the literal amber
+    const on1 = await launch(() => tyresLow(51));
+    for (let i = 0; i < 160; i++) { feed(105); await settle(100); look(); }
+    const run1 = trace.find((x) => /^РАЗГОН 0-100/.test(x.k)), i1 = trace.indexOf(run1);
+    const tyre1 = trace.slice(i1 + 1).find((x) => /^ШИНЫ/.test(x.k)), it = trace.indexOf(tyre1), after1 = trace[it + 1];
+    const runMs = tyre1 ? tyre1.at - run1.at : -1, tyreMs = tyre1 && after1 ? after1.at - tyre1.at : -1;
+    ok(on1 && run1 && run1.tone === 'run' && tyre1 && trace.slice(i1 + 1, it).every((x) => !x.k || /^РАЗГОН/.test(x.k)) && runMs >= Runs.CARD_MS - 200 && runMs <= Runs.CARD_MS + 1200 &&
+        tyre1.tone === '' && tyreMs >= 7800 && tyreMs <= 8300 && after1 && after1.k === '',
+        'I4 one drive: the run card (6 s, the theme\'s line, a neutral header), the tyres\' due under it waits, then shows whole (8 s) in the box\'s own amber',
+        J(trace.map((x) => [x.k, x.at - (run1 ? run1.at : 0), x.tone])));
+    // 2. a real BMW warning over a run card with the tyres due: it covers both; after it, the tyres' card whole
+    trace.length = 0;
+    const on2 = await launch(() => { tyresLow(52); c.alerts.cc(ccMsg(40)); });
+    for (let i = 0; i < 60; i++) { feed(105); await settle(100); look(); }
+    const under = trace.slice(trace.findIndex((x) => /^CHECK CONTROL/.test(x.k)));
+    const bmwOnly = under.length > 0 && under.every((x) => /^CHECK CONTROL/.test(x.k) && x.tone === '');
+    c.alerts.cc(ccMsg(0));
+    trace.length = 0;
+    for (let i = 0; i < 120; i++) { feed(105); await settle(100); look(); }
+    const tyre2 = trace.find((x) => /^ШИНЫ/.test(x.k)), after2 = trace[trace.indexOf(tyre2) + 1];
+    const tyreMs2 = tyre2 && after2 ? after2.at - tyre2.at : -1;
+    ok(on2 && bmwOnly && tyre2 && tyre2.tone === '' && tyreMs2 >= 7800 && tyreMs2 <= 8300 && !trace.some((x) => /^РАЗГОН/.test(x.k)),
+        'I4 a BMW warning over the run card with the tyres due: only the warning, the box\'s own colours; after it, the tyres\' card whole (8 s), the run card over by then',
+        J({ under: under.map((x) => [x.k, x.tone]).slice(0, 3), after: trace.map((x) => [x.k, x.tone, x.at - trace[0].at]) }));
+    tk.stop();
+    runs.stop();
+}
+
 async function main() {
     const t0 = Date.now();
     table();
@@ -954,6 +1207,8 @@ async function main() {
     await mapDimThemes();
     await tyreCard();
     await tyreCardDrives();
+    await runCard();
+    await runThenTyres();
     console.log('\n' + passed + ' ok, ' + failed + ' failed');
     void t0;
     process.exit(failed ? 1 : 0);

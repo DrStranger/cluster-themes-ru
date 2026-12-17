@@ -20,6 +20,10 @@
  *      box tall enough, the longest arrival in its width as drawn ("dropTail": whole parts from the end, ARRIVE and the
  *      hour never cut, also 12 h with two-digit hours and 4-digit km), clear of the clock, the oil and the nav, inside the window less
  *      6 px and 6 px off BMW's items, at most 8 layers a connection with the DEMO tag with it and with the directions off.
+ *   2c. (0.31.0) Daily 480x240's run card (run_card, {{runCard}}: shared/runs.js hudText): in the arrival's place, only
+ *      while a card shows ("showWhen" runCard, the arrival "!runCard"), label@15 with spacing 1, right, "runTone"; the
+ *      longest line of every kind, time (the slowest that still gets a card) and ending in its 200 px, every character in
+ *      the font, clear of every other text that can show with it, at most 8 layers a connection with the DEMO tag.
  *   4. Units: the client's parseTargets, derived fonts (glyph set, cell height, tabular digits), a baked file winning,
  *      capHeight / minPx, the palette's ink, the proportional geometry, the fit moving a stacked label and value apart
  *      and growing a small nav, a nav's "nearOnly" asking the directions with near.
@@ -326,13 +330,54 @@ function etaRow() {
         'daily@480x240 eta: the longest arrivals in ' + ew.w + ' px as drawn (' + widths.join(' / ') + '), ARRIVE and the whole hour kept ("dropTail"), every character in ' + ew.font,
         drawn.join(' | '));
     const pairs = hudFit.overlaps(raw.widgets).filter((pr) => pr.indexOf(ew.id) >= 0);
-    ok(!pairs.length && !(raw.widgets || []).some((w) => w !== ew && w.type === 'text' && !(w.toggle && !toggleOn(w.toggle)) && hit(ew, [w.x, w.y, w.x + w.w, w.y + w.h])),
+    ok(!pairs.length && !(raw.widgets || []).some((w) => w !== ew && w.type === 'text' && !(w.toggle && !toggleOn(w.toggle)) && !hudFit.apart(ew, w) && hit(ew, [w.x, w.y, w.x + w.w, w.y + w.h])),
         'daily@480x240 eta: clear of every other text (the clock, the oil, the greeting)', JSON.stringify(pairs));
     const b = budget(raw, F40, true);
     const off = JSON.parse(JSON.stringify(raw));
     off.widgets = off.widgets.filter((w) => w.toggle !== '!navDirections=off');
     const b2 = budget(off, F40, true);
     ok(b.most <= BUDGET && b2.most <= BUDGET, 'daily@480x240 with the arrival: at most ' + BUDGET + ' layers a connection with the DEMO tag (' + b.counts.join(' + ') + '; directions off ' + b2.counts.join(' + ') + ')');
+}
+
+/* ---------------- 2c. Daily 480x240's run card (0.31.0) ---------------- */
+
+function runCardRow() {
+    console.log('# 2c. Daily 480x240: the run card in the arrival\'s place');
+    const raw = readJson(path.join(builtinDir, 'daily@480x240.json'));
+    const rc = (raw.widgets || []).find((w) => w.id === 'run_card'), ew = (raw.widgets || []).find((w) => w.text === '{{eta}}');
+    if (!ok(!!rc && !!ew, 'daily@480x240: a run_card text and the arrival')) return;
+    ok(rc.type === 'text' && rc.text === '{{runCard}}' && JSON.stringify([rc.x, rc.y, rc.w, rc.h]) === JSON.stringify([236, 96, 200, 20]) &&
+        JSON.stringify([ew.x, ew.y, ew.w, ew.h]) === JSON.stringify([rc.x, rc.y, rc.w, rc.h]) && rc.font === 'label@15' && rc.spacing === 1 &&
+        rc.align === 'right' && rc.class === 'overlay' && rc.color === 'fg' && rc.runTone === true && rc.showWhen === 'runCard' && !rc.toggle,
+        'daily@480x240 run_card: {{runCard}} at 236,96 200x20 (the arrival\'s place), label@15, spacing 1, right, overlay, fg, "runTone", only while a card shows, whatever the directions',
+        JSON.stringify(rc));
+    ok(ew.showWhen === '!runCard' && hudFit.apart(rc, ew), 'daily@480x240 eta: "showWhen" "!runCard" (never drawn with the card)', JSON.stringify(ew.showWhen));
+    // the longest line: every kind, every time from the quickest believable to the slowest that still gets a card, each ending
+    const Runs = require(path.join(SHARED, 'runs.js'));
+    const meas = (t) => text.measure(t, rc.font, rc.spacing || 0), g = text.loadFont(rc.font).metrics.glyphs;
+    let worst = { w: 0, s: '' };
+    const lack = {};
+    ['0-100', '80-120', '0-60mph'].forEach((k) => {
+        for (let i = 150; i <= Math.round(Runs.CARD_MAX_S[k] * 100); i++) {
+            const t = i / 100;
+            [{ best: 'new', prev: t + 0.5 }, { best: 'first' }, { best: 'no', prev: t }, { best: 'no', prev: Runs.CARD_MAX_S[k] }, { q: 'low', best: 'no' }].forEach((e) => {
+                const s = Runs.hudText(Object.assign({ k, t, q: 'ok', prev: null }, e));
+                s.split('').forEach((ch) => { if (ch !== ' ' && !g[ch]) lack[ch] = true; });
+                const w = Math.ceil(meas(s));
+                if (w > worst.w) worst = { w, s };
+            });
+        }
+    });
+    const ex = ['0-100 4.93 \u00b7 NEW BEST', '80-120 12.3 \u00b7 BEST 12.3', '0-60 4.93 \u00b7 FIRST', '0-100 4.93 \u00b7 LOW RATE'];
+    const got = [Runs.hudText({ k: '0-100', t: 4.93, q: 'ok', best: 'new', prev: 5.02 }), Runs.hudText({ k: '80-120', t: 12.3, q: 'ok', best: 'no', prev: 12.3 }),
+        Runs.hudText({ k: '0-60mph', t: 4.93, q: 'ok', best: 'first', prev: null }), Runs.hudText({ k: '0-100', t: 4.93, q: 'low', best: 'no', prev: 4.81 })];
+    ok(JSON.stringify(got) === JSON.stringify(ex), 'daily@480x240 run_card: the words (NEW BEST, BEST 12.3 from 10 s with one decimal, FIRST, LOW RATE; 0-60 on us)', got.join(' | '));
+    ok(worst.w <= rc.w && !Object.keys(lack).length, 'daily@480x240 run_card: the longest line ' + worst.w + ' px of ' + rc.w + ' («' + worst.s + '»), every character in ' + rc.font,
+        Object.keys(lack).join(''));
+    const others = (raw.widgets || []).filter((w) => w !== rc && w.type === 'text' && !(w.toggle && !toggleOn(w.toggle)) && !hudFit.apart(rc, w) && hit(rc, [w.x, w.y, w.x + w.w, w.y + w.h]));
+    ok(!others.length && !hudFit.overlaps(raw.widgets).some((pr) => pr.indexOf(rc.id) >= 0), 'daily@480x240 run_card: clear of every text that can show with it', others.map((w) => w.id).join(', '));
+    const b = budget(raw, F40, true);
+    ok(b.most <= BUDGET, 'daily@480x240 with the run card: at most ' + BUDGET + ' layers a connection with the DEMO tag (' + b.counts.join(' + ') + ')');
 }
 
 /* ---------------- 3. the fit ---------------- */
@@ -453,6 +498,7 @@ try {
     designPath();
     handMade();
     etaRow();
+    runCardRow();
     fitFallback();
     units();
 } catch (e) { crashed = e; }

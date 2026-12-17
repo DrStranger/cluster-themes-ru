@@ -29,6 +29,11 @@
  *      {{time}} is "--:--" and {{ampm}} empty (never the head unit's UTC as local), the date UTC's; with the car's +60
  *      the local time and date (over midnight), 12 h with AM / PM; the night colours' place from the clock; every
  *      font a {{time}} widget uses (every layout, both displays) has "-" and ":".
+ *   6. (0.31.0) The run timer on the real engines (shared/runs.js as ctx.runs, on the engine's own stand-in hub): R17 the
+ *      Drag theme READY after 1 s standing, GO with the running clock (1 decimal), DONE with the time (2 decimals),
+ *      {{runBest}}, the peak boost back to none at the start; without ctx.runs 0.00, -.-- and nothing, no exception. The
+ *      HUD's Daily 480x240: the run card in the arrival's place (FIRST, then NEW BEST in the literal green) for 6 s, the
+ *      arrival back after. R20 the demo data and the drive demo: the timer never sees a sample.
  * It loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel is
  * apps/cat_clusters/panel), as tools/page_check.js does; data goes to a temporary folder. Node 8 or later.
  */
@@ -143,6 +148,7 @@ const near = (a, b, e) => Math.abs(a - b) <= (e || 1e-9);
 
 const HudApp = require(path.join(SHARED, 'hud.js'));
 const Car = require(path.join(KIT, 'car.js'));
+const VERDICT_GREEN = String(require(path.join(SHARED, 'hud_themes.js')).VERDICT['SPOT ON']);   // a new best's literal green
 const S = HudApp.SPEED, lead = (i, r) => HudApp.speedLead(i, r, 100);   // the lead as it would be, 100 ms ahead
 {
     ok(S.SPEED_LEAD_MS === 0 && HudApp.speedLead({ v: 60, age: 20, a: 18, gapMs: 100 }, false) === 0,
@@ -264,7 +270,9 @@ async function engine(values, extra) {
     const logs = [];
     const log = {};
     ['info', 'warn', 'error', 'debug'].forEach((l) => { log[l] = (...a) => { logs.push(l + ' ' + a.join(' ')); if (l === 'error') problems.push(a.join(' ')); }; });
-    const hud = new HudApp({ log, settings, signals, spec: Object.assign({}, APP_JSON, { id: e.hello, config }), dataDir: dir, clock: (extra && extra.clock) || null });
+    // { runs: true }: the process's run timer (shared/runs.js) on this engine's hub, as main.js hands it (ctx.runs)
+    const runs = extra && extra.runs ? new (require(path.join(SHARED, 'runs.js')))({ hub: signals, settings: store, dataDir: dir, log }) : null;
+    const hud = new HudApp({ log, settings, signals, spec: Object.assign({}, APP_JSON, { id: e.hello, config }), dataDir: dir, clock: (extra && extra.clock) || null, runs });
     if (hud.drive) hud.drive.uptime = fakeUptime;       // THIS TRIP's sleep watch: this clock's /proc/uptime
     hud.start();
     await clock.tick(500);
@@ -274,7 +282,7 @@ async function engine(values, extra) {
         blit0.call(this, x, buf);
         if (x.w.id === 'speed_hero') paints.push({ t: now, s: String(x.last).split('|')[0], bytes: x.lastBytes });
     };
-    return { hud, store, signals, logs, paints, stop: () => hud.stop() };
+    return { hud, store, signals, logs, paints, runs, stop: () => { hud.stop(); if (runs) runs.stop(); } };
 }
 
 const raw = (kmh) => Math.round(kmh / 0.015625);
@@ -595,6 +603,78 @@ async function drive(E, n, fn, opts) {
         });
         ok(n >= 10 && !lack.length, 'clock: every font of the ' + n + ' {{time}} widgets has "-" and ":" (the "--:--" draws)', lack.join(', '));
         N0.stop(); C.stop();
+    }
+
+    /* ---------------- 6. the run timer on the real engines (0.31.0) ---------------- */
+    {
+        // R17: the Drag theme with ctx.runs
+        const D = await engine({ c_hudLayout: 'drag' }, { runs: true });
+        const h = D.hud, tok = (k) => h._token(k), shown = (id) => String((h.widgets.get(id) || {}).last || '').split('|')[0];
+        speed(D, 0); rpm(D, 800);
+        await clock.tick(500);
+        const st0 = tok('runState');
+        await clock.tick(700);
+        const ready = [tok('runState'), shown('timer_state')];
+        h.boostPeak = 1.3;
+        const t1 = Date.now() + 100;
+        let go = null, peak = 'x';
+        await drive(D, 80, (i) => {
+            const v = Math.min(105, Math.max(0, (Date.now() + 0 - t1) / 1000 * 0.5 * 35.30394));
+            if (go === null && v > 30) { go = [tok('runState'), tok('run'), shown('timer'), shown('timer_state')]; peak = h.boostPeak; }
+            return v;
+        });
+        await clock.tick(300);
+        const r = D.runs.shown('0-100');
+        const done = [tok('runState'), tok('run'), tok('runBest'), shown('timer'), shown('best')];
+        ok(D.hud.activeName === 'drag' && st0 === '' && ready[0] === 'READY' && ready[1] === 'READY' && go && go[0] === 'GO' && /^\d\.\d$/.test(go[1]) && /^\d\.\d$/.test(go[2]) && Math.abs(go[2] - go[1]) <= 0.3 &&
+            peak === null && r && !r.running && done[0] === 'DONE' && done[1] === r.t.toFixed(2) && done[2] === r.t.toFixed(2) && done[3] === done[1] && done[4] === 'BEST  ' + done[2] + ' S',
+            'R17 Drag with ctx.runs: "" at 0.5 s standing, READY after 1 s, GO with the running clock (1 decimal), the peak boost back to none at the start, DONE with the time (2 decimals), BEST',
+            JSON.stringify({ st0, ready, go, peak, done, t: r && r.t }));
+        D.stop();
+        const N = await engine({ c_hudLayout: 'drag' });
+        let threw = null;
+        try { speed(N, 0); await clock.tick(1500); await drive(N, 30, (i) => i * 3); } catch (e) { threw = e; }
+        ok(!threw && N.hud.runs === null && N.hud._token('run') === '0.00' && N.hud._token('runBest') === '-.--' && N.hud._token('runState') === '' && N.hud._token('runCard') === '' &&
+            N.hud.alerts && N.hud.alerts.now() === null, 'R17 Drag without ctx.runs (a broken timer): 0.00, -.--, no state, no card, no exception',
+            [N.hud._token('run'), N.hud._token('runBest'), N.hud._token('runState')].join(' '));
+        N.stop();
+        // the HUD's Daily 480x240: the run card in the arrival's place, green for a new best
+        const H = await engine({}, { hud: true, runs: true });
+        for (let i = 0; i < 20 && H.hud.activeName !== 'daily'; i++) await clock.tick(200);
+        const x = H.hud.widgets.get('run_card'), ex = H.hud.widgets.get('eta');
+        const card = () => String(x && x.last || '').split('|');
+        const launchH = async (g) => {
+            speed(H, 0); rpm(H, 800);
+            await clock.tick(1500);
+            const t0 = Date.now() + 100;
+            await drive(H, 90, () => Math.min(104, Math.max(0, (Date.now() - t0) / 1000 * g * 35.30394)));
+        };
+        await launchH(0.4);
+        await clock.tick(400);
+        const first = card(), etaOff = !H.hud._shownNow(ex.w);
+        await launchH(0.5);
+        await clock.tick(400);
+        const second = card();
+        await clock.tick(6500);
+        const after = card(), etaBack = H.hud._shownNow(ex.w);
+        ok(H.hud.activeName === 'daily' && !!x && /^0-100 \d\.\d\d \u00b7 FIRST$/.test(first[0]) && first[1] === 'fg' && etaOff &&
+            /^0-100 \d\.\d\d \u00b7 NEW BEST$/.test(second[0]) && second[1] === VERDICT_GREEN && after[0] === '' && etaBack,
+            'HUD Daily 480x240: the run card in the arrival\'s place (the arrival hidden): "0-100 x.xx · FIRST", then a quicker one "NEW BEST" in the literal green, gone after 6 s, the arrival back',
+            JSON.stringify({ first, second, after, etaOff, etaBack }));
+        H.stop();
+        // R20: the demo data and the drive demo never reach the timer
+        const M = await engine({ demo: 'on', c_hudLayout: 'drag' }, { runs: true });
+        await clock.tick(12000);
+        const md = M.hud.car.data();
+        const P = await engine({ c_hudLayout: 'drag' }, { runs: true });
+        const played = P.hud.playDemo();
+        await clock.tick(20000);
+        ok(md.demo === true && md.speed > 5 && M.runs.n === 0 && M.runs.state('0-100') === '' && M.hud._token('run') === '0.00' &&
+            played !== false && P.runs.n === 0 && P.runs.shown('0-100') === null,
+            'R20 the demo data driving (' + Math.round(md.speed) + ' km/h) and the drive demo: the run timer never sees a sample (0.00, nothing timed)',
+            JSON.stringify({ n: M.runs.n, demoN: P.runs.n, played }));
+        M.stop(); P.stop();
+        ok(!problems.length, 'the run timer on the engines: no errors logged', problems.slice(0, 3).join(' | '));
     }
 
     console.log('\n' + passed + ' ok, ' + failed + ' failed');

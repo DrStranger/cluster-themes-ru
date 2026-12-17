@@ -50,6 +50,7 @@ function headUnit(stage, o) {
     const settings = hu.settings = new Settings(spec.settings);
     if (o.fresh) {
         try { fs.unlinkSync(settings.file); } catch (e) {}
+        try { fs.unlinkSync(settings.file + '.bak'); } catch (e) {}     // the kit's last good copy: a fresh stand restores nothing
         settings.values = {};
         for (const s of spec.settings || []) settings.values[s.key] = s.default;
         Object.assign(settings.values, { demo: 'on' }, o.sets);

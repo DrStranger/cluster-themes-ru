@@ -88,6 +88,7 @@ class Page {
         this.ctx = ctx;
         this.rec = (opts && opts.recorder) || null;
         this.clock = (opts && opts.clock) || null;
+        this.sig = (opts && opts.sig) || null;
         this.recPage = recorderPage(ctx.log);
         this.E = {};
         (engines || []).filter(Boolean).forEach((e) => {

@@ -19,9 +19,19 @@
  * settings.json as it was (a step back to an older version finds it). Hidden ones (tempUnits, pressureUnits, powerUnits,
  * demo: no row) are still read.
  *
+ * The signal probe (shared/sig_probe.js, 0.31.0): what the car really sends, for the «Сигналы» tab of the developer
+ * details and the log's 'sig ...' lines. Made after the trip recorder, in the same pass (its fields join the one
+ * subscription per interface; its handlers come last); its lazy group (Light, VSM: new and _optional, lazy_watch.js)
+ * waits 15 s and for every watch to settle. The engines hand it their drives' start and end (hud.js onDrive).
+ *
  * One clock for the process (shared/car_clock.js, 0.30.0): the local time as the car's cluster shows it (the head unit
  * runs on UTC), read by both engines (ctx.clock: the clock, night colours, holidays), the trip recorder (tz_min) and the
  * page («Машина и единицы»). Made first, in the same pass, so its KombiIF field joins the engines' one subscription.
+ *
+ * One run timer for the process (shared/runs.js, 0.31.0): 0-100 and 80-120 km/h timed on the car's own speed samples
+ * by the monotonic clock, made in the same pass (its Vehicle2 field joins the engines' subscription). Both engines read
+ * it (ctx.runs: the Drag theme, the card in the cluster's warnings box, the HUD's run card); its conditions at a start
+ * come from the cluster's engine (else the HUD's); every finished run goes to the trip recorder's meta (addRun).
  */
 const fs = require('fs');
 const path = require('path');
@@ -89,12 +99,13 @@ function mkdirOne(dir, log) {
 }
 
 /**
- * The ctx an engine gets: hud.js reads only log, settings, signals, spec (config, id), dataDir and clock (the process's
- * car_clock.js, or null) from it, so the screens (ui, display, loop) stay out and the same works from background() and
- * start(). spec.id is the engine's hello name (hud.js _clientAt and the layer status match in _stallsFromStatus read it
- * from here); spec.config is the shared config with the engine's own block (config.cluster or config.hud) laid over it.
+ * The ctx an engine gets: hud.js reads only log, settings, signals, spec (config, id), dataDir, clock (the process's
+ * car_clock.js, or null) and runs (the process's shared/runs.js, or null) from it, so the screens (ui, display, loop)
+ * stay out and the same works from background() and start(). spec.id is the engine's hello name (hud.js _clientAt and
+ * the layer status match in _stallsFromStatus read it from here); spec.config is the shared config with the engine's
+ * own block (config.cluster or config.hud) laid over it.
  */
-function engineCtx(base, id, settings, signals, clock) {
+function engineCtx(base, id, settings, signals, clock, runs) {
     const e = ENGINES[id];
     const all = (base.spec && base.spec.config) || {};
     const config = {};
@@ -107,14 +118,19 @@ function engineCtx(base, id, settings, signals, clock) {
         spec: Object.assign({}, base.spec, { id: e.hello, config }),
         dataDir: path.join(base.dataDir, e.dir),
         clock: clock || null,
+        runs: runs || null,
     };
 }
 
 let engines = null;
+/** The signal probe (shared/sig_probe.js, 0.31.0), made with the engines; null when it did not start (the tab says so). */
+let probe = null;
 /** The car's clock (shared/car_clock.js), one for the process; null when it did not start (the clocks show --:--). */
 let clock = null;
 /** The trip recorder «Самописец» (shared/recorder.js), made with the engines; null when it did not start. */
 let recorder = null;
+/** The run timer (shared/runs.js), one for the process, made with the engines; null when it did not start (Drag: 0.00). */
+let runs = null;
 /**
  * Both engines, made once per process: by background() when the car starts the app (app.json "autostart"), or by
  * start() when it was opened first. Returns [{ id, name, hud, settings, cfg }] in ORDER for the page; hud is null for
@@ -138,10 +154,21 @@ function startEngines(base) {
         base.log.error('[clock] the car\'s clock failed to start: ' + (err && err.stack || err));
         clock = null;
     }
+    // the run timer, in this same pass (its Vehicle2 field joins the engines' subscription); required here, not at the
+    // top: a broken module never stops the engines (the Drag theme shows 0.00 without it). Its own log lines start
+    // with 'sig run', untagged.
+    try {
+        const Runs = require('./runs');
+        runs = new Runs({ hub, settings: base.settings, dataDir: base.dataDir, log: base.log });
+        if (runs.broken) { base.log.error('[runs] the run timer failed to start'); runs = null; }
+    } catch (err) {
+        base.log.error('[runs] the run timer failed to start: ' + (err && err.stack || err));
+        runs = null;
+    }
     engines = ORDER.map((id) => {
         const e = ENGINES[id];
         const settings = new SettingsView(base.settings, { prefix: e.prefix, own: e.own, shared: SHARED });
-        const ctx = engineCtx(base, id, settings, hub, clock);
+        const ctx = engineCtx(base, id, settings, hub, clock, runs);
         let hud = null;
         try {
             mkdirOne(ctx.dataDir, ctx.log);
@@ -172,15 +199,45 @@ function startEngines(base) {
         base.log.error('[rec] recorder failed to start: ' + (err && err.stack || err));
         recorder = null;
     }
+    // the signal probe (shared/sig_probe.js): after the recorder, in this same synchronous pass, so its fields join the
+    // one subscription per interface and its handlers come last. Required here, not at the top: a broken probe never
+    // stops the engines. Its log lines start with 'sig ' (the plain log, no tag in front).
+    try {
+        const SigProbe = require('./sig_probe');
+        probe = new SigProbe({ hub, settings: base.settings, dataDir: base.dataDir, version: (base.spec && base.spec.version) || '', log: base.log });
+        if (probe.broken) { base.log.error('[sig] signal probe failed to start'); probe = null; }
+    } catch (err) {
+        base.log.error('[sig] signal probe failed to start: ' + (err && err.stack || err));
+        probe = null;
+    }
     const cluster = engines[0].hud, hud = engines[1].hud;
     // one engine-unit poller for both: the diagnostic link turns a request away while another is out, so two would
     // keep delaying each other. The cluster's asks for whatever either shows and hands both the values (hud.js _startDme).
     if (cluster && hud) { cluster.dmePeers = [hud]; hud.dmeOff = true; }
     // a real BMW warning (the cluster's to see) stops the drive demo on both displays (hud.js _tick)
     if (cluster && hud) cluster.demoPeers = [hud];
+    // each engine's drives (hud.js _trip, DriveSpan) to the probe: it keeps one trip open, the other engine's same event
+    // is the same trip
+    engines.forEach((en) => { if (probe && en.hud) en.hud.onDrive = (ev) => { if (probe) probe.drive(ev); }; });
     // Maps on cluster's own next turn (its status file, read by the cluster's waze.js) for the HUD's nav widget too,
     // while BMW's guidance lists none (hud.js _wocTurn)
     if (cluster && hud) hud.wocPeer = cluster;
+    // the run timer: the drive at a start from the cluster's engine (else the HUD's; the drive demo's mode is not the
+    // car's: its kept one), every finished run to the trip recorder's meta, its timer gone at the exit
+    if (runs) {
+        try {
+            runs.conditions = () => {
+                const h = (engines[0] && engines[0].hud) || (engines[1] && engines[1].hud);
+                if (!h) return null;
+                const keep = h.demoKeep, live = (h.car && h.car.live) || {};
+                return { mode: keep ? keep.mode : h.driveMode, phev: keep ? keep.phev : h.drivePhev, prog: h.program || null,
+                    gear: live.gear, amb: h.ambient, oil: live.oil };
+            };
+            runs.onRun((r) => { if (recorder) recorder.addRun(r); });
+            const rn = runs;
+            process.on('exit', () => { try { rn.stop(); } catch (err) { /* exiting anyway */ } });
+        } catch (err) { base.log.error('[runs] ' + (err && err.stack || err)); }
+    }
     engines.forEach((en) => {
         if (!en.hud) return;
         const log = en.hud.log;
@@ -198,6 +255,18 @@ function startEngines(base) {
             if (en.id === 'cluster' && engines[1].hud) engines[1].hud.wocPeer = null;
         }
     });
+    // the probe's timers and its lazy group (after the engines started); a trip still open gets its summary at the exit
+    if (probe) {
+        try {
+            probe.start();
+            const sig = probe;
+            process.on('exit', () => { try { sig.stop(); } catch (err) { /* exiting anyway */ } });
+        } catch (err) {
+            base.log.error('[sig] signal probe failed to start: ' + (err && err.stack || err));
+            engines.forEach((en) => { if (en.hud) en.hud.onDrive = null; });
+            probe = null;
+        }
+    }
     // after the engines: the recorder's timer and store (only while "recOn" is on); its open segment is written
     // synchronously at the process's exit
     if (recorder) {
@@ -224,7 +293,8 @@ mgu.run({
         const list = ctx.background || startEngines(ctx);
         if (!list.some((en) => en.hud)) return;
         // the page drops an engine that failed: with one left it shows that one without the Cluster / HUD switch.
-        // recorder: «Ещё › Самописец» (null when it did not start: the tile then says so); clock: «Машина и единицы»
-        new Page(ctx, list, { recorder, clock }).start();
+        // recorder: «Ещё › Самописец» (null when it did not start: the tile then says so); clock: «Машина и единицы»;
+        // sig: the developer details' «Сигналы» tab (null: it says the probe did not start)
+        new Page(ctx, list, { recorder, clock, sig: probe }).start();
     },
 });

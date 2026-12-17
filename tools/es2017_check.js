@@ -7,8 +7,9 @@
  *
  * What it reads (unless files are given): every file app.json "shared" lists (shared/), every kit/runtime/*.js, and
  * apps/cat_clusters/main.js; then the car-side checks that are meant to run under node:8.16.2 too (tools/rec_check.js,
- * tools/upload_check.js, tools/rec_e2e_check.js, tools/lib/test_pki.js). The receiver (server/) is Node 24 and not
- * read, but for shared/rec_format.js, which both run.
+ * tools/upload_check.js, tools/rec_e2e_check.js, tools/lib/test_pki.js; 0.31.0: tools/runs_check.js, tools/sig_check.js,
+ * kit/tools/test_settings.js). The receiver (server/) is Node 24 and not read, but for shared/rec_format.js, which both
+ * run.
  *
  * Per file:
  *   1. It compiles (vm.Script, the file as Node wraps a module): no syntax error at all.
@@ -22,7 +23,9 @@
  * First the tokenizer proves itself on a corpus of snippets (each newer construct found, each ES2017 one let through).
  * With ACORN=/path/to/acorn set, the files are also parsed with it at ecmaVersion 2017 (an extra, never needed).
  * And every require('./x') of the car's shared files and main.js is a file app.json "shared" lists (0.30.0); I5: the
- * two new files of 0.30.0 (car_clock.js, tyres.js) among them.
+ * two new files of 0.30.0 (car_clock.js, tyres.js) among them; I5 (0.31.0): lazy_watch.js and sig_probe.js listed and
+ * required (main.js the probe, the probe its lazy group), runs.js still listed, now main.js's (hud.js no longer
+ * requires it: the engines get the process's one timer as ctx.runs).
  * One line per check ("ok", "FAIL"; per file only with --verbose or on a failure), exit 1 on any failure.
  * Node 8 or later; ES2017 and core modules only.
  */
@@ -471,7 +474,8 @@ function carFiles() {
     const kit = fs.readdirSync(path.join(ROOT, 'kit', 'runtime')).filter((f) => /\.js$/.test(f)).sort().map((f) => path.join(ROOT, 'kit', 'runtime', f));
     return shared.concat(kit, [path.join(ROOT, 'apps', 'cat_clusters', 'main.js')]);
 }
-const TESTS = ['tools/rec_check.js', 'tools/upload_check.js', 'tools/rec_e2e_check.js', 'tools/lib/test_pki.js', 'tools/es2017_check.js'].map((f) => path.join(ROOT, f));
+const TESTS = ['tools/rec_check.js', 'tools/upload_check.js', 'tools/rec_e2e_check.js', 'tools/lib/test_pki.js', 'tools/es2017_check.js',
+    'tools/runs_check.js', 'tools/sig_check.js', 'kit/tools/test_settings.js'].map((f) => path.join(ROOT, f));
 
 let acorn = null;
 if (process.env.ACORN) {
@@ -529,6 +533,13 @@ function requiresShipped() {
     const main = src(path.join(ROOT, 'apps', 'cat_clusters', 'main.js')), hud = src(path.join(ROOT, 'shared', 'hud.js'));
     ok(shared.indexOf('car_clock.js') >= 0 && shared.indexOf('tyres.js') >= 0 && /require\(\s*'\.\/car_clock'\s*\)/.test(main) && /require\(\s*'\.\/tyres'\s*\)/.test(hud),
         'I5 app.json "shared" lists car_clock.js (main.js requires it) and tyres.js (hud.js requires it)', JSON.stringify(shared.filter((f) => /car_clock|tyres/.test(f))));
+    // I5 (0.31.0 integration): the signal probe's two files are listed and required by what needs them; runs.js stays
+    // listed and is main.js's now (one timer for the process), not hud.js's
+    const probe = src(path.join(ROOT, 'shared', 'sig_probe.js'));
+    ok(shared.indexOf('lazy_watch.js') >= 0 && shared.indexOf('sig_probe.js') >= 0 && shared.indexOf('runs.js') >= 0 && /require\(\s*'\.\/sig_probe'\s*\)/.test(main) &&
+        /require\(\s*'\.\/lazy_watch'\s*\)/.test(probe) && /require\(\s*'\.\/runs'\s*\)/.test(main) && !/require\(\s*'\.\/runs'\s*\)/.test(hud),
+        'I5 (0.31.0) app.json "shared" lists lazy_watch.js and sig_probe.js (main.js requires the probe, the probe its lazy group) and runs.js (main.js\'s now, not hud.js\'s)',
+        JSON.stringify(shared.filter((f) => /lazy_watch|sig_probe|runs/.test(f))));
 }
 
 function main() {

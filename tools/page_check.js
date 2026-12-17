@@ -67,6 +67,12 @@
  * screen or the HUD taken, the car off, a fault, the demo and BMW's warnings demo (playing, its step, each reason it
  * can't start, stopped by a real warning; one demo at a time through the two buttons), the tasks, every map code, the PHEV modes, every sensor
  * group, Dyno's 13 cells, a moved HUD, the mirror helper's states, the probe panel's states.
+ * 0.31.0 (sigDetails): «Проверки › Подробности для разработчика» in two tabs, «Общее» and «Сигналы» (the signal probe,
+ * shared/sig_probe.js, on a stand-in): the chips, the rows with their counts, last values and states, «Проверить снова»
+ * only when skipped or hung, the 18 px rows in two columns, the Signals / Runs / Settings lines of «Общее» (Runs: the
+ * process's run timer, shared/runs.js, as main.js hands both engines ctx.runs), the version above the bottom; I2 (0.31.0
+ * integration): the kit's own settings store (kit/runtime/mgu.js Settings) over a torn settings.json and a good
+ * settings.json.bak: its values from the copy, and «Общее» says "Settings: restored from settings.json.bak ...".
  *
  * It loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel and shared/hud are
  * apps/cat_clusters/panel and hud), like tools/hud_fit_check.js. Data goes to a temporary folder; nothing of the repo
@@ -413,7 +419,8 @@ async function makeWorld(o) {
         if (w.probe !== undefined) { ev.hud_probe = w.probe; ev.hud_probe_range = w.probe ? (w.hudSize === '480x240' ? '0x350-0x37f' : '0x300-0x33f') : ''; }
         return ev;
     };
-    w.store = new Store(APP_JSON.settings, o.values);
+    // o.store: a store of the world's own (I2: the kit's Settings over a data folder), else the stand-in
+    w.store = o.store || new Store(APP_JSON.settings, o.values);
     w.signals = fakeSignals();
     w.clock = o.clock === null ? null : carClock(w.store, w.dir, o.clock && 'car' in o.clock ? o.clock.car : 180);
     w.spec = Object.assign({}, APP_JSON);
@@ -1733,7 +1740,7 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.30.0', 'app.json: version 0.30.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.31.0', 'app.json: version 0.31.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
     const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js', 'page_recorder.js',
         'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
@@ -2873,6 +2880,254 @@ async function mapNightRow() {
     dispose(w);
 }
 
+/* ---------------- 0.31.0: the developer details' two tabs, «Сигналы» (the signal probe, shared/sig_probe.js) ---------------- */
+
+/**
+ * A stand-in signal probe as the page sees it (sig_probe.js rows(), newState(), diag(), retry(), retried(), onChange):
+ * rows in SigProbe.ROWS' order with the given states and values; each row also carries what a careless probe might
+ * (a made-up position, the recorder's key): never drawn.
+ */
+function fakeSigProbe(o) {
+    o = o || {};
+    let SP = null;
+    try { SP = require(path.join(SHARED, 'sig_probe.js')); } catch (e) { SP = null; }
+    const keys = SP ? SP.ROWS.map((r) => r.key) : [];
+    const sig = {
+        retries: 0, listeners: [], ns: Object.assign({ Light: 'ok', VSM: 'absent' }, o.ns || {}), done: false,
+        rows() {
+            return keys.map((k, i) => {
+                const st = (o.states || {})[k] || 'data';
+                const last = st === 'data' ? ((o.last || {})[k] || 'v' + i + ' 0.000123') : null;
+                const n = sig.counts && sig.counts[k] !== undefined ? sig.counts[k] : st === 'data' ? 10 + i : 0;
+                return { key: k, label: k, n, last, state: st, pos: { lat: REC_LAT, lon: REC_LON }, key2: REC_KEY };
+            });
+        },
+        newState() { return Object.assign({}, sig.ns); },
+        diag() { return 'Signals: 5 of 23 seen · Light ' + sig.ns.Light + ' · VSM ' + sig.ns.VSM; },
+        retry() { sig.retries++; sig.done = true; return true; },
+        retried() { return sig.done; },
+        onChange(fn) { sig.listeners.push(fn); return () => {}; },
+    };
+    return { sig, keys };
+}
+
+/** A world whose page has the probe (as main.js hands it: { recorder, clock, sig }). */
+async function sigWorld(name, lang, sig) {
+    const w = await makeWorld({ name, lang, hud: '480x240' });
+    const Page = pageClass();
+    try {
+        w.page = new Page(w.ctx, w.engines, { recorder: w.rec, clock: w.clock, sig });
+        await Promise.resolve(w.page.start());
+    } catch (e) { problem('page start [' + w.name + ']', e && e.stack || e); }
+    await flush();
+    return w;
+}
+
+/** The texts of a frame below the chips, in one string per line (y), left to right. */
+function linesOf(s) {
+    const by = new Map();
+    s.texts.filter((t) => !t.frame && t.x >= 280 && t.y > 120).forEach((t) => { const k = Math.round(t.y); if (!by.has(k)) by.set(k, []); by.get(k).push(t); });
+    return Array.from(by.keys()).sort((a, b) => a - b).map((y) => by.get(y).sort((a, b) => a.x - b.x).map((t) => t.s).join(' | '));
+}
+
+async function sigDetails() {
+    const T = '0.31.0 developer details';
+    const ROWS_RU = {
+        mode: 'Режим (FES HMI)', fesDyn: 'FES: динамика', fesStrat: 'FES: стратегия', fesDisp: 'FES: дисплей', dsc: 'Кнопка DSC', program: 'Программа КПП', gearbox: 'Состояние КПП',
+        ddsGear: 'Передача на HUD BMW', ind: 'Поворотники (лампы)', ind2: 'Поворотники 2', stalk: 'Подрулевой переключатель', cds2Ind: 'Поворотники (CDS2)', autoHold: 'Auto Hold',
+        epb: 'Стояночный тормоз (Vehicle2)', acc: 'Круиз / ACC', fullLoad: 'Полный газ', speed: 'Скорость: частота', gLong: 'Продольное g', gLat: 'Боковое g', yaw: 'Рыскание',
+        torque: 'Момент: частота', lanes: 'Полосы', newIf: 'Новые интерфейсы',
+    };
+    const states = { fesDisp: 'absent', ind: 'waiting', ind2: 'skipped', stalk: 'hung', autoHold: 'none', lanes: 'none' };
+    const last = { mode: 'SPORT_DYNAMIC', acc: 'sym 3 · set 60', speed: '43 Hz · p99 140 ms · bursts 12 %', fesDyn: '{"aVeryLongMemberName":"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}' };
+    const { sig, keys } = fakeSigProbe({ states, last, ns: { Light: 'ok', VSM: 'absent' } });
+    ok(keys.length === 23 && keys.every((k) => ROWS_RU[k]), T + ': sig_probe.js ROWS: the 23 rows the page has words for', keys.join(' '));
+    let w = await sigWorld(T + ' ru', 'ru', sig);
+    let s = await open(w, 'details');
+    checkFrame(s, { view: 'details', state: 'general, probe', dev: true });
+    const gi = s.keys.indexOf('details:tab:gen'), si = s.keys.indexOf('details:tab:sig');
+    ok(gi === 1 && si === 2 && s.label(gi) === 'Общее' && s.label(si) === 'Сигналы' && s.targets[gi].y === 64 && s.targets[gi].h === 52,
+        T + ': two chips at y 64 after Back: «Общее» (details:tab:gen), «Сигналы» (details:tab:sig)', s.keys.slice(0, 4).join(' ') + ' / ' + s.label(gi) + ' / ' + s.label(si));
+    ok(s.has(/^Signals: 5 of 23 seen · Light ok · VSM absent$/) && s.has(/^Recorder: /) && !s.has(/^Settings: /) && !s.has(/^Runs: /), T + ': «Общее»: the probe\'s line; no Settings line without restored, no Runs line without diag()',
+        clip(s.all.filter((x) => /^(Signals|Settings|Runs|Recorder)/.test(x)).join(' / '), 200));
+    const ver = s.texts.find((t) => /^Cat Clusters \d+\.\d+\.\d+/.test(t.s));
+    const first = s.texts.filter((t) => !t.frame && t.x >= 290 && t.size === 18).sort((a, b) => a.y - b.y)[0];
+    ok(ver && ver.y <= s.bottom - 8 && first && first.y >= 130, T + ': the lines from under the chips; the version above the bottom', (first && first.y) + ' .. ' + (ver ? ver.y : 'none') + ' (bottom ' + s.bottom + ')');
+    // the run timer's line (hud.runs.diag, 0.31.0 part A): the process's one timer, as main.js hands both engines
+    // ctx.runs (these worlds make none); its own diag() first, then a made-up one; and the settings restored (the
+    // kit's store)
+    const h = eng(w, 'cluster');
+    const Runs = require(path.join(SHARED, 'runs.js'));
+    const runs = new Runs({ hub: w.signals, settings: w.store, dataDir: w.dir, log: logger(w, 'runs') });
+    w.engines.forEach((e) => { if (e.hud && !e.hud.runs) e.hud.runs = runs; });
+    w.signals.feed('statusCarSpeed2', { speedVehicleCentreOfGravity: 0 });
+    s = await frame(w);
+    ok(h && h.runs === runs && s.has(/^Runs: 1 samples, (READY, )?0 done, 0 aborted$/),
+        T + ': «Общее»: "Runs: " and the process\'s run timer\'s own diag() (shared/runs.js, one sample through the hub)',
+        clip(s.all.filter((x) => /^Runs/.test(x)).join(' / '), 200));
+    if (h && h.runs) h.runs.diag = () => '0-100 READY · last 4.93 s ok · best 4.81 s';
+    w.store.restored = { from: 'bak', why: 'torn', bytes: 123, bakAt: Date.UTC(2026, 11, 16, 8, 30) };
+    s = await frame(w);
+    checkFrame(s, { view: 'details', state: 'general, runs, settings restored', dev: true });
+    const v2 = s.texts.find((t) => /^Cat Clusters \d+\.\d+\.\d+/.test(t.s));
+    ok(s.has(/^Runs: 0-100 READY · last 4\.93 s ok · best 4\.81 s$/) && s.has(/^Settings: restored from settings\.json\.bak, copy of 2026-12-16 08:30 UTC: settings\.json torn \(123 bytes\)$/) &&
+        v2 && v2.y <= s.bottom - 8, T + ': «Общее»: "Runs: …" (diag()), "Settings: restored from settings.json.bak …"; the version still above the bottom',
+        clip(s.all.filter((x) => /^(Runs|Settings|Cat Clusters)/.test(x)).join(' / '), 300));
+    w.store.restored = { from: 'none', why: 'torn', bytes: 0, bakAt: null };
+    s = await frame(w);
+    ok(s.has(/^Settings: restored nothing: settings\.json torn \(0 bytes\), defaults$/), T + ': both copies torn: "Settings: restored nothing: … defaults"', clip(s.all.filter((x) => /^Settings/.test(x)).join(' / ')));
+    w.store.restored = { from: 'bak', why: 'missing', bytes: null, bakAt: Date.UTC(2026, 11, 1, 0, 0) };
+    s = await frame(w);
+    ok(s.has(/^Settings: restored from settings\.json\.bak, copy of 2026-12-01 00:00 UTC: settings\.json missing$/), T + ': settings.json missing: restored from the copy', clip(s.all.filter((x) => /^Settings/.test(x)).join(' / ')));
+    // many lines: they fit (the drive mode check in one line, the language with the version), the version last
+    w.store.restored = null;
+    if (h) h.modeDiagLines = () => ['Drive mode check: HMI  ' + '{"a":1,"b":2}', 'MDrive  --', 'Engine  --', 'Sport2  --'];
+    if (h) h.alertsDiagLine = () => 'BMW warnings: quiet · CC no signal · assist no signal · a long line ' + 'x'.repeat(150) + ' ' + 'y'.repeat(150);
+    s = await frame(w);
+    const v3 = s.texts.filter((t) => /^Cat Clusters \d+\.\d+\.\d+/.test(t.s));
+    const low = s.texts.filter((t) => !t.frame && t.x >= 290 && t.size === 18 && t.y > s.bottom - 8);
+    ok(v3.length === 1 && v3[0].y <= s.bottom - 8 && !low.length && s.has(/^Signals: /) && s.has(/^Runs: /), T + ': lines that would not fit: joined, the version and the 0.31.0 lines kept above the bottom',
+        clip(linesOf(s).join(' / '), 400));
+    if (h) { delete h.modeDiagLines; delete h.alertsDiagLine; if (h.runs) delete h.runs.diag; }
+    runs.stop();
+    // «Сигналы»
+    const k0 = w.kicks;
+    s = await pressKey(w, s, 'details:tab:sig');
+    checkFrame(s, { view: 'details', state: 'signals', dev: true });
+    ok(s.keys.indexOf('details:tab:sig') === 2 && s.targets[2] && s.texts.some((t) => t.s === 'Сигналы' && t.color === '#ffffff'), T + ': «Сигналы» pressed: its chip on', s.keys.join(' '));
+    const L = linesOf(s);
+    const rowText = (k) => L.find((x) => x.indexOf(ROWS_RU[k] + ' | ') === 0 || x.indexOf(' | ' + ROWS_RU[k] + ' | ') >= 0) || '';
+    const cell = (k) => { const x = rowText(k).split(' | '), i = x.indexOf(ROWS_RU[k]); return i >= 0 ? x.slice(i, i + 3) : []; };
+    const missingRows = keys.filter((k) => cell(k).length !== 3 || !/^n \d+$/.test(cell(k)[1]));
+    ok(!missingRows.length, T + ': «Сигналы»: every row "<label>  n <count>  <value or state>"', missingRows.join(', ') + ' | ' + clip(L.join(' / '), 300));
+    const want = { mode: ['n 10', 'SPORT_DYNAMIC'], acc: ['n 24', 'sym 3 · set 60'], speed: ['n 26', '43 Hz · p99 140 ms · bursts 12 %'], fesDisp: ['n 0', 'нет в машине'], ind: ['n 0', 'ждёт'],
+        ind2: ['n 0', 'пропущено: зависло в прошлый раз'], stalk: ['n 0', 'зависло'], autoHold: ['n 0', '—'], newIf: ['n 32', 'Light ok · VSM нет в машине'] };
+    const bad = Object.keys(want).filter((k) => JSON.stringify(cell(k).slice(1)) !== JSON.stringify(want[k]));
+    ok(!bad.length, T + ': the counts, the values and each state: «нет в машине», «ждёт», «пропущено: зависло в прошлый раз», «зависло», «—»; Light and VSM in their row',
+        bad.map((k) => k + ' ' + JSON.stringify(cell(k))).join('; '));
+    const fd = cell('fesDyn')[2] || '';
+    ok(/…$/.test(fd) && fd.length <= 41 && !(s.cuts > 0), T + ': a value too wide for its column is cut by the tab itself (no cut by the page)', fd + ' / cuts ' + s.cuts);
+    const rowTexts = s.texts.filter((t) => !t.frame && t.x >= 280 && t.y > 120 && t.y < 420);
+    ok(rowTexts.length >= 69 && rowTexts.every((t) => t.size === 18), T + ': the rows at 18 px, two columns', rowTexts.length + ' texts, sizes ' + Array.from(new Set(rowTexts.map((t) => t.size))).join(','));
+    const xs = Array.from(new Set(rowTexts.filter((t) => /^n \d+$/.test(t.s)).map((t) => Math.round(t.x))));
+    ok(xs.length === 2, T + ': two columns', xs.join(', '));
+    ok(s.keys.indexOf('sig:retry') < 0 && !s.has(/Проверить снова|Зависло:/), T + ': «Проверить снова» not shown while Light and VSM are neither skipped nor hung', s.keys.join(' '));
+    const leak = s.all.concat(L).join('\n');
+    ok(leak.indexOf(REC_KEY) < 0 && leak.indexOf(String(REC_LAT)) < 0 && leak.indexOf(String(REC_LON)) < 0, T + ': the recorder\'s key and a position a row carries are never drawn');
+    // the counts run from the app's start (it outlives the head unit's sleeps): a million and more drawn short, whole
+    sig.counts = { mode: 999999, fesDyn: 1000000, fesStrat: 12345678, epb: 2000000000 };
+    s = await frame(w);
+    checkFrame(s, { view: 'details', state: 'signals, counts of a million and more', dev: true });
+    const L2 = linesOf(s);
+    const count = (k) => { const x = (L2.find((y) => y.indexOf(ROWS_RU[k] + ' | ') === 0 || y.indexOf(' | ' + ROWS_RU[k] + ' | ') >= 0) || '').split(' | '), i = x.indexOf(ROWS_RU[k]); return i >= 0 ? x[i + 1] : null; };
+    const big = { mode: 'n 999999', fesDyn: 'n 1.0M', fesStrat: 'n 12M', epb: 'n 2.0G' };
+    ok(Object.keys(big).every((k) => count(k) === big[k]) && !(s.cuts > 0), T + ': counts of a million and more: «n 1.0M», «n 12M», «n 2.0G», never cut (n 999999 whole)',
+        JSON.stringify(Object.keys(big).map((k) => count(k))) + ' / cuts ' + s.cuts + ' ' + JSON.stringify(s.cutList || []));
+    delete sig.counts;
+    s = await frame(w);
+    // drawn again every second while the tab is open (each frame sets the next one)
+    const ticks = [];
+    for (let i = 0; i < 3; i++) { const k1 = w.kicks; await clock.tick(1001); ticks.push(w.kicks - k1); s = await frame(w); }
+    ok(k0 >= 0 && ticks.every((n) => n >= 1), T + ': the tab is drawn again every second', ticks.join(', ') + ' kicks a second');
+    // skipped (hung in the last run): «Проверить снова», pressed: retry(); then «Проверю при следующем запуске»
+    sig.ns = { Light: 'skipped', VSM: 'skipped' };
+    s = await frame(w);
+    checkFrame(s, { view: 'details', state: 'signals, skipped', dev: true });
+    const ri = s.keys.indexOf('sig:retry');
+    ok(ri >= 0 && s.label(ri) === 'Проверить снова' && s.targets[ri].h >= 56 && s.targets[ri].y + s.targets[ri].h <= s.bottom && !s.has(/Зависло:/),
+        T + ': skipped: «Проверить снова» (sig:retry), no hung line', s.keys.join(' '));
+    s = await pressKey(w, s, 'sig:retry');
+    ok(sig.retries === 1 && s.keys.indexOf('sig:retry') < 0 && s.has(/^Проверю при следующем запуске$/), T + ': pressed: retry() once; «Проверю при следующем запуске» in its place', sig.retries + ' ' + s.keys.join(' '));
+    // hung now: the line of what waits, and the button
+    sig.done = false;
+    sig.ns = { Light: 'hung', VSM: 'pending' };
+    s = await frame(w);
+    checkFrame(s, { view: 'details', state: 'signals, hung', dev: true });
+    ok(s.has(/^Зависло: блоки мотора, навигация и предупреждения ждут перезапуска$/) && s.keys.indexOf('sig:retry') >= 0 && s.has(/Light зависло · VSM pending/),
+        T + ': hung: «Зависло: блоки мотора, навигация и предупреждения ждут перезапуска», the button', clip(L.concat(s.all.filter((x) => /Зависло|Проверить/.test(x))).slice(-3).join(' / ')));
+    // reopened: «Общее» first; Back from the tab goes back to Checks
+    const b = await back(w);
+    ok(b.closed === true, T + ': onBack() from «Сигналы» closes the view');
+    s = await open(w, 'details');
+    ok(s.texts.some((t) => t.s === 'Общее' && t.color === '#ffffff') && s.has(/^Signals: /), T + ': opened again: «Общее» first');
+    dispose(w);
+    // English: the same keys, the English words
+    w = await sigWorld(T + ' en', 'en', fakeSigProbe({ states, last }).sig);
+    s = await open(w, 'details');
+    s = await pressKey(w, s, 'details:tab:sig');
+    checkFrame(s, { view: 'details', state: 'signals en', dev: true });
+    const LE = linesOf(s).join(' / ');
+    ok(/Drive mode \(FES HMI\) \| n 10 \| SPORT_DYNAMIC/.test(LE) && /FES display \| n 0 \| not in the car/.test(LE) && /Indicators \(lamps\) \| n 0 \| waiting/.test(LE) &&
+        /Parking brake \(Vehicle2\)/.test(LE) && /Cruise \/ ACC/.test(LE) && /Gear on BMW's HUD/.test(LE) && s.has(/^(General|Signals)$/), T + ' (en): the rows in English', clip(LE, 300));
+    dispose(w);
+    // no probe (it did not start): both tabs say so
+    w = await sigWorld(T + ' no probe', 'ru', null);
+    s = await open(w, 'details');
+    ok(s.has(/^Signals: the probe did not start \(see the log\)$/), T + ': no probe: «Общее» says it did not start');
+    s = await pressKey(w, s, 'details:tab:sig');
+    checkFrame(s, { view: 'details', state: 'signals, no probe', dev: true });
+    ok(s.has(/^Проба сигналов не запустилась \(см\. журнал\)$/) && s.keys.indexOf('sig:retry') < 0, T + ': no probe: «Сигналы» says it did not start');
+    dispose(w);
+    // the real probe (sig_probe.js on a stand-in hub whose config lacks a field): its rows on the tab
+    let SP = null;
+    try { SP = require(path.join(SHARED, 'sig_probe.js')); } catch (e) { SP = null; }
+    if (!ok(!!SP, T + ': shared/sig_probe.js loads')) return;
+    const handlers = {};
+    const hub = {
+        watch: (iface, inst, hs) => { handlers[iface] = Object.assign(handlers[iface] || {}, hs); return Promise.resolve({ iface, available: true, error: null }); },
+        loadConfig: (iface) => { const f = (APP_JSON.signals[iface] || null); if (!f) throw new Error('no config'); const o = {}; Object.keys(f).filter((k) => k[0] !== '_' && k !== 'statusFESDisplay').forEach((k) => { o[k] = {}; }); return { fields: o }; },
+    };
+    w = await makeWorld({ name: T + ' real probe', lang: 'ru', hud: '480x240' });
+    const probe = new SP({ hub, settings: w.store, dataDir: w.dir, version: '0.31.0', log: logger(w, 'sig') });
+    const Page = pageClass();
+    w.page = new Page(w.ctx, w.engines, { recorder: w.rec, clock: w.clock, sig: probe });
+    await Promise.resolve(w.page.start());
+    handlers['de.bmw.infotainment.drivingexcitement.FES'].statusFESVehicleDynamicSwitchHMI({ actualValueModeDrivingExperience: 'COMFORT' });
+    handlers['de.bmw.infotainment.misc.MDrive'].dataDisplayGearbox({ displayProgramGearbox: 'S_MINUS_PROGRAMM' });
+    s = await open(w, 'details');
+    ok(s.has(/^Signals: 2 of 23 seen · Light off · VSM off$/), T + ': the real probe\'s line in «Общее»', clip(s.all.filter((x) => /^Signals/.test(x)).join(' / ')));
+    s = await pressKey(w, s, 'details:tab:sig');
+    checkFrame(s, { view: 'details', state: 'signals, real probe', dev: true });
+    const LR = linesOf(s).join(' / ');
+    ok(/Режим \(FES HMI\) \| n 1 \| COMFORT/.test(LR) && /Программа КПП \| n 1 \| S \(S_MINUS_PROGRAMM\)/.test(LR) && /FES: дисплей \| n 0 \| нет в машине/.test(LR) &&
+        /Поворотники \(лампы\) \| n 0 \| ждёт/.test(LR) && /Скорость: частота \| n 0 \| —/.test(LR), T + ': the real probe\'s rows: values, «нет в машине» (not in its config), «ждёт» (Light before the lazy group), «—»', clip(LR, 400));
+    probe.stop();
+    dispose(w);
+}
+
+/**
+ * I2 (0.31.0 integration): the kit's own settings store (kit/runtime/mgu.js Settings, from its source as kitSettings
+ * takes it) over a data folder with a torn settings.json and a good settings.json.bak, handed to the page as ctx.settings
+ * (main.js gives the kit's store as it is): its values come from the copy, settings.json.torn keeps the torn bytes, and
+ * «Общее» says "Settings: restored from settings.json.bak, copy of <UTC>: settings.json torn (N bytes)".
+ */
+async function settingsRestored() {
+    const T = 'I2 settings restored (the kit\'s store)';
+    const dir = fs.mkdtempSync(path.join(TMP, 'data', 'i2'));
+    const good = JSON.stringify({ c_hudLayout: 'drag', units: 'metric', _themeV: 2 }, null, 1);
+    const torn = good.slice(0, Math.floor(good.length / 2));
+    fs.writeFileSync(path.join(dir, 'settings.json.bak'), good);
+    fs.writeFileSync(path.join(dir, 'settings.json'), torn);
+    const at = Date.UTC(2026, 11, 16, 7, 45);
+    fs.utimesSync(path.join(dir, 'settings.json.bak'), at / 1000, at / 1000);
+    const Settings = kitSettings(dir);
+    const store = new Settings(APP_JSON.settings);
+    const r = store.restored;
+    let tornKept = null, mainNow = null;
+    try { tornKept = fs.readFileSync(path.join(dir, 'settings.json.torn'), 'utf8'); } catch (e) { tornKept = null; }
+    try { mainNow = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')); } catch (e) { mainNow = null; }
+    ok(r && r.from === 'bak' && r.why === 'torn' && r.bytes === Buffer.byteLength(torn) && store.get('c_hudLayout') === 'drag' && tornKept === torn &&
+        mainNow && mainNow.c_hudLayout === 'drag', T + ': torn settings.json, good .bak: the values from the copy, settings.json written back, the torn one kept as .torn',
+        JSON.stringify([r, store.get('c_hudLayout'), tornKept === torn, mainNow && mainNow.c_hudLayout]));
+    const w = await makeWorld({ name: T, lang: 'ru', hud: '480x240', dir, store });
+    const s = await open(w, 'details');
+    checkFrame(s, { view: 'details', state: 'general, the kit\'s store restored', dev: true });
+    ok(w.ctx.settings === store && s.has(new RegExp('^Settings: restored from settings\\.json\\.bak, copy of 2026-12-16 07:45 UTC: settings\\.json torn \\(' + Buffer.byteLength(torn) + ' bytes\\)$')),
+        T + ': «Общее» says "Settings: restored from settings.json.bak, copy of 2026-12-16 07:45 UTC: settings.json torn (' + Buffer.byteLength(torn) + ' bytes)"',
+        clip(s.all.filter((x) => /^Settings/.test(x)).join(' / ') || s.all.slice(-6).join(' / '), 300));
+    dispose(w);
+}
+
 async function main() {
     const t0 = REAL.hrtime();
     const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js', 'page_recorder.js'];
@@ -2909,6 +3164,8 @@ async function main() {
     try { await recorderDocs(); } catch (e) { fail('Самописец docs', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await wazeHud(); } catch (e) { fail('map: the phone\'s stream lost', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await mapNightRow(); } catch (e) { fail('map at night', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await sigDetails(); } catch (e) { fail('0.31.0 developer details', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await settingsRestored(); } catch (e) { fail('I2 settings restored', e.stack.split('\n').slice(0, 3).join(' | ')); }
     return finish(t0);
 }
 

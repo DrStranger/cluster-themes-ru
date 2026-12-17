@@ -1,8 +1,8 @@
 {
   "id": "cat_clusters",
   "title": "Cat Clusters",
-  "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter and a 0-60 timer. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.30.0",
+  "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Replaces Cluster Themes RU and HUD Widgets RU",
+  "version": "0.31.0",
   "requires": {
     "cluster-render": "0.8.2",
     "cat-clusters-mirror": "0.2.0"
@@ -63,7 +63,9 @@
     "rec_upload.js",
     "rec_roots.js",
     "page_recorder.js",
-    "tyres.js"
+    "tyres.js",
+    "lazy_watch.js",
+    "sig_probe.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -72,16 +74,23 @@
     },
     "de.bmw.infotainment.vehicle.CDS2": {
       "statusLongitudinalAccelerationMassCenter": "rs",
-      "statusLateralAccelerationMassCenter": "rs"
+      "statusLateralAccelerationMassCenter": "rs",
+      "statusYawVelocityVehicle": "rs",
+      "statusIndicate": "rs"
     },
     "de.bmw.infotainment.vehicle.Vehicle2": {
-      "statusCarSpeed2": "rs"
+      "statusCarSpeed2": "rs",
+      "statusStandstillFunctions": "rs"
     },
     "de.bmw.infotainment.drivingexcitement.FES": {
       "statusSwitchDriveDynamicSport2": "rs",
       "statusActualValueTorque2": "rs",
       "statusFESVehicleDynamicSwitchHMI": "rs",
-      "statusVehicleDynamicEngine": "rs"
+      "statusVehicleDynamicEngine": "rs",
+      "statusFESDriveDynamics": "rs",
+      "statusFESDriveStrategy": "rs",
+      "statusFESDisplay": "rs",
+      "statusDSCSwitchHMI": "rs"
     },
     "de.bmw.infrastructure.VehicleInformation": {
       "statusGearboxDrive": "s",
@@ -189,6 +198,16 @@
       "_optional": "the GNSS position and fix quality for the trip recorder (watched only while it is on)",
       "GPSPositionCAN": "rs",
       "GPSPositionExtendedCAN": "rs"
+    },
+    "de.bmw.body.Light": {
+      "_optional": "the turn signals for the signal probe (Checks, Developer details, Signals), watched lazily",
+      "StatusFunctionsIndicators": "s",
+      "StatusFunctionsIndicators2": "s",
+      "IndicatorSteeringColumn": "s"
+    },
+    "de.bmw.chassis.VehicleStabilizationManagement": {
+      "_optional": "Auto Hold for the signal probe (Checks, Developer details, Signals), watched lazily",
+      "StandStillFunction": "s"
     }
   },
   "screens": [
@@ -2001,8 +2020,8 @@
     "socketPath": "/dev/shm/cluster-render/render.sock",
     "tankLitres": 65,
     "engine": {
-      "torqueNm": 500,
-      "powerKw": 285
+      "torqueNm": 450,
+      "powerKw": 225
     },
     "dme": {
       "comment": "Boost from the engine unit (DME, ecu 18) over read-only UDS 0x22, only while the sport display sends no boost and a boost readout is shown. Absolute kPa, the outside air pressure (baro) is subtracted. Candidates tried in order, the first plausible one wins. From cauliflowermossgrape's car_vitals (MIT). Intake air temperature the same way (config.dme.intake, every 2 s, only while an intake readout shows); candidates from cruzen991/Cluster's signal table (MIT), unverified on this car.",
@@ -2113,7 +2132,7 @@
       "upBurstBytes": 8388608,
       "publicDns": true
     },
-    "_comment": "Two engines in one process (main.js): each gets these shared fields with its own block, cluster or hud, laid over them. socketPath: cluster-render's documented default. tankLitres: the fuel gauge's full mark (the car sends litres, not the tank size; a G01 X3 holds 65). engine: the peak crank torque (Nm) and power (kW) the {{torquePct}} and {{powerPct}} tokens count from (an M40i: 500 Nm, 285 kW / 382 hp) when the settings engineNm / engineKw (0.27.0, the page's Car and units › Engine; the F40 question sets 450 / 225) are not there. dme: asked by the cluster's engine for both (the diagnostic link takes one request at a time); by the HUD's only when the cluster's did not start. cluster: target panel, the whole 1920x720 instrument cluster drawn over BMW's gauges; waze only here (one map host, on the panel). hud: target hud, the windshield HUD: 800x480 on G-series cars, 480x240 on F-series cars with the HUD Mid 1.5 (the F40; the size comes from cluster-render's hello, docs/F_SERIES_HUD.md).",
+    "_comment": "Two engines in one process (main.js): each gets these shared fields with its own block, cluster or hud, laid over them. socketPath: cluster-render's documented default. tankLitres: the fuel gauge's full mark (the car sends litres, not the tank size; a G01 X3 holds 65). engine: the peak crank torque (Nm) and power (kW) the {{torquePct}} and {{powerPct}} tokens count from (an F40 M135i: 450 Nm, 225 kW) when the settings engineNm / engineKw (0.27.0, the page's Car and units › Engine; the F40 question sets 450 / 225) are not there. dme: asked by the cluster's engine for both (the diagnostic link takes one request at a time); by the HUD's only when the cluster's did not start. cluster: target panel, the whole 1920x720 instrument cluster drawn over BMW's gauges; waze only here (one map host, on the panel). hud: target hud, the windshield HUD: 800x480 on G-series cars, 480x240 on F-series cars with the HUD Mid 1.5 (the F40; the size comes from cluster-render's hello, docs/F_SERIES_HUD.md).",
     "cluster": {
       "target": "panel",
       "statusName": "Cluster",

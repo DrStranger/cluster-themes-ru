@@ -22,6 +22,10 @@
  *      before the clock was set), the Excel CSV, the GPX (a point for each fresh position), the trip page, the app log.
  *   5. The page's lines (page_recorder.js, in Russian) at each step; the key, the positions and the place names never
  *      in a log line (car or server), the view or the page.
+ *   I1 (0.31.0 integration): the drive starts with a 0-100 from standing; the process's run timer (shared/runs.js, on the
+ *      same hub, made in the same pass, wired as main.js wires it: onRun -> recorder.addRun) times it, and the
+ *      segment's meta.runs, as the car wrote it and as the receiver stored it, is that run: the same kind, time,
+ *      samples, rate, longest gap, quality, drive mode and gears as the car's 'sig run 0-100' log line.
  * The receiver needs Node 20 or later: under an older Node (node:8.16.2) it runs in a child process of RECV_NODE (a
  * Node 20+ binary), or the check says it is skipped. E2E_RECV=child runs it that way on a new Node too.
  * One line per check ("ok", "FAIL"), exit 1 on any failure, an uncaught exception or an unhandled rejection.
@@ -55,6 +59,7 @@ const Uploader = require(path.join(SHARED, 'rec_upload.js'));
 const SignalHub = require(path.join(SHARED, 'signal_hub.js'));
 const PR = require(path.join(SHARED, 'page_recorder.js'));
 const CarClock = require(path.join(SHARED, 'car_clock.js'));
+const Runs = require(path.join(SHARED, 'runs.js'));
 const i18n = require(path.join(KIT, 'i18n.js'));
 const testPki = require(path.join(__dirname, 'lib', 'test_pki.js'));
 const VERBOSE = process.argv.indexOf('--verbose') >= 0;
@@ -295,10 +300,11 @@ function web(port, method, p, form) {
 
 /* ---------------- the drive ---------------- */
 
-/** km/h at t s: standing 3 s, up to 90 by 30 s, held to 140 s, down to 0 by 170 s. */
+/** km/h at t s: standing 3 s, a 0-100 (to 105 by 12 s, I1), back to 90 by 30 s, held to 140 s, down to 0 by 170 s. */
 function speedAt(t) {
     if (t < 3) return 0;
-    if (t < 30) return (t - 3) / 27 * 90;
+    if (t < 12) return (t - 3) / 9 * 105;
+    if (t < 30) return 105 - (t - 12) / 18 * 15;
     if (t < 140) return 90 + 3 * Math.sin(t / 9);
     if (t < 170) return Math.max(0, 90 * (170 - t) / 30);
     return 0;
@@ -508,6 +514,20 @@ async function main() {
         hub.watch(IF.VC, '1', { VehicleCondition: () => {} }, log);
         // the car's clock, as main.js makes it first in this pass (the cluster shows UTC+3 below)
         const clock = new CarClock({ hub, settings, dataDir, log, now: c.now });
+        // I1: the run timer, as main.js makes it in this pass (its Vehicle2 field joins the one subscription; its log
+        // lines untagged), every finished run to the recorder (main.js runs.onRun -> recorder.addRun)
+        const runLog = {};
+        ['error', 'warn', 'info', 'debug'].forEach((lvl) => {
+            runLog[lvl] = (m) => {
+                const s = String(m);
+                logLines.push(lvl + ' ' + s);
+                try { fs.appendFileSync(logFile, new Date().toISOString() + ' ' + lvl + ' ' + s + '\n'); } catch (e) { /* best effort */ }
+            };
+        });
+        let gearNow = 0;
+        const runs = new Runs({ hub, settings, dataDir, log: runLog, mono: c.monoFn, now: c.now, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout });
+        runs.conditions = () => ({ mode: 'sport', gear: gearNow });
+        const runsOut = [];
         const store = new RecStore({ dataDir, version: '0.29.0', log, machineIdPaths: [machineFile] });
         const segs = [];
         const realAdd = store.add.bind(store);
@@ -524,6 +544,7 @@ async function main() {
         const hooks = rec.hooks();
         let wakes = 0;
         hooks.poll({ wake: () => { wakes++; } });
+        runs.onRun((x) => { runsOut.push(x); if (rec) rec.addRun(x); });
         rec.start();
         await settle(60);
         // mgu-uplink's lease for this app (online)
@@ -620,6 +641,7 @@ async function main() {
                 d(IF.FES, 'statusVehicleDynamicEngine', { displaySportEnginePower: Math.round(kmh / 2), displaySportEngineTorque: Math.round(kmh / 1.5) });
             }
             if (k % 10 === 0) {
+                gearNow = kmh < 1 ? 0 : Math.min(8, 1 + Math.floor(kmh / 15));
                 d(IF.VI, 'statusGearboxDrive', { statusActualGearDrive: kmh < 1 ? 'N_OR_P' : 'G' + Math.min(8, 1 + Math.floor(kmh / 15)), statusActualStageDrive: kmh < 1 && t < 3 ? 'P' : 'D' });
                 d(IF.BDS, 'basicDataSet', { valueTemperatureTransmissionOil: 48 + 60 + Math.floor(t / 30), valueDistributionLongitudinalTorqueRearAxisFrontAxis: 3500,
                     qualifierValueDistributionLongitudinalTorqueRearAxisFrontAxis: 2 });
@@ -685,6 +707,20 @@ async function main() {
         ok(metas.every((x) => x.boot === BOOT && x.app === '0.29.0' && x.cols === 65) && nRows >= 1700 && nRows <= 1760,
             '3 every meta: boot id, app 0.29.0, 65 columns; ' + nRows + ' rows (one a tick while the trip was open)', String(nRows));
 
+        /* --- I1: the 0-100 in the meta, as the car's log line says it --- */
+        const runLines = logLines.filter((x) => /^info sig run 0-100 /.test(x));
+        const lm = runLines.length === 1 ? /^info sig run 0-100 (\d+\.\d\d) s q=(ok|low) n=(\d+) (\d+\.\d) Hz gaps p50\/max=\d+\/(\d+) ms start=(pair|extrap) .* mode=(\w+) gear (\S+)->(\S+) best=(\w+)$/.exec(runLines[0]) : null;
+        const metaRuns = [].concat.apply([], metas.map((x) => (Array.isArray(x.runs) ? x.runs.map((r) => Object.assign({ seq: x.seq }, r)) : [])));
+        const mr = metaRuns[0] || {};
+        const gearOf = (g) => (g === '?' ? null : Number(g));
+        ok(runsOut.length === 1 && runsOut[0].k === '0-100' && lm && metaRuns.length === 1 && mr.k === '0-100' && mr.t === Number(lm[1]) && mr.q === lm[2] && mr.n === Number(lm[3]) &&
+            mr.hz === Number(lm[4]) && mr.gap === Number(lm[5]) && mr.mode === lm[7] && mr.g0 === gearOf(lm[8]) && mr.g1 === gearOf(lm[9]) && mr.q === 'ok' && mr.mode === 'sport' &&
+            mr.t > 8 && mr.t < 9 && mr.m1 - mr.m0 >= Math.round(mr.t * 1000) - 10 && mr.m1 - mr.m0 <= Math.round(mr.t * 1000) + 10 && mr.m0 >= metas[mr.seq].mono0 - 20000 && mr.m1 <= metas[mr.seq].mono1,
+            'I1 the 0-100 from standing: one run in the meta of the segment that closed after it, the same as the car\'s "sig run" line (time, q, n, Hz, gap, mode, gears)',
+            JSON.stringify({ line: runLines, meta: metaRuns, out: runsOut.map((x) => [x.k, x.t, x.best]) }));
+        ok(!logLines.some((x) => /^info sig run 80-120 \d/.test(x)) && metas.every((x) => Array.isArray(x.runs)) && metaRuns.every((r) => r.k === '0-100'),
+            'I1 only finished runs of RUN.KINDS go to the meta (the 80-120 never reached 120: none); every meta has its runs list', JSON.stringify(metas.map((x) => (x.runs || []).length)));
+
         /* --- the upload --- */
         await waitFor(() => store.list().length === 0 && store.stats().pending === 0 && rec.view().up.state === 'idle', 30000);
         await waitFor(() => ls(path.join(recvDir, 'cars', CAR, 'logs')).length > 0, 15000);
@@ -735,7 +771,7 @@ async function main() {
         const col = (k) => F.INDEX[k];
         const vals = (k) => want.map((w) => w.cells[col(k)]).filter((x) => x !== '');
         const maxOf = (k) => Math.max.apply(null, vals(k).map(Number));
-        ok(maxOf('speed_kmh') >= 92 && maxOf('speed_kmh') <= 94 && maxOf('rpm') >= 3500 && vals('lat').length > 1000 && vals('gnss_lat').length > 1000 &&
+        ok(maxOf('speed_kmh') >= 104 && maxOf('speed_kmh') <= 106 && maxOf('rpm') >= 3500 && vals('lat').length > 1000 && vals('gnss_lat').length > 1000 &&
             vals('boost_fes_kpa').length > 0 && vals('boost_dme_kpa').length > 0 && vals('oil_press_bar').indexOf('3.40') >= 0 && vals('drive_mode').indexOf('SPORT') >= 0 &&
             vals('tyre_press_rl_bar').indexOf('2.70') >= 0 && vals('vstate').indexOf('12') >= 0 && vals('odo_km').indexOf('12345') >= 0 && vals('gps_fix').indexOf('3') >= 0,
             '4 the columns carry the drive: speed, rpm, both boosts (S1), oil pressure from the engine unit, the mode, tyres, the switch-off, the odometer, both positions',
@@ -752,6 +788,17 @@ async function main() {
         const first = want.find((w) => w.cells[iLat] !== '' && F.freshHas(w.fresh, iLat));
         ok(r.status === 200 && pts === freshPos && pts > 400 && first && r.text.indexOf('<trkpt lat="' + first.cells[iLat] + '" lon="' + first.cells[iLon] + '"') >= 0,
             '4 the GPX: a point for each row with a fresh position (' + pts + '), from the car\'s own cells', pts + ' / ' + freshPos);
+
+        /* --- I1 on the server: the stored segments' meta.runs, parsed back --- */
+        const segDir = path.join(recvDir, 'cars', CAR, 'trips', trip, 'seg');
+        const stored = [];
+        ls(segDir).filter((x) => /\.csv\.gz$/.test(x)).forEach((x) => {
+            let pz = null;
+            try { pz = F.parseSegment(zlib.gunzipSync(fs.readFileSync(path.join(segDir, x)))); } catch (e) { pz = null; }
+            if (pz && pz.ok) (pz.meta.runs || []).forEach((rr) => stored.push(Object.assign({ seq: pz.meta.seq }, rr)));
+        });
+        ok(ls(segDir).filter((x) => /\.csv\.gz$/.test(x)).length === segs.length && stored.length === 1 && JSON.stringify(stored) === JSON.stringify(metaRuns),
+            'I1 the receiver stored the segment with the same meta.runs (parsed back from its .csv.gz): the car\'s 0-100', JSON.stringify({ stored, files: ls(segDir) }));
 
         /* --- the app log on the server --- */
         const logDir = path.join(recvDir, 'cars', CAR, 'logs');
@@ -776,6 +823,7 @@ async function main() {
         ok(upLog.length > 0 && clean(upLog), '5 the app log on the server: no key, position or place name');
 
         /* --- the exit --- */
+        runs.stop();
         rec.stop();
         await settle(10);
         ok(c.intervals() === 0 && ls(qDir).length === 0, '5 the process exits: the timer gone, nothing left to write');

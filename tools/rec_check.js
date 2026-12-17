@@ -70,6 +70,11 @@
  *      after the clocks went forward is none (--:--), not an hour behind; of two zones the one with summer time (a first
  *      +120 in July: Central Europe; Eastern Europe all year), less one the car's own history rules out (Kaliningrad's
  *      +120 all year); after «взять их» the sun by the car's zone, not the hand-set one; nothing known: no place.
+ *  33. (0.31.0) The runs in the meta (shared/runs.js -> recorder.addRun -> meta.runs): kept while on with a trip open,
+ *      the next closed segment's (its m0 may lie before the segment), parseSegment keeps them; off or no trip: nothing;
+ *      a ninth pushes the first out (one log line a trip); 0-60mph never. rec_format cleanMeta: a good run as it is,
+ *      every bad field dropped with a 'meta' / 'runs' warning, not a list [] and the warning, none [] and no warning,
+ *      more than 8 the first 8; no prototype touched. RUN frozen, the rules runs.js times by.
  * Node 8 or later: ES2017 and Node 8 APIs only (it is meant to run under node:8.16.2 too). Data in a temporary folder.
  */
 const fs = require('fs');
@@ -3044,6 +3049,102 @@ async function timingRec() {
     X.rec.stop();
 }
 
+/* ---------------- 33. the runs in the meta (0.31.0) ---------------- */
+
+const RUN_OK = Object.freeze({ k: '0-100', t: 4.93, m0: 5001200, m1: 5006130, n: 52, hz: 10.3, gap: 131, q: 'ok', mode: 'sport', g0: 1, g1: 2 });
+async function checkRuns() {
+    // cleanMeta through parseMeta (the meta line as the receiver reads it)
+    const meta = (runs) => {
+        const m = { v: 1, car: 'car-abc123', trip: TRIP, seq: 0 };
+        if (runs !== undefined) m.runs = runs;
+        return F.parseMeta('#catrec ' + JSON.stringify(m));
+    };
+    const warned = (r) => r.warnings.some((w) => w.code === 'meta' && w.col === 'runs');
+    const good = meta([RUN_OK, Object.assign({}, RUN_OK, { k: '80-120', t: 2.81, m1: 5004010, q: 'low', mode: 'other', g0: null, g1: null })]);
+    ok(good.ok && JSON.stringify(good.meta.runs[0]) === JSON.stringify(RUN_OK) && good.meta.runs.length === 2 && good.meta.runs[1].g0 === null && !warned(good),
+        '33 cleanMeta: good runs as they are (both kinds, q low, mode other, gears null), no warning', JSON.stringify(good.meta.runs));
+    const none = meta(undefined), notList = meta({ k: '0-100' }), str = meta('[]');
+    ok(JSON.stringify(none.meta.runs) === '[]' && !warned(none) && JSON.stringify(notList.meta.runs) === '[]' && warned(notList) && JSON.stringify(str.meta.runs) === '[]' && warned(str),
+        '33 cleanMeta: no runs -> [] and no warning; not a list -> [] and the meta/runs warning');
+    const bad = {
+        k: ['0-60mph', '0-200', null], t: [-0.01, 60.01, '4.93', null], m0: [-1, 1.5, '5001200', F.NUM_LIMIT + 1], m1: [5001200, 5001199, 5006131.5],
+        n: [1, 100001, 2.5], hz: [-0.1, 500.1, '10'], gap: [-1, 60001, 1.5], q: ['good', null], mode: ['sport+', 'hybrid', null], g0: [-2, 11, 1.5, '1'], g1: [-2, 11, 'N'],
+        extra: [], k2: [],
+    };
+    const slipped = [];
+    Object.keys(bad).forEach((f) => bad[f].forEach((v) => {
+        const one = Object.assign({}, RUN_OK);
+        one[f] = v;
+        const r = meta([one, RUN_OK]);
+        if (!(r.ok && r.meta.runs.length === 1 && JSON.stringify(r.meta.runs[0]) === JSON.stringify(RUN_OK) && warned(r))) slipped.push(f + '=' + JSON.stringify(v));
+    }));
+    // t and m1 - m0 must agree to 10 ms
+    const off = meta([Object.assign({}, RUN_OK, { m1: RUN_OK.m1 + 11 })]), on = meta([Object.assign({}, RUN_OK, { m1: RUN_OK.m1 + 10 })]);
+    ok(!slipped.length && off.meta.runs.length === 0 && warned(off) && on.meta.runs.length === 1 && !warned(on),
+        '33 cleanMeta: every bad field (k, t, m0, m1, n, hz, gap, q, mode, g0, g1; m1 - m0 more than 10 ms from t) drops the run with the meta/runs warning', slipped.join(', '));
+    ok(F.cleanRun(Object.assign({}, RUN_OK, { t: NaN })) === null && F.cleanRun(Object.assign({}, RUN_OK, { hz: Infinity })) === null && F.cleanRun([RUN_OK]) === null &&
+        F.cleanRun(Object.assign({}, RUN_OK, { k: '0-60mph' })) === null && F.cleanRun(null) === null && F.cleanRun(Object.create(RUN_OK)) === null,
+        '33 cleanRun: NaN, Infinity, a list, 0-60mph, null, inherited fields: none');
+    const nine = meta(Array.from({ length: 10 }, (x, i) => Object.assign({}, RUN_OK, { m0: RUN_OK.m0 + i, m1: RUN_OK.m1 + i })));
+    ok(nine.meta.runs.length === 8 && nine.meta.runs[0].m0 === RUN_OK.m0 && nine.meta.runs[7].m0 === RUN_OK.m0 + 7 && warned(nine), '33 cleanMeta: 10 runs -> the first 8 and the warning');
+    const evil = F.parseMeta('#catrec {"v":1,"car":"car-abc123","trip":"' + TRIP + '","seq":0,"runs":[{"__proto__":{"polluted":1},"k":"0-100","t":4.93,"m0":5001200,"m1":5006130,"n":52,"hz":10.3,"gap":131,"q":"ok","mode":"sport","g0":1,"g1":2,"constructor":{"x":1}}]}');
+    ok(evil.ok && evil.meta.runs.length === 1 && ({}).polluted === undefined && Object.getPrototypeOf(evil.meta.runs[0]) === Object.prototype &&
+        JSON.stringify(Object.keys(evil.meta.runs[0])) === JSON.stringify(['k', 't', 'm0', 'm1', 'n', 'hz', 'gap', 'q', 'mode', 'g0', 'g1']),
+        '33 cleanMeta: a run with __proto__ and constructor keys: only its own fields kept, no prototype touched', JSON.stringify(evil.meta.runs));
+    // RUN: frozen, the rules runs.js times by
+    const src = fs.readFileSync(path.join(ROOT, 'shared', 'runs.js'), 'utf8');
+    const R = F.RUN;
+    ok(Object.isFrozen(R) && ['KINDS', 'FROM', 'TO', 'MIN_S', 'MODES'].every((k) => Object.isFrozen(R[k])) && JSON.stringify(R.KINDS) === '["0-100","80-120"]' &&
+        R.STILL_KMH === 0.5 && R.STILL_MS === 1000 && R.START_KMH === 1 && R.DROP_KMH === 3 && R.MAX_MS === 20000 && R.GAP_MS === 500 && R.OK_HZ === 8 && R.OK_GAP_MS === 250 &&
+        R.MIN_S['0-100'] === 3 && R.MIN_S['80-120'] === 1.5 && R.MAX_IN_META === 8 && JSON.stringify(R.MODES) === '["sport","comfort","eco","other"]' &&
+        /const RUN = F\.RUN;/.test(src) && ['STILL_KMH', 'STILL_MS', 'START_KMH', 'DROP_KMH', 'MAX_MS', 'GAP_MS', 'OK_HZ', 'OK_GAP_MS'].every((k) => src.indexOf('RUN.' + k) >= 0 && !new RegExp('const ' + k + '\\b').test(src)),
+        '33 rec_format RUN: frozen, the contract\'s values; shared/runs.js takes its thresholds from it (none of its own)');
+    // the recorder: addRun -> the next closed segment's meta.runs
+    {
+        const X = await mkRec();
+        X.drive(2000, 30);
+        const seg0 = X.rec.seg && X.rec.seg.mono0;
+        X.rec.addRun(Object.assign({}, RUN_OK, { m0: seg0 - 5000, m1: seg0 - 5000 + 4930, extra: 'x', best: 'new', card: true, at: 1767225600001 }));
+        X.rec.addRun(Object.assign({}, RUN_OK, { k: '0-60mph' }));
+        X.rec.addRun(Object.assign({}, RUN_OK, { k: '80-120', t: 2.5, m1: RUN_OK.m0 + 2500 }));
+        X.drive(60000, 30);
+        const first = X.store.added[0], p = first && X.parse(first);
+        const want = [{ k: '0-100', t: 4.93, m0: seg0 - 5000, m1: seg0 - 70, n: 52, hz: 10.3, gap: 131, q: 'ok', mode: 'sport', g0: 1, g1: 2 },
+            { k: '80-120', t: 2.5, m0: RUN_OK.m0, m1: RUN_OK.m0 + 2500, n: 52, hz: 10.3, gap: 131, q: 'ok', mode: 'sport', g0: 1, g1: 2 }];
+        ok(first && JSON.stringify(first.meta.runs) === JSON.stringify(want) && p.ok && JSON.stringify(p.meta.runs) === JSON.stringify(want) && !p.warnings.some((w) => w.col === 'runs') &&
+            first.meta.runs[0].m0 < first.meta.mono0,
+            '33 addRun while on with a trip open: the next closed segment\'s meta.runs (its fields only, 0-60mph never, m0 before the segment\'s mono0 fine); parseSegment keeps them',
+            JSON.stringify(first && first.meta.runs));
+        X.drive(60000, 30);
+        ok(X.store.added.length >= 2 && JSON.stringify(X.store.added[1].meta.runs) === '[]', '33 ... and only that one: the segment after carries none', JSON.stringify(X.store.added[1] && X.store.added[1].meta.runs));
+        for (let i = 0; i < 10; i++) X.rec.addRun(Object.assign({}, RUN_OK, { m0: RUN_OK.m0 + i, m1: RUN_OK.m1 + i }));
+        X.drive(60000, 30);
+        const last = X.store.added[X.store.added.length - 1];
+        const cut = X.log.lines.filter((l) => /more than 8 runs/.test(l));
+        ok(last.meta.runs.length === 8 && last.meta.runs[0].m0 === RUN_OK.m0 + 2 && last.meta.runs[7].m0 === RUN_OK.m0 + 9 && cut.length === 1,
+            '33 ten runs in one segment: the last 8 kept (the ninth pushes the first out), one log line a trip', JSON.stringify(last.meta.runs.map((r) => r.m0 - RUN_OK.m0)) + ' ' + cut.join(' | '));
+        let threw = null;
+        try { [null, undefined, 'x', 5, [], {}, { k: '0-100' }].forEach((r) => X.rec.addRun(r)); } catch (e) { threw = e; }
+        X.drive(60000, 30);
+        const junk = X.store.added[X.store.added.length - 1], pj = X.parse(junk);
+        ok(!threw && pj.ok && JSON.stringify(junk.meta.runs) === '[]' && !pj.warnings.some((w) => w.col === 'runs') && X.log.lines.some((l) => /run left out of the meta/.test(l)),
+            '33 addRun(rubbish): never throws; a run the receiver would refuse (no fields) is never written (a warning)', JSON.stringify(junk.meta.runs));
+        X.rec.stop();
+    }
+    {
+        const off = await mkRec({ values: { recOn: false } });
+        off.rec.addRun(RUN_OK);
+        off.drive(70000, 30);
+        const idle = await mkRec();
+        idle.rec.addRun(RUN_OK);
+        const noTrip = !idle.rec.trip;
+        idle.drive(70000, 30);
+        ok(!off.store.added.length && !off.rec.trip && noTrip && idle.store.added.length && idle.store.added.every((sg) => JSON.stringify(sg.meta.runs) === '[]'),
+            '33 off, or no trip open: addRun keeps nothing (a later trip\'s segments carry no runs)', JSON.stringify(idle.store.added.map((sg) => sg.meta.runs)));
+        off.rec.stop(); idle.rec.stop();
+    }
+}
+
 /* ---------------- 15. timing ---------------- */
 
 function timing() {
@@ -3106,6 +3207,7 @@ async function main() {
         await checkRecNeverThrows();
         await checkBeat();
         await checkCarClock();
+        await checkRuns();
         checkNode8();
         timing();
         await timingRec();

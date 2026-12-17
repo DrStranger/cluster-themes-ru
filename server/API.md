@@ -89,6 +89,13 @@ must equal the headers; the data file is written atomically, then its summary, t
 `warnings` are rec_format's: `[{code, col?, n, row?}]`, codes only (`cell`, `meta`, `rows`, `cols`, `crlf`,
 `mono_order`), never a cell's text. A malformed cell is kept empty; the segment is still taken.
 
+Since app 0.31.0 the meta may carry `runs`, the car's own finished 0-100 and 80-120 since the segment before (at most
+8, each `{k, t, m0, m1, n, hz, gap, q, mode, g0, g1}`, checked by `rec_format.cleanRun` against `rec_format.RUN`; `m0`
+may lie in an earlier segment of the same boot). The stored `.csv.gz` keeps them as sent; read back
+(`rec_format.parseSegment`), a bad run, or `runs` that is not a list, is left out with a `meta` warning
+(`col: "runs"`), and the upload is still 201. Format 1 stays 1, and a receiver older than 0.31 drops the field. The
+segment's summary `.json` does not list them yet.
+
 ## POST /api/v1/pair (no auth)
 
 Pairing works **only while the owner has opened it**: «Открыть сопряжение на 10 минут» on `/cars`. The window closes

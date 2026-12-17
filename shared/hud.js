@@ -272,8 +272,18 @@
  * {{verdict}} {{shiftPrompt}} (SHIFT at the shift point) {{coldNote}} (only while the oil is cold).
  * Units follow the "units" setting: us = mph, °F, psi; metric = km/h, °C, bar.
  * {{intake}} (intake air, from the engine unit: app.json config.dme.intake) {{boostPeak}} (the highest boost since the last
- * 0-60 run started) {{avgSpeed}} (average moving speed this drive, from its first minute; THIS TRIP: _trip) {{run}} (the 0-60 clock running, else the last time, s) {{runBest}} {{runState}} (READY / GO / DONE)
- * {{runLabel}} (0-60 MPH, 0-100 KM/H): runs.js. {{warm}}: WARMING UP while the oil is under 80 C, then ENGINE WARM.
+ * 0-60 or 0-100 run started) {{avgSpeed}} (average moving speed this drive, from its first minute; THIS TRIP: _trip)
+ * {{run}} (the running clock of the units' kind, 0-60mph on us, else 0-100, 1 decimal, else its last time, 2 decimals,
+ * else 0.00) {{runBest}} (the quickest 'ok' of every drive mode bucket, else the old timer's best, else -.--)
+ * {{runState}} (READY / GO / DONE) {{runLabel}} (0-60 MPH, 0-100 KM/H) {{runCard}} (the HUD's line for a run just timed:
+ * "0-100 4.93 · NEW BEST", '' without one): 0.31.0, ctx.runs, the process's one timer (shared/runs.js, main.js makes it;
+ * null: 0.00, -.--, empty). "showWhen" "runCard" / "!runCard": a text shown only while the card shows (CARD_MS after a
+ * run) / only while it does not; "runTone": true on a text: the literal green of a new best (VERDICT SPOT ON) while its
+ * card says NEW BEST. The cluster's card is the warnings box's own note (bmw_alerts.js own, behind BMW's and the demos',
+ * before the tyres': _runNote), its amber box's u_line and u_head green for a new best, for any other run the theme's
+ * line and a neutral light grey header (RUN_HEAD: the head role is amber in Track, as BMW's warnings are, and green in
+ * Retro, as a new best is), its literal colours again after (_alertTone). {{warm}}: WARMING UP while the oil is under 80 C, then
+ * ENGINE WARM.
  * 0.27.0's readouts (sensors.js, a readout slot or the token; '--' without a value, plausible numbers on demo data):
  * {{gearboxOil}} {{rearAxleTemp}} {{chargeAirTemp}} {{exhaustTemp}} {{radiatorOutTemp}} (temperature unit), {{oilPressure}}
  * {{fuelRail}} {{brakePressure}} {{boostTarget}} (pressure unit), {{rearTorque}} (Nm / lb-ft), {{xdriveClutchLoad}} {{awdSplit}}
@@ -326,6 +336,9 @@ const { ClusterRender, DEFAULT_PATH } = require('./cluster_render_client.js');
 const Layouts = require('./layouts');
 const hudFit = require('./hud_fit');               // a layout for the HUD's real size (the F-series 480x240 HUD)
 const { THEMES, M_STRIPE, LIGHTS, VERDICT, color } = require('./hud_themes');
+// the run card's header strip for a run that is no new best: light (the ink head text reads on it), never the warnings'
+// amber nor the record's green, in every theme
+const RUN_HEAD = [226, 228, 232, 255];
 const ShiftScore = require('./shift_score');
 const visible = require('./visible');
 const sun = require('./sun');
@@ -337,7 +350,6 @@ const Car = require('./kit/car');
 const Waze = require('./waze');
 const Screen = require('./screen');
 const badges = require('./badges');
-const Runs = require('./runs');
 const holidays = require('./holidays');
 const VehicleState = require('./vehicle_state');    // the switch-off guard: no new layer while the car switches off
 const ShiftCue = require('./shift_cue');            // the count-in shift lights (setting "shiftCue")
@@ -761,9 +773,11 @@ class HudApp {
         this.dmePeers = [];              // the other engines this one asks it for; both set by main.js before start()
         this.recHooks = null;            // the trip recorder's { want, put, poll } (shared/recorder.js), set by main.js before start()
         this.demoPeers = [];             // the cluster's: the HUD engine, whose drive demo stops with ours at a real BMW warning (main.js)
-        this.boostPeak = null;           // bar, the highest boost since the last 0-60 run started ({{boostPeak}})
-        this.runs = new Runs(ctx.dataDir, this.log);   // the 0-60 timer (runs.js)
-        this.runs.onStart = () => { this.boostPeak = null; };
+        this.boostPeak = null;           // bar, the highest boost since the last 0-60 or 0-100 run started ({{boostPeak}})
+        this.runs = ctx.runs || null;    // the process's run timer (shared/runs.js, main.js; null: none)
+        try {
+            if (this.runs && typeof this.runs.onStart === 'function') this.runs.onStart((k) => { if (k === '0-100' || k === '0-60mph') this.boostPeak = null; });
+        } catch (e) { this.log.warn('runs onStart: ' + e); }
         this.tripKm = 0;                 // THIS TRIP, this drive (_trip: as the trip recorder counts one): km driven and
         this.tripMs = 0;                 // ms moving, for {{avgSpeed}}
         this.tripT = 0;                  // monotonic ms of the last _trip
@@ -781,7 +795,7 @@ class HudApp {
         this.tyres = { p: {}, t: {}, tgt: {} };                         // TPMS pressure (bar), temperature (C), BMW's target (bar) per corner FL FR RL RR
         // the tyres against BMW's target (tyres.js, the cluster only): their colours, the morning card in the warnings box
         this.tyreWatch = this.target === 'panel' ? new tyres.Watch({ file: path.join(ctx.dataDir || '.', 'tyre_target.json'), log: this.log }) : null;
-        if (this.alerts && this.tyreWatch) this.alerts.own = () => (this._demoTagOn() ? null : this.tyreWatch.note(Date.now()));
+        if (this.alerts) this.alerts.own = () => (this._demoTagOn() ? null : (this._runNote() || (this.tyreWatch ? this.tyreWatch.note(Date.now()) : null)));
         this.warmSt = {};                // the warm-up line's latch (smart_temps.js warmLine)
         this.activeName = null;          // the layout shown now ('off' = nothing)
         this.pixelBytes = 0;             // what the layout's image layers and glyph atlases cost of cluster-render's pixel memory
@@ -2198,12 +2212,38 @@ class HudApp {
      */
     _alertsTogether() {
         const n = this.alerts ? this.alerts.now() : null;
-        const key = (this._demoTagOn() ? 'demo' : '') + (n ? '|' + n.red + '|' + n.head + '|' + n.title + '|' + n.sub : '');
+        this._alertTone(n);
+        const key = (this._demoTagOn() ? 'demo' : '') + (n ? '|' + n.red + '|' + n.head + '|' + n.title + '|' + n.sub + '|' + (n.tone || '') : '');
         if (key === this.alertKey) return;
         this.alertKey = key;
         this.widgets.forEach((x) => {
             if (x.alertish === undefined) x.alertish = x.w.tone === 'demo' || /alert/.test(String(x.w.showWhen || ''));
             if (x.alertish) x.lastPaint = 0;
+        });
+    }
+    /** The run card for the warnings box (bmw_alerts.js own): Runs.noteRu of the timer's card now, else null. Never throws. */
+    _runNote() {
+        try {
+            const c = this.runs && typeof this.runs.card === 'function' ? this.runs.card() : null;
+            return c ? this.runs.constructor.noteRu(c) : null;
+        } catch (e) { return null; }
+    }
+    /**
+     * The amber box's colours for the note n (every tick, a uniform only when it changes, a box built anew included): a
+     * run card's 'record' the literal green of a new best, its 'run' the theme's line role and RUN_HEAD (the head role
+     * would be amber in Track, green in Retro), anything else (no card, the tyres', Check Control) the layout's own
+     * literal colours. No new layer, no rebuild.
+     */
+    _alertTone(n) {
+        const tone = n && n.kind === 'run' ? (n.tone === 'record' ? 'record' : 'run') : '';
+        this.widgets.forEach((x) => {
+            if (x.toneBox === undefined) x.toneBox = x.w.type === 'box' && !x.sheet && [].concat(x.w.showWhen || []).indexOf('alertAmber') >= 0;
+            if (!x.toneBox || !x.c || !x.ref || (x.tone || '') === tone) return;
+            x.tone = tone;
+            const t = this.theme, w = x.w, green = VERDICT['SPOT ON'];
+            const line = tone === 'record' ? green : tone === 'run' ? color(t, 'line') : color(t, w.line || 'line');
+            const head = tone === 'record' ? green : tone === 'run' ? RUN_HEAD : color(t, w.headColor || 'head');
+            try { x.c.uniform(x.ref, 'u_line', rgba(line)); x.c.uniform(x.ref, 'u_head', rgba(head)); } catch (e) { this.log.warn('alert tone: ' + e); }
         });
     }
 
@@ -2466,7 +2506,8 @@ class HudApp {
         if (!this.tyreWatch) return;
         const corners = {};
         TYRE_CORNERS.forEach((k) => { corners[k] = { tgt: this.tyres.tgt[k], p: this.tyres.p[k], t: this.tyres.t[k] }; });
-        const blocked = !!(this.alerts && this.alerts.realNow()) || this._demoTagOn();
+        // 0.31.0: a run card showing holds the tyres' too (it would run out under it): theirs comes after, whole
+        const blocked = !!(this.alerts && this.alerts.realNow()) || this._demoTagOn() || !!this._runNote();
         this.tyreWatch.tick(now, { seq: this.driveSeq || 0, tripMs: this.tripMs, demo: !!this.car.data().demo, blocked, psi: this._us('pressure'), corners });
     }
 
@@ -2646,10 +2687,11 @@ class HudApp {
             case 'u:pressure': return usP ? 'psi' : 'bar';
             case 'intake': { const v = this._raw('intake'); return fix(isNum(v) ? (usT ? v * 9 / 5 + 32 : v) : v, 0); }
             case 'boostPeak': { const v = this.boostPeak; return usP ? fix(isNum(v) ? v * 14.5038 : v, 1) : fix(v, 2); }
-            case 'run': { const v = this.runs.shown(Date.now()); return isNum(v) ? v.toFixed(this.runs.state === 'run' ? 1 : 2) : '0.00'; }
-            case 'runBest': { const v = this.runs.best[us ? 'us' : 'metric']; return v > 0 ? v.toFixed(2) : '-.--'; }
-            case 'runState': return this.runs.word();
+            case 'run': { const v = this.runs ? this.runs.shown(us ? '0-60mph' : '0-100') : null; return v && isNum(v.t) ? v.t.toFixed(v.running ? 1 : 2) : '0.00'; }
+            case 'runBest': { const v = this.runs ? this.runs.best(us ? '0-60mph' : '0-100') : null; return v && v.t > 0 ? v.t.toFixed(2) : '-.--'; }
+            case 'runState': return this.runs ? this.runs.state(us ? '0-60mph' : '0-100') : '';
             case 'runLabel': return us ? '0-60 MPH' : '0-100 KM/H';
+            case 'runCard': { const c = this.runs ? this.runs.card() : null; return c ? this.runs.constructor.hudText(c) : ''; }
             case 'warm': { const o = this._raw('oil'); return isNum(o) ? (o < 80 ? 'WARMING UP' : 'ENGINE WARM') : ''; }
             case 'badge': return badges.text(this.setting('badge'), this.setting('badgeBMW') === true);
             case 'speed': case 'speed2': {          // speed2: the other unit
@@ -3696,6 +3738,11 @@ class HudApp {
         if (sw === '!media') return !this._mediaOn();
         if (sw === 'mapUp') return this.setting('mapUp') === true;
         if (sw === '!mapUp') return this.setting('mapUp') !== true;
+        if (sw === 'runCard' || sw === '!runCard') {        // 0.31.0: the run card (shared/runs.js card())
+            let on = false;
+            try { on = !!(this.runs && this.runs.card()); } catch (e) { on = false; }
+            return sw === 'runCard' ? on : !on;
+        }
         return true;
     }
 
@@ -3715,8 +3762,6 @@ class HudApp {
         this._cueTick(now);
         if (now - (this.bumpAt || 0) >= 1000) { this.bumpAt = now; smartTemps.bumpTick(this); }
         if (now - (this.tyreAt || 0) >= 1000 || now < (this.tyreAt || 0)) { this.tyreAt = now; this._tyreTick(now); }   // 0.30.0: tyres.js
-        // the 0-60 timer only on the car's own data (the demo drive would set a best time)
-        if (!this.car.data().demo) this.runs.update(this.car.data().speed, now, this.setting('units') === 'us' ? 'us' : 'metric');
         this._trip(now);
         if (this.rebuildAtStop && !this._moving()) { this.rebuildAtStop = false; this._rebuild(); return; }
         this._gTick(now);
@@ -3765,6 +3810,7 @@ class HudApp {
             speed: live.speed, speedAt: car.speedSampleAt, stage: live.stage });
         if (ev === 'start') { this.tripKm = 0; this.tripMs = 0; this.driveSeq++; this.resetG(); }
         if (ev) this.log.info('drive ' + (ev === 'start' ? 'started' : 'ended (' + ev.slice(4) + ')') + ': THIS TRIP ' + this.tripKm.toFixed(1) + ' km, ' + Math.round(this.tripMs / 1000) + ' s moving');
+        if (ev && typeof this.onDrive === 'function') { try { this.onDrive(ev); } catch (e) { /* the signal probe (main.js) never stops a drive */ } }
         const t = this.drive.mono(), dt = this.tripT ? Math.max(0, Math.min(1000, t - this.tripT)) : 0;
         this.tripT = t;
         const d = car.data();
@@ -3884,7 +3930,7 @@ class HudApp {
             // can flash a warning at each flash phase too. A speed readout: at each car sample, at its own pace (_speedMs)
             if (x.instant === undefined) {
                 x.speedish = this._speedish(w);
-                x.instant = x.speedish || !!(w.hotWhen || w.coldWhen || w.near || w.colorBy || /alert/.test(String(w.showWhen || '')));   // a BMW warning: at once
+                x.instant = x.speedish || !!(w.hotWhen || w.coldWhen || w.near || w.colorBy || /alert/.test(String(w.showWhen || ''))) || /runCard/.test(String(w.showWhen || ''));   // a BMW warning, a run card: at once
                 x.warnish = /\{\{(oil|coolant|boost|slot:)/.test(String(w.text || ''));
             }
             if (!force && now - x.lastPaint < (x.speedish ? this._speedMs(x) : (w.rate || TEXT_MS))) return;
@@ -3908,6 +3954,11 @@ class HudApp {
                 role = this.tyreWatch.tone(w.tyreTone, this.tyres.tgt[w.tyreTone], this.tyres.p[w.tyreTone], this.tyres.t[w.tyreTone], role);   // tyres.js
                 // a soft tyre is a lasting reading, not a passing warning: its amber dims at night as the theme's warm does
                 if (role === tyres.AMBER && this.nightOn) role = tyres.AMBER.map((v, i) => (i < 3 ? Math.round(v * Math.max(NIGHT_DIM, WARM_DIM)) : v));
+            }
+            if (w.runTone && this.runs) {           // 0.31.0: a new best's literal green while its run card shows
+                let c = null;
+                try { c = this.runs.card(); } catch (e) { c = null; }
+                if (c && c.q === 'ok' && c.best === 'new') role = VERDICT['SPOT ON'];
             }
             // over its warning limit: the value flashes in the shift red
             // ("warnFlash": false: not on a tile that turns red itself, the Dyno theme's)

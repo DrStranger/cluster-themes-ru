@@ -43,6 +43,9 @@
  *      every error code (the cameras' too) and route, README names every setting, the folders (mkdir, chown -R) and
  *      Telegram's steps; `docker compose config` and builds FROM scratch with BuildKit and the classic builder when
  *      docker is here (no image is pulled): no .env, no data/ and no docs in the image either way.
+ *  16. (0.31.0) The runs in the meta (rec_format meta.runs, the car's run timer): a segment with runs is 201 and its
+ *      stored file parses to the same runs; bad runs (a bad run, not a list) are 201 with the meta/runs warning, never
+ *      422 (format 1 stays 1).
  * Node 20 or later (the receiver runs on Node 24). Data in temporary folders, removed at the end.
  */
 const fs = require('fs');
@@ -192,7 +195,8 @@ const GPS = new Set(F.COLUMNS.filter((c) => c.group === 'gps').map((c) => c.key)
 
 /**
  * A segment as the car writes it: { car, trip, seq, rows (600), tripMono0, mono0, clock ('ok'|'unset'), off (utc -
- * mono), extra: [later columns], final, why, lost, noFresh }. -> { text, gz, sha, lines, cols, meta }.
+ * mono), extra: [later columns], final, why, lost, noFresh, meta: { more meta fields (0.31.0: runs) } }. -> { text, gz,
+ * sha, lines, cols, meta }.
  */
 function segment(o) {
     const n = o.rows === undefined ? 600 : o.rows;
@@ -220,6 +224,7 @@ function segment(o) {
         clock: clockOk ? 'ok' : 'unset', off_ms: clockOk ? o.off : null, tz_min: 60, mono0: o.mono0, mono1: mono,
         rows: n, cols: cols.length + 3, upd, lost: o.lost || 0
     };
+    if (o.meta) Object.keys(o.meta).forEach((k) => { meta[k] = o.meta[k]; });
     let text = F.metaLine(meta) + '\n' + F.segmentBody(cols, lines);
     if (o.noFresh) text = text.split('\n').map((l, i) => (i >= 2 && l ? l.replace(/^([^,]*,[^,]*,)0,/, '$1,') : l)).join('\n');
     const gz = zlib.gzipSync(Buffer.from(text), { level: 6 });
@@ -1612,6 +1617,29 @@ function checkDocker() {
 
 module.exports = { segment, upload, startServer, request, get, formPost, pairCar, newKey, shaHex, tripName, envFor };
 
+/* ---------------- 16. the runs in the meta (0.31.0) ---------------- */
+
+async function checkRuns() {
+    const dir = tmpDir();
+    const srv = await startServer(dir);
+    const key = await pairCar(srv, CAR);
+    const trip = tripName(31);
+    const runs = [{ k: '0-100', t: 4.93, m0: MONO + 1200, m1: MONO + 6130, n: 52, hz: 10.3, gap: 131, q: 'ok', mode: 'sport', g0: 1, g1: 2 },
+        { k: '80-120', t: 2.81, m0: MONO - 30000, m1: MONO - 27190, n: 120, hz: 42.7, gap: 60, q: 'ok', mode: 'other', g0: null, g1: null }];
+    const s0 = segOf(trip, 0, { meta: { runs } });
+    const r = await upload(srv, key, s0);
+    const f0 = path.join(dir, 'cars', CAR, 'trips', trip, 'seg', '000000.csv.gz');
+    let back = null;
+    try { back = F.parseSegment(zlib.gunzipSync(fs.readFileSync(f0))); } catch (e) { back = null; }
+    ok(r.status === 201 && r.json.stored === 'new' && !r.json.warnings.length && back && back.ok && JSON.stringify(back.meta.runs) === JSON.stringify(runs),
+        '16 a segment with meta.runs: 201, no warning; the stored .csv.gz parses to the same runs (one with m0 before the segment)', r.status + ' ' + r.text);
+    const bad = segOf(trip, 1, { meta: { runs: [runs[0], { k: '0-60mph', t: 4.9 }, 'x'] } }), notList = segOf(trip, 2, { meta: { runs: { k: '0-100' } } });
+    const rb = await upload(srv, key, bad), rn = await upload(srv, key, notList);
+    const has = (x) => x.json && Array.isArray(x.json.warnings) && x.json.warnings.some((w) => w.code === 'meta' && w.col === 'runs');
+    ok(rb.status === 201 && has(rb) && rn.status === 201 && has(rn), '16 bad runs (a 0-60mph, a string; not a list): 201 with the meta/runs warning, never 422', rb.text + ' | ' + rn.text);
+    await srv.close();
+}
+
 async function main() {
     if (process.argv[2] === '--heap-child') return heapChild(process.argv[3], process.argv[4], process.argv[5], process.argv[6]);
     const t0 = Date.now();
@@ -1634,6 +1662,7 @@ async function main() {
         await checkMemory();
         checkDeployFiles();
         checkDocker();
+        await checkRuns();
     } finally {
         rmAll();
     }

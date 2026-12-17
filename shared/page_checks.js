@@ -15,10 +15,20 @@
  *   Calibration: the test pictures (grid, map window; grid, HUD window) on either display. Turning one on keeps the
  *      display's own theme keys in checks.json; "Remove calibration" puts them back, and so does leaving it on the page
  *      another way (the arrows, the gallery, the switch, page.js uncal()).
- *   Developer details: the engines' status lines, the drive mode check, the warnings' and media checks, the map, the
- *      HUD's pixels and hello, the car's clock (car_clock.js diag), the trip recorder's line (page_recorder.js devLine), the
- *      page's language, the version.
- *      18 px, Latin is fine here.
+ *   Developer details: two tabs (0.31.0; chips at y 64, keys details:tab:gen and details:tab:sig, «Общее» first each
+ *      time the view opens).
+ *      General: the engines' status lines, the drive mode check, the warnings' and media checks, the map, the HUD's
+ *      pixels and hello, the car's clock (car_clock.js diag), the trip recorder's line (page_recorder.js devLine), the
+ *      signal probe's line (sig_probe.js diag: rows seen, Light and VSM), the 0-100 timer's (hud.runs.diag(), when the
+ *      engine's timer has one), the settings restored at the start (ctx.settings.restored, when the kit's store says
+ *      so), the page's language, the version. Lines that do not fit above the bottom are left out (the version is
+ *      kept: the language goes into its line).
+ *      Signals: the probe's rows (sig_probe.js rows()) in two columns, "<label>  n <count>  <last value>" (the count
+ *      from a million on as «1.2M»; the value cut to the column, 40 characters at most), or its state while there is none: «нет в машине», «ждёт», «пропущено:
+ *      зависло в прошлый раз», «зависло», «—». Light and VSM hung now or skipped (hung last time): a line says what
+ *      waits, and «Проверить снова» (key sig:retry) removes the breaker for the next start. Drawn again every second
+ *      while the tab is open (a timer, as the mirror test's), and when the probe says so (onChange).
+ *      18 px, Latin is fine here; never the recorder's key or a position (the probe's rows carry neither).
  * Plain Node 8 (the car's 8.16.2).
  */
 const PT = require('./page_text');
@@ -265,7 +275,21 @@ function calOff(p) {
 const details = {
     title: () => L('Developer details'),
     hint: () => '',
+    open(p) {
+        // the probe's changes redraw the page (once per page)
+        if (p.sig && !p._sigListen && typeof p.sig.onChange === 'function') {
+            p._sigListen = true;
+            try { p.sig.onChange(() => p.kick()); } catch (e) { p.ctx.log.warn('page: signal probe onChange: ' + e); }
+        }
+    },
     draw(p, cv, v, bottom) {
+        // the two tabs (0.31.0): «Общее», these lines from y 136 down; «Сигналы», signalsTab
+        const tab = v.tab === 'sig' ? 'sig' : 'gen';
+        p.chips(cv, X, 64, [
+            { text: L('General'), on: tab === 'gen', run: () => { v.tab = 'gen'; p.kick(); }, key: 'details:tab:gen' },
+            { text: L('Signals'), on: tab === 'sig', run: () => { v.tab = 'sig'; p.kick(); }, key: 'details:tab:sig' },
+        ]);
+        if (tab === 'sig') { signalsTab(p, cv, bottom); return; }
         const lines = [];
         let i18n = null;
         try { i18n = require('./kit/i18n'); } catch (e) { i18n = null; }
@@ -276,7 +300,9 @@ const details = {
             if (h.client) lines.push('  hello: ' + (h.client.backend || '-') + ' ' + (h.client.targets || '-') + (id === 'hud' ? ' · hud_probe ' + (h.client.hudProbes ? 1 : h.client.hudProbeKnown ? 0 : 'none') + (h.client.hudProbeRange ? ' ' + h.client.hudProbeRange : '') : ''));
         });
         const c = p.E.cluster && p.E.cluster.hud, h = p.E.hud && p.E.hud.hud, any = c || h;
-        if (any && any.modeDiagLines) any.modeDiagLines((p.any().cfg && p.any().cfg.modeCheck) || ['HMI', 'MDrive', 'Engine', 'Sport2']).forEach((s) => lines.push(s));
+        const modeAt = lines.length;
+        const mode = any && any.modeDiagLines ? any.modeDiagLines((p.any().cfg && p.any().cfg.modeCheck) || ['HMI', 'MDrive', 'Engine', 'Sport2']) : [];
+        mode.forEach((s) => lines.push(s));
         if (c && c.alertsDiagLine && c.alertsDiagLine()) lines.push(c.alertsDiagLine());
         if (any && any.mediaDiagLine && any.mediaDiagLine()) lines.push(any.mediaDiagLine());
         if (c && c.waze) {
@@ -293,14 +319,138 @@ const details = {
         if (p.clock && typeof p.clock.diag === 'function') { try { lines.push(p.clock.diag()); } catch (e) { lines.push('Clock: ' + e.message); } } else lines.push('Clock: none (car_clock.js did not start)');
         // the trip recorder (page_recorder.js devLine: never its key, the server or a position)
         if (p.recPage && p.recPage.devLine) { try { lines.push(p.recPage.devLine(p)); } catch (e) { lines.push('Recorder: ' + e.message); } } else lines.push('Recorder: page_recorder.js did not load (see the log)');
-        if (i18n && i18n.languageInfo) { const li = i18n.languageInfo(); lines.push('UI language: ' + li.language + (li.hmi ? ' (HMI ' + li.hmi + ')' : '') + (li.forced ? ', fixed by Page language' : '')); }
-        lines.push('Cat Clusters ' + ((p.ctx.spec && p.ctx.spec.version) || ''));
-        let y = 78;
-        const out = [];
-        lines.forEach((s) => p.wrap(cv, s, 18, BW).forEach((t, k) => out.push(k ? '    ' + t : t)));
+        // 0.31.0: the signal probe, the 0-100 timer (hud.runs.diag, when the engine's timer has one), the settings
+        // restored from their copy at the start (the kit's store: ctx.settings.restored)
+        if (p.sig && typeof p.sig.diag === 'function') { try { lines.push(p.sig.diag()); } catch (e) { lines.push('Signals: ' + e.message); } } else lines.push('Signals: the probe did not start (see the log)');
+        const rh = p.order.map((id) => p.E[id].hud).find((x) => x && x.runs && typeof x.runs.diag === 'function');
+        if (rh) { try { const d = String(rh.runs.diag()); lines.push(/^Runs\b/.test(d) ? d : 'Runs: ' + d); } catch (e) { lines.push('Runs: ' + e.message); } }
+        const r = p.ctx.settings && p.ctx.settings.restored;
+        if (r) lines.push(restoredLine(r));
+        let lang = '';
+        if (i18n && i18n.languageInfo) { const li = i18n.languageInfo(); lang = 'UI language: ' + li.language + (li.hmi ? ' (HMI ' + li.hmi + ')' : '') + (li.forced ? ', fixed by Page language' : ''); }
+        const version = 'Cat Clusters ' + ((p.ctx.spec && p.ctx.spec.version) || '');
+        const wrap = (list) => {
+            const out = [];
+            list.forEach((s) => p.wrap(cv, s, 18, BW).forEach((t, k) => out.push(k ? '    ' + t : t)));
+            return out;
+        };
+        // all above the bottom, the version last: when they do not fit, the language joins the version's line, the drive
+        // mode check goes into one line, then the hello lines go (the status lines say the most of it); what still does
+        // not fit is left out before the version
+        const room = Math.max(0, Math.floor((bottom - 8 - 136) / 23) + 1);
+        let body = lines, tail = lang ? [lang, version] : [version];
+        const fits = () => wrap(body).length + wrap(tail).length <= room;
+        if (!fits() && lang) tail = [version + ' · ' + lang];
+        if (!fits() && mode.length > 1) body = body.slice(0, modeAt).concat([mode.join(' · ')], body.slice(modeAt + mode.length));
+        if (!fits()) body = body.filter((x) => !/^ {2}hello: /.test(x));
+        const tailOut = wrap(tail);
+        const out = wrap(body).slice(0, Math.max(0, room - tailOut.length)).concat(tailOut);
+        let y = 136;
         out.forEach((s) => { if (y > bottom - 8) return; p.tx(cv, s, X, y, 18, C.dev, { maxW: BW, min: 18 }); y += 23; });
     },
 };
+
+/** The settings line: restored from settings.json.bak (the kit's Settings, 0.31.0), or nothing usable (defaults). */
+function restoredLine(r) {
+    const why = r.why === 'missing' ? 'settings.json missing' : 'settings.json torn' + (typeof r.bytes === 'number' ? ' (' + r.bytes + ' bytes)' : '');
+    let at = '';
+    if (typeof r.bakAt === 'number' && isFinite(r.bakAt)) { try { at = ', copy of ' + new Date(r.bakAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'; } catch (e) { at = ''; } }
+    return r.from === 'bak' ? 'Settings: restored from settings.json.bak' + at + ': ' + why : 'Settings: restored nothing: ' + why + ', defaults';
+}
+
+/* ---------------- Developer details, «Сигналы» (the signal probe, sig_probe.js) ---------------- */
+// the rows' words (sig_probe.js ROWS keys); the interfaces' names stay Latin
+const SIG_LABEL = {
+    mode: () => L('Drive mode ({0})', 'FES HMI'),
+    fesDyn: () => L('{0} drive dynamics', 'FES'),
+    fesStrat: () => L('{0} drive strategy', 'FES'),
+    fesDisp: () => L('{0} display', 'FES'),
+    dsc: () => L('{0} button', 'DSC'),
+    program: () => L('Gear program'),
+    gearbox: () => L('Gearbox status'),
+    ddsGear: () => L('Gear on BMW\'s HUD'),
+    ind: () => L('Indicators (lamps)'),
+    ind2: () => L('Indicators 2'),
+    stalk: () => L('Indicator stalk'),
+    cds2Ind: () => L('Indicators ({0})', 'CDS2'),
+    autoHold: () => 'Auto Hold',
+    epb: () => L('Parking brake ({0})', 'Vehicle2'),
+    acc: () => L('Cruise / {0}', 'ACC'),
+    fullLoad: () => L('Full load'),
+    speed: () => L('Speed rate'),
+    gLong: () => L('Longitudinal g'),
+    gLat: () => L('Lateral g'),
+    yaw: () => L('Yaw rate'),
+    torque: () => L('Torque rate'),
+    lanes: () => L('Lanes'),
+    newIf: () => L('New interfaces'),
+};
+// a row's state while it has no value
+const SIG_STATE = {
+    absent: () => L('not in the car'), waiting: () => L('waiting'), skipped: () => L('skipped: hung last time'), hung: () => L('hung'), none: () => '—',
+};
+// Light's and VSM's state in the «Новые интерфейсы» row (lazy_watch.js states; ok, error and pending stay Latin)
+const NEW_STATE = { absent: () => L('not in the car'), off: () => L('waiting'), waiting: () => L('waiting'), skipped: () => L('skipped'), hung: () => L('hung') };
+const SIG_ROW = 23, SIG_Y = 136;
+/**
+ * A row's count since the app started, for its 66 px: from a million on «1.2M», «12M» (the app outlives the head unit's
+ * sleeps, so hours of driving: the speed's 43 a second pass a million in about 6.5 h, and «n 1000000» would be cut).
+ */
+function sigCount(n) {
+    const v = Math.max(0, Math.floor(Number(n) || 0));
+    if (v < 1e6) return String(v);
+    const big = v < 999.5e6 ? [v / 1e6, 'M'] : [v / 1e9, 'G'];
+    return (big[0] < 9.95 ? big[0].toFixed(1) : String(Math.round(big[0]))) + big[1];
+}
+
+/** The «Сигналы» tab (see the top). */
+function signalsTab(p, cv, bottom) {
+    const sig = p.sig;
+    if (!sig || typeof sig.rows !== 'function') {
+        p.tx(cv, L('The signal probe did not start (see the log)'), X, SIG_Y, 22, C.amber, { maxW: BW });
+        return;
+    }
+    let rows = [], ns = {};
+    try { rows = sig.rows() || []; ns = typeof sig.newState === 'function' ? sig.newState() || {} : {}; } catch (e) { rows = []; }
+    const colW = (BW - 16) / 2, per = Math.ceil(rows.length / 2);
+    const opt = { font: 'label', literal: true };
+    // the car's text as it came, cut to its room: printable ASCII and the probe's "·" only (the atlas has no other
+    // glyph for sure)
+    const fit = (s, w) => {
+        let t = String(s).replace(/[^\x20-\x7e\u00b7]/g, '?').slice(0, 40);
+        if (cv.textWidth(t, 18, opt) <= w) return t;
+        while (t.length > 1 && cv.textWidth(t + '…', 18, opt) > w) t = t.slice(0, -1);
+        return t + '…';
+    };
+    rows.forEach((r, i) => {
+        const x = X + (i < per ? 0 : colW + 16), y = SIG_Y + (i % per) * SIG_ROW;
+        const label = SIG_LABEL[r.key] ? SIG_LABEL[r.key]() : String(r.key);
+        p.tx(cv, label, x, y, 18, C.dim, { maxW: 226, min: 18 });
+        p.tx(cv, 'n ' + sigCount(r.n), x + 232, y, 18, C.label, { maxW: 66, min: 18 });
+        let val, col = C.dev;
+        if (r.key === 'newIf') {
+            val = ['Light', 'VSM'].map((k) => k + ' ' + (NEW_STATE[ns[k]] ? NEW_STATE[ns[k]]() : String(ns[k] || '-'))).join(' · ');
+        } else if (r.state === 'data' && r.last !== null && r.last !== undefined) {
+            val = fit(r.last, colW - 302);
+            col = C.text;
+        } else {
+            val = SIG_STATE[r.state] ? SIG_STATE[r.state]() : '—';
+            if (r.state === 'hung' || r.state === 'skipped') col = C.amber;
+        }
+        p.tx(cv, val, x + 302, y, 18, col, { maxW: colW - 302, min: 18 });
+    });
+    // Light and VSM hung (now, or in the last run): what waits, and the breaker removed for the next start
+    const hung = ns.Light === 'hung' || ns.VSM === 'hung', skipped = ns.Light === 'skipped' || ns.VSM === 'skipped';
+    let y = SIG_Y + per * SIG_ROW + 14;
+    if (hung) { y = p.note(cv, X, y, L('Hung: engine values, navigation and warnings wait for a restart'), BW, { color: C.amber, lines: 2 }); }
+    if (hung || skipped) {
+        const retried = typeof sig.retried === 'function' && sig.retried();
+        if (retried) p.note(cv, X, y + 4, L('Tried again at the next start'), BW, { color: C.live, lines: 1 });
+        else if (y + 8 + 56 <= bottom) p.button(cv, X, y + 8, 300, 56, L('Try again'), () => { try { sig.retry(); } catch (e) { p.ctx.log.warn('page: signal probe retry: ' + e); } p.kick(); }, 'sig:retry', { size: 22 });
+    }
+    // drawn again every second while the tab is open
+    if (!p._sigTimer) p._sigTimer = setTimeout(() => { p._sigTimer = null; p.kick(); }, 1000);
+}
 
 /* ---------------- More's tiles 10-11 ---------------- */
 function tiles(p) {

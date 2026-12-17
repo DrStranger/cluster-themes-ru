@@ -6,7 +6,7 @@
  *
  * A segment is gzip of UTF-8 text, LF line ends, comma separated, no quoting:
  *   line 1  '#catrec ' + one line of JSON (the meta: v, car, trip, seq, n, final, why, app, node, boot, clock, off_ms,
- *           tz_min, mono0, mono1, rows, cols, upd, lost; see META below)
+ *           tz_min, mono0, mono1, rows, cols, upd, lost, runs; see cleanMeta below)
  *   line 2  the header: 'utc_ms,mono_ms,fresh,' + every COLUMNS key in order (always the full set)
  *   then    one row per ~100 ms tick: utc_ms (empty while the wall clock is unset), mono_ms, fresh, the cells.
  * Each cell holds the column's last valid value; empty means unknown. Number cells are -?\d+(\.\d+)? with exactly the
@@ -22,6 +22,13 @@
  *   F.cell(F.BY_KEY.speed_kmh, 87.25) -> '87.3'       F.rowLine(utc, mono, F.freshHex(flags), cells) -> 'u,m,f,c1,...'
  *   F.segmentBody(keys, lines) -> header + rows       F.metaLine(meta) -> '#catrec {...}'
  *   F.parseSegment(textOrBuffer, opts) -> { ok, error, errors, warnings, meta, cols, rows }   (never throws)
+ *
+ * meta.runs (0.31.0): the trip's finished runs (shared/runs.js, the car's own 0-100 and 80-120 km/h timer) since the
+ * segment before, at most RUN.MAX_IN_META, each { k: '0-100' | '80-120', t: s, m0, m1: the start and finish in the
+ * segment's mono_ms (m0 may lie in an earlier segment of the same boot), n: samples, hz, gap: the longest gap in ms,
+ * q: 'ok' | 'low', mode: RUN.MODES, g0, g1: the gear at the start and finish or null }. RUN holds the rules the car
+ * times by (the receiver reads the same frozen object, so both judge a run alike). A receiver older than 0.31 drops the
+ * field it does not know (format 1 stays 1); this one keeps only good runs (cleanRun) and warns 'meta' / 'runs'.
  *
  * Plain Node 8 (the car's 8.16.2) and Node 24 (the receiver); only the crypto core module. Nothing here throws.
  */
@@ -50,6 +57,30 @@ const GROUPS = ['fast', 'state', 'slow', 'tyre', 'uds', 'gps'];
 const MAX_WARNINGS = 64;
 const DEFAULTS = { maxRows: 36000, maxCols: 128, maxLine: 8192, maxBytes: 16777216 };
 const HEX = '0123456789abcdef';
+
+/**
+ * The runs' rules (0.31.0), shared by the car's timer (shared/runs.js) and the receiver: the kinds that go to the meta
+ * and the server, their speeds (km/h), the 0-100's arming (standing at or under STILL_KMH for STILL_MS) and start
+ * (crossing START_KMH), the aborts (DROP_KMH under the run's top speed, MAX_MS from the start, a gap over GAP_MS), the
+ * quality ('ok': OK_HZ samples a second or more on average and no gap over OK_GAP_MS), the fastest believable times
+ * (MIN_S: quicker is a signal fault), the runs a segment carries and the drive mode buckets the bests are kept by.
+ */
+const RUN = Object.freeze({
+    KINDS: Object.freeze(['0-100', '80-120']),
+    FROM: Object.freeze({ '0-100': 0, '80-120': 80 }),
+    TO: Object.freeze({ '0-100': 100, '80-120': 120 }),
+    STILL_KMH: 0.5,
+    STILL_MS: 1000,
+    START_KMH: 1,
+    DROP_KMH: 3,
+    MAX_MS: 20000,
+    GAP_MS: 500,
+    OK_HZ: 8,
+    OK_GAP_MS: 250,
+    MIN_S: Object.freeze({ '0-100': 3.0, '80-120': 1.5 }),
+    MAX_IN_META: 8,
+    MODES: Object.freeze(['sport', 'comfort', 'eco', 'other']),
+});
 
 /**
  * The data columns, in file order (after utc_ms, mono_ms, fresh). The order is part of format 1: never rename or
@@ -318,6 +349,26 @@ function cellNumber(s) {
 }
 
 /**
+ * One run of meta.runs as kept (a new plain object with exactly its fields), or null for anything not a good run
+ * (RUN's kinds and modes, t 0..60 s, m0 < m1 whole mono ms that agree with t to 10 ms, n 2..100000, hz 0..500, gap
+ * 0..60000 ms, q ok / low, g0 / g1 null or a gear -1..10). Never throws.
+ */
+function cleanRun(r) {
+    try {
+        if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+        const own = (k) => Object.prototype.hasOwnProperty.call(r, k) ? r[k] : undefined;
+        const k = own('k'), t = own('t'), m0 = own('m0'), m1 = own('m1'), n = own('n'), hz = own('hz'), gap = own('gap');
+        const q = own('q'), mode = own('mode'), g0 = own('g0'), g1 = own('g1');
+        const gear = (g) => g === null || isInt(g, -1, 10);
+        if (RUN.KINDS.indexOf(k) < 0 || !isNum(t) || t < 0 || t > 60) return null;
+        if (!isInt(m0, 0, NUM_LIMIT) || !isInt(m1, 0, NUM_LIMIT) || m1 <= m0 || Math.abs(m1 - m0 - Math.round(t * 1000)) > 10) return null;
+        if (!isInt(n, 2, 100000) || !isNum(hz) || hz < 0 || hz > 500 || !isInt(gap, 0, 60000)) return null;
+        if ((q !== 'ok' && q !== 'low') || RUN.MODES.indexOf(mode) < 0 || !gear(g0) || !gear(g1)) return null;
+        return { k, t, m0, m1, n, hz, gap, q, mode, g0, g1 };
+    } catch (e) { return null; }
+}
+
+/**
  * The meta as the receiver may use it: only the known fields, each of its type (others dropped). Returns
  * { meta, error, field, warnings }: error 'format_unsupported' for another v, 'meta_field' for a bad car, trip or seq.
  */
@@ -361,6 +412,24 @@ function cleanMeta(raw) {
                 if (COL_RE.test(k) && LEAD_COLS.indexOf(k) < 0 && isInt(upd[k], 0, 1e7)) m.upd[k] = upd[k]; else bad++;
             });
             if (bad) warn.push({ code: 'meta', col: 'upd' });
+        }
+    }
+    // the runs (0.31.0): [] by default; not a list -> [] and a warning; a bad one left out, more than MAX_IN_META cut to
+    // the first ones, each with the one warning
+    const runs = own('runs');
+    m.runs = [];
+    if (runs !== undefined) {
+        if (!Array.isArray(runs)) warn.push({ code: 'meta', col: 'runs' });
+        else {
+            let bad = false;
+            for (let i = 0; i < runs.length && i < 1000; i++) {
+                const r = cleanRun(runs[i]);
+                if (!r) bad = true;
+                else if (m.runs.length < RUN.MAX_IN_META) m.runs.push(r);
+                else bad = true;
+            }
+            if (runs.length > 1000) bad = true;
+            if (bad) warn.push({ code: 'meta', col: 'runs' });
         }
     }
     return { meta: m, error: null, field: null, warnings: warn };
@@ -508,9 +577,9 @@ function parseSegment(input, opts) {
 
 module.exports = {
     VERSION, CLOCK_FLOOR_MS, TIME_COLS, LEAD_COLS, COLUMNS, KEYS, BY_KEY, INDEX, FRESH_LEN,
-    COL_RE, TRIP_RE, CAR_RE, NAME_RE, NUM_RE, TEXT_RE, FRESH_RE, WHY, TYPES, GROUPS, NUM_LIMIT, MAX_SEQ, MAX_N, DEFAULTS,
+    COL_RE, TRIP_RE, CAR_RE, NAME_RE, NUM_RE, TEXT_RE, FRESH_RE, WHY, TYPES, GROUPS, NUM_LIMIT, MAX_SEQ, MAX_N, DEFAULTS, RUN,
     cell, numCell, textCell, freshHex, freshHas, freshBits,
     header, rowLine, metaLine, segmentBody, segmentText,
     segmentName, parseName, tripId, carId, carIdFromMachine,
-    cellNumber, parseMeta, parseSegment
+    cellNumber, cleanRun, parseMeta, parseSegment
 };
