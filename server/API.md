@@ -171,7 +171,9 @@ One pack: `set` is a country in lower case (`rs`, `hr`, ...), `balkans` or `euro
   `X-Sha256` (hex SHA-256 of the body: check it before you keep the pack), `X-Cams-Serial`, `X-Cams-Count`,
   `Content-Length`. Unpack with a cap (`shared/cams_pack.js` `gunzipCapped`; 16 MiB, the format's 400 000 rows:
   `europe` of 12.2026 is about 0.5 MiB gzipped and 1.6 MiB unpacked) and read it with `decode()`. A country that is
-  `off` is never in a pack; a `zone` country (France) has zones, never exact places.
+  `off` is never in a pack; a `zone` country (France) has zones, never exact places. South Tyrol's checks of the day
+  (`it_bz`, off by default) come only as `mobile_zone` rows of a `warn` country while the owner has them on, never as
+  zones; `lic` names `it_bz` only in a pack that has them.
 - 304 with the same `ETag`: `If-None-Match` names the current ETag (`W/"..."` and lists are accepted).
 - 400 `bad_set` (never): `set` is not `^[a-z]{2}$`, `balkans` or `europe`; 400 `bad_request` (never): `f` is not a
   number.

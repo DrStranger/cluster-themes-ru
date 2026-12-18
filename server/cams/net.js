@@ -5,8 +5,8 @@
  *  - strictly one request at a time, at least 10 s after the previous one ended, at least 60 s between two requests to
  *    the same host;
  *  - gzip accepted, the answer capped after unpacking (Overpass 24 MiB, the rest 16 MiB: the builder's heap is 384 MB and
- *    a parsed answer takes several times its bytes, review S-1 of 17.12.2026), time-outs (connect 20 s, the whole answer
- *    330 s for Overpass, 90 s for the rest);
+ *    a parsed answer takes several times its bytes, review S-1 of 17.12.2026), time-outs (connect 20 s: DNS, TCP and
+ *    TLS only, never the wait for the answer's headers; the whole answer 330 s for Overpass, 90 s for the rest);
  *  - User-Agent catrec-cams/<version>, nothing about the owner in any request;
  *  - abort(): the request on the wire is cut and the queued ones refused (the builder stops within docker's 15 s).
  * Errors reject with .code: 'bad_url', 'bad_scheme', 'redirects', 'too_big', 'timeout', 'connect_timeout', 'closing', an
@@ -80,8 +80,11 @@ function make(o) {
                 stream.on('error', (e) => fail(enc ? 'bad_gzip' : (e && e.code) || 'ECONNRESET'));
                 res.on('aborted', () => fail('ECONNRESET'));
             });
+            // the connect time-out ends with the connection (TCP, and TLS for https), not with the answer's headers:
+            // Overpass sends its headers only when the query is done, often after a minute (probe of 18.12.2026)
             conn = setTimeout(() => fail('connect_timeout'), T.connect);
             total = setTimeout(() => fail('timeout'), opts.timeoutMs);
+            req.on('socket', (so) => { so.once(url.protocol === 'https:' ? 'secureConnect' : 'connect', () => clearTimeout(conn)); });
             req.on('error', (e) => fail((e && e.code) || 'ECONNRESET'));
             if (body) req.end(body); else req.end();
         });

@@ -69,15 +69,27 @@ const NAME_OK = /^[A-Za-z0-9._-]{1,64}$/;
 
 /**
  * «файл от …, в базе N (новых N). Не взяты: вне 56 стран — N, …»: one line per file source with files (counts only).
- * busy: the builder is collecting countries now (it lists the files again only after that pass).
+ * on: the source is ticked in «Источники» (settings.json). The builder lists the folder between its jobs and tries
+ * too, so files just copied are read within minutes, also while it collects countries (tail F1 of 18.12.2026); listed
+ * is the latest listing's count, so files found are never «файлов нет» (F1b), and a source switched off says so (F2).
  */
-function fileLine(s, f, mg, day, busy) {
+function fileLine(s, f, mg, day, on) {
     if (!f || typeof f !== 'object') return '';
     const nm = esc(shortOf(s));
-    const later = busy ? ' Сейчас сборщик собирает страны: только что положенные файлы он увидит после сбора.' : '';
-    if ((f.dir_err || f.err) && !f.done && !(num(f.file_at) > 0)) return '<p class="muted">' + nm + ': файлы не прочитаны — см. «Внимание».</p>';
-    if (f.state === 'none' || !(num(f.files) > 0)) return '<p class="muted">' + nm + ': файлов нет. Как положить — README, «Купленная база».' + later + '</p>';
-    if (f.state === 'wait' && !(num(f.file_at) > 0)) return '<p class="muted">' + nm + ': файлы найдены, сборщик прочитает их при следующем проходе' + (busy ? ', после текущего сбора стран' : '') + '.</p>';
+    const listed = num(f.listed) || 0;
+    // a listing with files the builder has not tried yet: just copied, or a start before the listing settled
+    const fresh = listed > 0 && typeof f.seen === 'string' && f.seen !== f.tried && !f.dir_err;
+    const found = (n) => 'файлы найдены (' + nf(n) + '), сборщик прочитает их в ближайшие минуты.';
+    if (!on) {
+        return '<p class="muted">' + nm + ': выключен (снята галочка «Вкл.»)' + (num(f.file_at) > 0 ? ', файл от ' + esc(day(f.file_at)) : '') + '. Камер ' + nm + ' в пакетах нет.</p>';
+    }
+    if (f.state === 'off') return '<p class="muted">' + nm + ': включён, сборщик возьмёт его файлы в ближайшие минуты.</p>';
+    if ((f.dir_err || f.err) && !f.done && !(num(f.file_at) > 0) && !fresh) return '<p class="muted">' + nm + ': файлы не прочитаны — см. «Внимание».</p>';
+    // no set in use: the files the latest listing found (also before it settled), else none
+    if (!(num(f.file_at) > 0) || f.state === 'none' || !(num(f.files) > 0)) {
+        const n = listed > 0 && !f.dir_err ? listed : f.state === 'wait' ? num(f.files) || 0 : 0;
+        return '<p class="muted">' + nm + ': ' + (n > 0 ? found(n) : 'файлов нет. Как положить — README, «Купленная база».') + '</p>';
+    }
     const x = f.stats && typeof f.stats === 'object' ? f.stats : {};
     const sp = x.suspect && typeof x.suspect === 'object' ? x.suspect : {};
     const m = mg && typeof mg === 'object' ? mg : {};
@@ -88,7 +100,7 @@ function fileLine(s, f, mg, day, busy) {
     const parts = (gone.length ? ['не взяты: ' + gone.join(', ')] : []).concat(cnt([['участков стало точками', pts], ['на платных участках Сербии', m.toll], ['плохих строк', x.bad]]));
     const tail = parts.length ? ' ' + parts.join('; ').replace(/^./, (c) => c.toUpperCase()) + '.' : '';
     return '<p class="muted">' + nm + ': файл от ' + esc(num(f.file_at) > 0 ? day(f.file_at) : '—') + ', в базе ' + nf(num(m.total) || 0) + ' (совпали ' + nf(num(m.merged) || 0) + ', новых ' +
-        nf(num(m.added) || 0) + ').' + tail + ' Частная лицензия, только для этой машины.</p>';
+        nf(num(m.added) || 0) + ').' + tail + (fresh ? ' Новые ' + found(listed) : '') + ' Частная лицензия, только для этой машины.</p>';
 }
 
 function render(d, m) {
@@ -245,7 +257,7 @@ function render(d, m) {
             '</td><td><input type="checkbox" name="s_' + s.id + '" value="1"' + (eff.sources[s.id] ? ' checked' : '') + '></td></tr>';
     });
     b += '</table></div>';
-    fileSrcs().forEach((s) => { b += fileLine(s, stFiles[s.id], mg[s.id], day, !!job); });
+    fileSrcs().forEach((s) => { b += fileLine(s, stFiles[s.id], mg[s.id], day, !!eff.sources[s.id]); });
     b += '<p class="muted">«Совпали» — записи источника, которые слились с камерой другого источника; «Новых» — камеры, которые есть только у него.</p>';
     b += '<p><button>Сохранить</button></p></form><form method="post" action="/cams/refresh"><button>Обновить сейчас</button></form> <span class="muted">Внеочередной сбор Сербии и соседей.</span>';
 

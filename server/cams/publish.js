@@ -10,6 +10,9 @@
  *    from the camera at a hashed azimuth: the camera is inside, never at or near the centre (review D-4 of 17.12.2026).
  *    Overlapping stretches of one road and direction merge (at most 2L);
  *  - mobile: false (Norway) -> no mobile_zone; hidden -> never; a mobile_zone past its expiry -> not in the pack;
+ *  - a check of the day (South Tyrol's day list, it_bz: mobile police) only as a mobile zone of its own, in a country on
+ *    «Предупреждать» with mobile zones, while the owner has that source on: never a zone (Italy on «Только зона»: none
+ *    at all), never once the source is off; a day list is in the attribution only while its checks are in the pack;
  *  - no camera twice (the owner, 18.12.2026): the last pass over a set's rows (dedupe) makes one of two point rows
  *    (fixed, red_light) within 15 m with compatible directions, or within 30 m in two countries (each country's base is
  *    merged on its own); nearPairs() counts what is left (the builder logs it and /cams shows it: 0);
@@ -90,11 +93,36 @@ function zones(recs) {
     }));
 }
 
-/** The rows of one country for the packs. crow: the country's settings in force. */
-function rows(records, crow, nowMs) {
+/**
+ * A check of the day: a record that expires, or one of a day list's (South Tyrol's mobile checks, it_bz: mobile
+ * police at work today, not the place of a camera).
+ */
+function dayCheck(r) {
+    if (typeof r.expires === 'number') return true;
+    return (Array.isArray(r.src) ? r.src : [{ source: r.source }]).some((s) => s && S.isDayList(s.source));
+}
+
+/**
+ * Whether a country's record goes into the packs. crow: the country's settings in force; sources: the sources in force
+ * (eff.sources). A check of the day goes only as itself (a mobile zone) in a country on «Предупреждать» with mobile
+ * zones, and only while the owner has every day list it comes from switched on: never as a zone (France's way, «Только
+ * зона»), never when its source is off (a base on disk built before the owner switched it off), never without sources.
+ */
+function keep(r, crow, nowMs, sources) {
+    if (!crow || crow.mode === 'off' || r.hidden) return false;
+    if (typeof r.expires === 'number' && r.expires <= nowMs) return false;
+    if (crow.mobile === false && r.type === 'mobile_zone') return false;
+    if (dayCheck(r)) {
+        if (crow.mode !== 'warn' || r.type !== 'mobile_zone' || !sources) return false;
+        if (!(Array.isArray(r.src) ? r.src : []).every((s) => !S.isDayList(s.source) || sources[s.source] === true)) return false;
+    }
+    return true;
+}
+
+/** The rows of one country for the packs. crow: the country's settings in force; sources: the sources in force. */
+function rows(records, crow, nowMs, sources) {
     if (!crow || crow.mode === 'off') return [];
-    let recs = (records || []).filter((r) => !r.hidden && !(typeof r.expires === 'number' && r.expires <= nowMs));
-    if (crow.mobile === false) recs = recs.filter((r) => r.type !== 'mobile_zone');
+    const recs = (records || []).filter((r) => keep(r, crow, nowMs, sources));
     if (crow.mode === 'zone') return zones(recs);
     return recs.map((r) => ({
         id: r.id, lat: r.lat, lon: r.lon, type: r.type, maxspeed: r.maxspeed, bearing: r.bearing, bidir: r.bidir, country: r.country, confidence: r.confidence,
@@ -217,4 +245,4 @@ function pack(set, rowList, eff, srcIds, serial, built) {
 
 const etag = (serial, gz) => '"' + serial + '-' + crypto.createHash('sha256').update(gz).digest('hex').slice(0, 8) + '"';
 
-module.exports = { zones, rows, rankOf, dedupe, nearPairs, sets, ccHeader, attribution, pack, etag, zoneLen, frac, MAX_PACK, BIG_PACK, BIG_ROWS, NEAR_M, XBORDER_M };
+module.exports = { zones, rows, keep, dayCheck, rankOf, dedupe, nearPairs, sets, ccHeader, attribution, pack, etag, zoneLen, frac, MAX_PACK, BIG_PACK, BIG_ROWS, NEAR_M, XBORDER_M };

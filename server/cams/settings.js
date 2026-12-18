@@ -191,9 +191,11 @@ const role = (source) => (source === 'own' ? 'own' : SRC[source] ? SRC[source].r
 const isFile = (source) => !!(SRC[source] && SRC[source].kind === 'file');
 /** A licensed base the owner pays for (role paid). */
 const isPaid = (source) => role(source) === 'paid';
+/** A day list (sources.json lifetimeH: South Tyrol's mobile checks of the day, it_bz): mobile police, not a place. */
+const isDayList = (source) => !!(SRC[source] && SRC[source].lifetimeH);
 
 module.exports = {
     OUT_MAX,
     COUNTRIES, SOURCES, BY_CC, SRC, MODES, TYPES, KINDS, BALKANS, CC_RE, SRC_RE, HELD_RE, MAN_RE, MARK_RE, CAR_RE, TRIP_RE, SET_RE,
-    ROLE_RANK, cleanSettings, effective, guessCountry, candidates, countryByGrid, parsePoint, cleanManual, cleanManualItem, cleanMarks, cleanMark, rank, role, isFile, isPaid, r6
+    ROLE_RANK, cleanSettings, effective, guessCountry, candidates, countryByGrid, parsePoint, cleanManual, cleanManualItem, cleanMarks, cleanMark, rank, role, isFile, isPaid, isDayList, r6
 };

@@ -97,11 +97,33 @@ function cols() {
     return C;
 }
 
-/** Cross-track and beyond-the-ends distance of M from the straight line S -> E (m): which pair of a start a MID is on. */
-function offLine(S, E, M) {
-    const L = G.dist(S.lat, S.lon, E.lat, E.lon);
-    const t = G.track(S.lat, S.lon, G.bearing(S.lat, S.lon, E.lat, E.lon), M.lat, M.lon);
+/**
+ * Cross-track and beyond-the-ends distance of M from the straight line S -> E (m), the line's bearing brg and length L
+ * given: which pair of a start a MID is on.
+ */
+function offLine(S, brg, L, M) {
+    const t = G.track(S.lat, S.lon, brg, M.lat, M.lon);
     return Math.abs(t.cross) + (t.along < 0 ? -t.along : t.along > L ? t.along - L : 0);
+}
+
+/**
+ * A start's MIDs by its ends (sorted by k): with several ends a MID goes to the pair whose straight line passes nearest,
+ * the first on a tie; each list in the MIDs' order. Each MID is measured once against every end (review MC-5 of
+ * 18.12.2026: every end filtering every MID against every end took 51 s for one start with 300 ends and 3 000 MIDs).
+ */
+function midsByEnd(x, endsK) {
+    if (endsK.length === 1) return [x.mids];
+    const own = endsK.map(() => []);
+    const brg = endsK.map((E) => G.bearing(x.lat, x.lon, E.lat, E.lon)), len = endsK.map((E) => G.dist(x.lat, x.lon, E.lat, E.lon));
+    x.mids.forEach((M) => {
+        let best = -1, bx = Infinity;
+        for (let e = 0; e < endsK.length; e++) {
+            const d = offLine(x, brg[e], len[e], M);
+            if (d < bx) { bx = d; best = e; }
+        }
+        if (best >= 0) own[best].push(M);
+    });
+    return own;
 }
 
 /**
@@ -189,15 +211,11 @@ function parse(files, ctx) {
         // a start without an end: the camera at the start, a point
         if (!x.ends.length) { stats.no_end++; noEnd.push(x); return; }
         const endsK = x.ends.slice().sort((a, b) => a.k - b.k);
-        endsK.forEach((E) => {
-            // with several ends a MID goes to the pair whose straight line passes nearest; ordered along start -> end
-            const own = endsK.length === 1 ? x.mids : x.mids.filter((M) => {
-                let best = null, bx = Infinity;
-                endsK.forEach((E2) => { const d = offLine(x, E2, M); if (d < bx) { bx = d; best = E2; } });
-                return best === E;
-            });
+        const mine = midsByEnd(x, endsK);
+        endsK.forEach((E, e) => {
+            // a section's MIDs ordered along start -> end
             const brg = G.bearing(x.lat, x.lon, E.lat, E.lon);
-            const ord = own.map((M) => ({ M, a: G.track(x.lat, x.lon, brg, M.lat, M.lon).along })).sort((a, b) => (a.a - b.a) || (a.M.k - b.M.k)).map((o) => [o.M.lat, o.M.lon]);
+            const ord = mine[e].map((M) => ({ M, a: G.track(x.lat, x.lon, brg, M.lat, M.lon).along })).sort((a, b) => (a.a - b.a) || (a.M.k - b.M.k)).map((o) => [o.M.lat, o.M.lon]);
             const s = {
                 id: x.id + '-' + E.k, start: String(x.id), ref: String(x.id) + (x.flag ? '-' : '') + '/' + E.k + (x.tunnel ? ' T' : ''), lat: x.lat, lon: x.lon,
                 end_lat: E.lat, end_lon: E.lon, line: [[x.lat, x.lon]].concat(ord, [[E.lat, E.lon]]), maxspeed: x.lim

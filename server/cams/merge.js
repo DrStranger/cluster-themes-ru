@@ -4,7 +4,8 @@
  *  - two points are one camera when they are at most R apart: 30 m; 50 m when either is on a motorway/trunk or has a
  *    limit of 100 or more; a source's own matchRadiusM (up to 100 m) when its coordinates are coarser. fixed and
  *    red_light are one family; sections match sections whose both ends are within 100 m in the same direction;
- *    mobile_zone and zone each match their own kind within 200 m;
+ *    mobile_zone and zone each match their own kind within 200 m; a check of the day (a record that expires: South
+ *    Tyrol's it_bz) matches nothing and nothing matches it (mobile police at work today is not a camera's place);
  *  - directions must agree: within 45 degrees, or either unknown, or either both ways. 135 degrees or more apart
  *    (opposite) never merge at any distance, nor do 45..135;
  *  - a group takes at most one record of each source, but (opts.twins: the builder) points of one source within 10 m
@@ -29,7 +30,8 @@
  *  - then a point within 50 m of the start or the end of a section folds into the section when it is one of the
  *    section's own devices (OSM), or faces the section's way (within 45 degrees); a point of unknown direction only within
  *    15 m, a point that faces both ways never (it warns the other way too: review D-6 of 17.12.2026). A section led by a
- *    paid row takes another source's camera at its start only, never at its end (that camera stays in the pack);
+ *    paid row takes another source's camera at its start only, never at its end (that camera stays in the pack). The
+ *    first section in their order that takes a point keeps it; a grid of the sections' ends finds them (endsIndex);
  *  - confidence: the best member's, +0.1 for each further independent source, at most 1.0;
  *  - first_seen: our first date for the member's id (seen, kept across builds); last_seen: its newest fetch;
  *  - an accepted "no camera here" mark hides the record (kept in the base and on /cams, never in a pack), and a point of
@@ -76,6 +78,8 @@ function match(a, r) {
 }
 
 const cellKey = (i, j) => i + ':' + j;
+/** A check of the day: a record that expires, or one of a day list (settings.isDayList: South Tyrol's it_bz). */
+const dayCheck = (r) => typeof r.expires === 'number' || S.isDayList(r.source);
 
 /** May r join g although g has a record of r's source: points only, within 10 m of each such record, directions compatible. */
 function twin(g, r) {
@@ -109,10 +113,68 @@ function lineDist(lat, lon, line) {
     return best;
 }
 
+const END_M = 50;
+const RAD = Math.PI / 180;
+/** Beyond these the ends grid gives up (it neither wraps at the 180th meridian nor nears a pole): every section. */
+const GRID_LAT = 89;
+const GRID_LON = 180;
+
+/**
+ * The sections' starts and ends on the merge grid, for the fold of points into sections (review B150-5 of 18.12.2026:
+ * every point against every section of a country took minutes at the budget). near(lat, lon) -> the indices into
+ * secs, ascending, of every section whose start or end may be within END_M of the point (more is fine: the fold
+ * measures each one as before), or null: test every section (a point near a pole or the 180th meridian). A section
+ * with an end that is no plain place (a missing or odd number) is in every answer, so the fold meets it where it did.
+ * Bounds of the haversine geo.dist: a distance D needs |dlat| <= D / R, and sin(|dlon| / 2) <= sin(D / 2R) /
+ * sqrt(cos(lat) * cos(|lat| + D / R)); both widened a little against rounding.
+ */
+function endsIndex(secs) {
+    const grid = new Map(), always = [];
+    const plain = (lat, lon) => isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= GRID_LON;
+    const put = (lat, lon, i) => {
+        const k = cellKey(Math.floor(lat / CELL), Math.floor(lon / CELL));
+        const c = grid.get(k);
+        if (!c) grid.set(k, [i]);
+        else if (c[c.length - 1] !== i) c.push(i);
+    };
+    secs.forEach((x, i) => {
+        const e = x.s.section;
+        const lat = +x.s.lat, lon = +x.s.lon, eLat = e ? +e.end_lat : NaN, eLon = e ? +e.end_lon : NaN;
+        if (!plain(lat, lon) || !plain(eLat, eLon)) { always.push(i); return; }
+        put(lat, lon, i);
+        put(eLat, eLon, i);
+    });
+    const dLat = END_M * (1 + 1e-6) / G.R / RAD + 1e-9;
+    const stamp = new Int32Array(secs.length);
+    let q = 0;
+    function near(pLat, pLon) {
+        const lat = +pLat, lon = +pLon;
+        if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) + dLat >= GRID_LAT) return null;
+        const h = Math.sin(END_M * (1 + 1e-6) / (2 * G.R)) / Math.sqrt(Math.cos(lat * RAD) * Math.cos((Math.abs(lat) + dLat) * RAD));
+        if (!(h < 1)) return null;
+        const dLon = 2 * Math.asin(h) * (1 + 1e-6) / RAD + 1e-9;
+        if (lon - dLon <= -GRID_LON || lon + dLon >= GRID_LON) return null;
+        q++;
+        const out = [];
+        always.forEach((i) => { stamp[i] = q; out.push(i); });
+        const i1 = Math.floor((lat + dLat) / CELL), j0 = Math.floor((lon - dLon) / CELL), j1 = Math.floor((lon + dLon) / CELL);
+        for (let i = Math.floor((lat - dLat) / CELL); i <= i1; i++) {
+            for (let j = j0; j <= j1; j++) {
+                const c = grid.get(cellKey(i, j));
+                if (!c) continue;
+                for (const s of c) if (stamp[s] !== q) { stamp[s] = q; out.push(s); }
+            }
+        }
+        return out.sort((a, b) => a - b);
+    }
+    return { near };
+}
+
 /**
  * recs: the country's source records ({ id, source, ref, lat, lon, type, maxspeed, bearing, bidir, road, country,
  * edited, fetched, conf, section?, zone_len_m?, expires?, note? }).
- * opts: { today: 'YYYY-MM-DD', seen: { id: 'YYYY-MM-DD' } (added to), hides: [{ target, mark, at }], twins: bool }
+ * opts: { today: 'YYYY-MM-DD', seen: { id: 'YYYY-MM-DD' } (added to), hides: [{ target, mark, at }], twins: bool,
+ *         everySection: bool (the checks only: the fold tests every section, without the ends grid) }
  * -> { records (the base, sorted by id), folded: n, toll: n (paid sections folded into a corridor), covered: n }
  */
 function merge(recs, opts) {
@@ -127,6 +189,9 @@ function merge(recs, opts) {
     let covered = 0;
     for (const r of list) {
         const ci = Math.floor(r.lat / CELL), cj = Math.floor(r.lon / CELL);
+        // a check of the day (it_bz: mobile police today) stays a record of its own: it never takes, renames or ends
+        // another source's mobile place, and publish.js can leave it out whole
+        const day = dayCheck(r);
         const span = FAMILY[r.type] === 'point' ? 100 : 200;
         const di = Math.ceil(span / 111000 / CELL) + 1, dj = Math.ceil(span / (111000 * Math.max(0.05, Math.cos(r.lat * Math.PI / 180))) / CELL) + 1;
         let best = null, bestD = Infinity;
@@ -137,6 +202,7 @@ function merge(recs, opts) {
                 const cell = grid.get(cellKey(i, j));
                 if (!cell) continue;
                 for (const g of cell) {
+                    if (day || g.day) continue;
                     const taken = g.sources.has(r.source) && !(o.twins && twin(g, r));
                     if (taken && !loose) continue;
                     const d = match(g.m[0], r);
@@ -158,7 +224,7 @@ function merge(recs, opts) {
             best.m.push(r);
             best.sources.add(r.source);
         } else {
-            const g = { m: [r], sources: new Set([r.source]), cov: [] };
+            const g = { m: [r], sources: new Set([r.source]), cov: [], day };
             groups.push(g);
             const k = cellKey(ci, cj);
             if (!grid.has(k)) grid.set(k, []);
@@ -203,12 +269,17 @@ function merge(recs, opts) {
     out.forEach((r) => { if (r.type === 'average_section') secs.push({ s: r, devs: devsOf.get(r) || new Set() }); });
     if (secs.length) {
         const gone = new Set();
+        const ix = o.everySection ? null : endsIndex(secs);
         out.forEach((p, idx) => {
             if (FAMILY[p.type] !== 'point') return;
-            for (const { s, devs } of secs) {
+            // the sections in their order, as when every one was tested: the first that takes the point keeps it
+            const near = ix ? ix.near(p.lat, p.lon) : null;
+            const n = near ? near.length : secs.length;
+            for (let q = 0; q < n; q++) {
+                const { s, devs } = secs[near ? near[q] : q];
                 const dS = G.dist(p.lat, p.lon, s.lat, s.lon), dE = G.dist(p.lat, p.lon, s.section.end_lat, s.section.end_lon);
                 const d = Math.min(dS, dE);
-                if (d > 50) continue;
+                if (d > END_M) continue;
                 // a paid section never takes another source's camera at its end: that camera would leave the pack, and the
                 // car (which enters a section at its start only) would not warn of it (review 18.12.2026). At its start it
                 // still folds: a camera just before the start is the one the car meets first and would keep it from the section
@@ -290,4 +361,4 @@ function build(m, today, seen, cov) {
     return r;
 }
 
-module.exports = { merge, match, compat, lineDist, FAMILY, SAME_SOURCE_M, TOLL_M, COVER_M };
+module.exports = { merge, match, compat, lineDist, endsIndex, FAMILY, SAME_SOURCE_M, TOLL_M, COVER_M, END_M };

@@ -1,11 +1,18 @@
 'use strict';
 /**
  * overpass.js - one Overpass query through the mirrors (server/CAMS.md "Overpass"): it starts with the mirror that
- * answered last; 429, 5xx, a time-out, a cut connection, an answer that is not JSON, a remark with a runtime error, no
- * elements or no area, an answer over 24 MiB or one that would take more heap to parse than the process can spare
- * ('too_dense', net.parseCost) -> the next mirror 30 s later; a full round of mirrors without success -> a pause of
- * 30 s, doubling up to 4 min; at most 8 tries per job, then the job waits for its next term (the base stays as it was).
- * POST data=<query>, gzip accepted.
+ * answered last; 429, 5xx, a time-out, a cut connection, an answer that is not JSON (Overpass's HTML error page: told
+ * apart, osm.overpassError), a remark about an error, no elements or no area, an answer over 24 MiB or one that would
+ * take more heap to parse than the process can spare ('too_dense', net.parseCost) -> the next mirror 30 s later; a full
+ * round of mirrors without success -> a pause of 30 s, doubling up to 4 min; at most 8 failed tries per job (all its
+ * tiles together), then the job waits (the base stays as it was). POST data=<query>, gzip accepted.
+ *  - a mirror whose database is down ('db_down'), that refuses or cannot be reached is skipped for an hour (all of them
+ *    down: tried anyway);
+ *  - expect (the country had cameras there, or is large): an answer without a camera is 'empty', the next mirror; a
+ *    second mirror with the same empty answer makes it real (returned with empty: true);
+ *  - split (a tile that may be halved): a query that Overpass says timed out or ran out of memory returns at once with
+ *    split: true, for the caller to ask its four quarters instead; so does one that came back too big or too dense from
+ *    two mirrors (from one: maybe that mirror's junk, the next mirror first).
  */
 const OSM = require('./osm');
 const NET = require('./net');
@@ -21,6 +28,9 @@ const TRIES = 8;
 const NEXT_MS = 30000;
 const PAUSE0_MS = 30000;
 const PAUSE_MAX_MS = 240000;
+const DOWN_MS = 3600000;
+const DOWN = ['db_down', 'connect_timeout', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH'];
+const SPLIT = ['timed_out', 'out_of_memory'];
 
 /** RECV_CAMS_OVERPASS: 'https://a/api/interpreter,https://b/...' -> list, or throws { code: 'config' }. */
 function mirrors(env) {
@@ -36,61 +46,108 @@ function mirrors(env) {
     return list;
 }
 
+/** The state one job's queries (its tiles) share: failed tries, the tries since the last good answer, the pause. */
+function job() {
+    return { fails: 0, tries: 0, round: 0, pause: PAUSE0_MS, after: false, code: 'none', at: null };
+}
+
 /**
- * run(ctx, query) -> { ok, json, bytes, endpoint, tries, code }. ctx: { net, sleep, list (mirrors), state ({ last }),
- * onTry(endpoint, code, ms, bytes) after a failed try, beforeTry(n) (awaited before each request: the builder's pulse
- * and the owner's changes), closing(), budget (heap bytes a parse may take; default net.parseBudget()) }.
+ * run(ctx, query, opts) -> { ok, json, bytes, cost, endpoint, tries, code, empty, split }. ctx: { net, sleep, now, list
+ * (mirrors), state ({ last, down }), onTry(endpoint, code, ms, bytes) after a failed try, beforeTry(n) (awaited before
+ * each request, n the job's failed tries + 1: the builder's pulse and the owner's changes), closing(), budget (heap
+ * bytes a parse may take; default net.parseBudget()) }. opts: { job (shared by a job's tiles; a new one by default),
+ * expect, split }.
  */
-async function run(ctx, query) {
+async function run(ctx, query, opts) {
+    const o = opts || {};
+    const J = o.job || job();
     const list = ctx.list;
     const n = list.length;
-    const start = Math.max(0, list.indexOf(ctx.state.last));
-    let pause = PAUSE0_MS, code = 'none';
-    for (let i = 0; i < TRIES; i++) {
-        if (i > 0) {
-            if (i % n === 0) { await ctx.sleep(pause); pause = Math.min(PAUSE_MAX_MS, pause * 2); } else await ctx.sleep(NEXT_MS);
+    const now = ctx.now || Date.now;
+    const down = ctx.state.down || (ctx.state.down = {});
+    const empty = [];                       // mirrors whose answer to this query had no camera although one was expected
+    const heavy = [];                       // mirrors whose answer to it was too big or too dense
+    // where the job's last try left off (after a failure: the next mirror, also for a tile split off), else the last good one
+    let at = J.at !== null ? J.at : Math.max(0, list.indexOf(ctx.state.last));
+    let tries = 0;
+    const failed = (ep, code, ms, bytes) => {
+        J.fails++;
+        J.round++;
+        J.after = true;
+        J.code = code;
+        if (DOWN.indexOf(code) >= 0) down[ep] = now() + DOWN_MS;
+        if (ctx.onTry) ctx.onTry(NET.host(ep), code, ms, bytes);
+        at = J.at = (list.indexOf(ep) + 1) % n;
+    };
+    // too big or too dense: a second mirror saying so (or the only one there is) makes it the query's size, not one
+    // mirror's junk: then split
+    const tooBig = (ep) => { if (heavy.indexOf(ep) < 0) heavy.push(ep); return heavy.length >= Math.min(2, n); };
+    for (;;) {
+        if (J.fails >= TRIES) return { ok: false, code: J.code, tries };
+        let avail = list.filter((ep) => empty.indexOf(ep) < 0 && !(down[ep] > now()));
+        if (!avail.length) avail = list.filter((ep) => empty.indexOf(ep) < 0);        // every mirror down: try them anyway
+        if (!avail.length) return { ok: false, code: J.code, tries };                 // every mirror answered 'empty'
+        let ep = null;
+        for (let s = 0; s < n && !ep; s++) if (avail.indexOf(list[(at + s) % n]) >= 0) ep = list[(at + s) % n];
+        if (J.after) {
+            if (J.round >= avail.length) { await ctx.sleep(J.pause); J.pause = Math.min(PAUSE_MAX_MS, J.pause * 2); J.round = 0; } else await ctx.sleep(NEXT_MS);
         }
-        if (ctx.closing && ctx.closing()) return { ok: false, code: 'closing', tries: i };
-        if (ctx.beforeTry) await ctx.beforeTry(i + 1);
-        if (ctx.closing && ctx.closing()) return { ok: false, code: 'closing', tries: i };
-        const ep = list[(start + i) % n];
+        if (ctx.closing && ctx.closing()) return { ok: false, code: 'closing', tries };
+        if (ctx.beforeTry) await ctx.beforeTry(J.fails + 1);          // the job's try as /cams shows it: failed ones + 1
+        if (ctx.closing && ctx.closing()) return { ok: false, code: 'closing', tries };
+        J.tries++;
+        tries++;
         const t0 = Date.now();
         let r;
         try {
             r = await ctx.net.request(ep, { method: 'POST', kind: 'overpass', body: 'data=' + encodeURIComponent(query),
                 headers: { 'content-type': 'application/x-www-form-urlencoded' }, accept: 'application/json' });
         } catch (e) {
-            code = (e && e.code) || 'error';
-            if (code === 'closing') return { ok: false, code, tries: i + 1 };
-            if (ctx.onTry) ctx.onTry(NET.host(ep), code, Date.now() - t0, 0);
-            continue;
-        }
-        if (r.status !== 200) {
-            code = 'http_' + r.status;
-            if (ctx.onTry) ctx.onTry(NET.host(ep), code, Date.now() - t0, r.buf.length);
+            const code = (e && e.code) || 'error';
+            if (code === 'closing') return { ok: false, code, tries };
+            failed(ep, code, Date.now() - t0, 0);
+            if (code === 'too_big' && o.split && tooBig(ep)) return { ok: false, code, tries, split: true };
             continue;
         }
         const bytes = r.buf.length;
-        if (NET.parseCost(r.buf) > (ctx.budget || NET.parseBudget())) {
-            code = 'too_dense';
+        if (r.status !== 200) {
+            const k = OSM.overpassError(r.buf.slice(0, 4000).toString('utf8'));
+            failed(ep, k === 'db_down' ? k : 'http_' + r.status, Date.now() - t0, bytes);
+            continue;
+        }
+        const cost = NET.parseCost(r.buf);
+        if (cost > (ctx.budget || NET.parseBudget())) {
             r.buf = null;
-            if (ctx.onTry) ctx.onTry(NET.host(ep), code, Date.now() - t0, bytes);
+            failed(ep, 'too_dense', Date.now() - t0, bytes);
+            if (o.split && tooBig(ep)) return { ok: false, code: 'too_dense', tries, split: true };
             continue;
         }
         let json = null;
         const text = r.buf.toString('utf8');
         r.buf = null;                                       // the bytes go before the parse, not after it
         try { json = JSON.parse(text); } catch (e) { json = null; }
-        const bad = OSM.badAnswer(json);
+        const bad = json === null ? OSM.overpassError(text) || 'not_json' : OSM.badAnswer(json);
         if (bad) {
-            code = bad;
-            if (ctx.onTry) ctx.onTry(NET.host(ep), code, Date.now() - t0, bytes);
+            failed(ep, bad, Date.now() - t0, bytes);
+            if (o.split && SPLIT.indexOf(bad) >= 0) return { ok: false, code: bad, tries, split: true };      // Overpass says so itself
             continue;
         }
+        let isEmpty = false;
+        if (o.expect && !OSM.hasCameras(json)) {
+            if (!empty.length) {
+                empty.push(ep);
+                failed(ep, 'empty', Date.now() - t0, bytes);
+                continue;
+            }
+            isEmpty = true;                                 // a second mirror says the same: it is so
+        }
+        J.after = false;
+        J.round = 0;
+        J.pause = PAUSE0_MS;
+        J.at = list.indexOf(ep);
         ctx.state.last = ep;
-        return { ok: true, json, bytes, endpoint: NET.host(ep), tries: i + 1, code: 'ok' };
+        return { ok: true, json, bytes, cost, endpoint: NET.host(ep), tries, code: 'ok', empty: isEmpty };
     }
-    return { ok: false, code, tries: TRIES };
 }
 
-module.exports = { run, mirrors, MIRRORS, TRIES, NEXT_MS, PAUSE0_MS, PAUSE_MAX_MS };
+module.exports = { run, job, mirrors, MIRRORS, TRIES, NEXT_MS, PAUSE0_MS, PAUSE_MAX_MS, DOWN_MS, SPLIT };

@@ -39,7 +39,8 @@
  *      ISRG Root X1, HSTS); compose.yaml and compose.proxy.yaml read service by service: Caddy gets RECV_DOMAIN and
  *      nothing else from .env, the camera builder (cams) and the Telegram bridge (tg) are the same image with their own
  *      command, only their own settings (no env_file), only their own data folder, read-only, no port, no healthcheck;
- *      .env.example (RECV_TG_TOKEN empty), RECV_TG_TOKEN read by server/tg/ only, the helpers' VERSION; every module
+ *      .env.example (RECV_TG_TOKEN empty), RECV_TG_TOKEN read by server/tg/ only, the helpers' VERSION, CHANGELOG's
+ *      newest «Receiver» entry the same (0.32.0); every module
  *      loads from the image's files alone (shared/runs.js for the trip reports, 0.31.1); API.md names
  *      every error code (the cameras' too) and route, README names every setting, the folders (mkdir, chown -R),
  *      Telegram's steps, the countries off by default and the car's version for the camera base (0.31.2);
@@ -1441,6 +1442,10 @@ function checkDeployFiles() {
     const verOf = (f) => ((/const VERSION = '([0-9.]+)'/.exec(read(f)) || [])[1] || '?');
     ok(verOf('receiver.js') !== '?' && verOf('receiver.js') === verOf('cams/main.js') && verOf('receiver.js') === verOf('tg/main.js'),
         '15 server/cams/main.js and server/tg/main.js have the receiver\'s VERSION (their User-Agent says it)', [verOf('receiver.js'), verOf('cams/main.js'), verOf('tg/main.js')].join(' '));
+    // the release: the newest «Receiver x.y.z» of CHANGELOG.md is the VERSION the code says (0.32.0: the bought camera files)
+    const chl = (() => { try { return fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8'); } catch (e) { return ''; } })();
+    const newestRecv = (/^- \*\*Receiver (\d+\.\d+\.\d+):/m.exec(chl) || [])[1] || '?';
+    ok(newestRecv === verOf('receiver.js'), '15 CHANGELOG.md: its newest «Receiver x.y.z» entry is the receiver\'s VERSION', newestRecv + ' ' + verOf('receiver.js'));
     // the docs name what the code does
     const api = read('API.md'), rd = read('README.md');
     const codes = new Set();

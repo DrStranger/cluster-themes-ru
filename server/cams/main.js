@@ -14,7 +14,9 @@
  * A loop, not cron: a pass every 30 s (cheap: due dates and the mtimes of in/). Serbia once a day at a random minute
  * between 03:00 and 05:00 RECV_TZ (the minute's seed is kept in status.json: stable across restarts); the neighbours
  * (tier 2) every 3 days; the rest of Europe every 7 days; the official feeds every 7 days, South Tyrol's day list every
- * 6 h. The first pass after a start takes whatever is older than its term or was never fetched. A change of in/ (the
+ * 6 h. A job that failed runs again 12 h after its try, twice, then at its term. The first pass after a start takes
+ * whatever is older than its term or was never fetched (a large country taken with 0 cameras counts as never fetched;
+ * big countries go in bbox tiles: fetchOsm). A change of in/ (the
  * owner's page) rebuilds from the cache without the network, also between the tries of a long job. Writes only
  * data/cams/out/ and its own tmp-b/; reads data/cams/in/ (the receiver's; mounted read-only in compose).
  *
@@ -24,11 +26,14 @@
  * every 5 min) goes on during a job, with the job and its try (review O-3). close() cuts the request on the wire.
  * Memory (review O-1): the bases stay on disk (out/db); a rebuild reads one country at a time.
  *
- * Camera files the owner supplies (files.js, server/CAMS.md "File sources"): in/paid/<dir>/ is listed every pass; a
- * set is parsed when its listing (names, sizes, mtimes) is the same as at the previous pass (a copy in progress is
- * never half-read), again once a day or when the labels of the country rule changed by a tenth; its records go
- * through take() per country like a feed's (the shrink guard included), its date is the newest file's. It is used
- * while on, there and at most maxDays old; never fetched, never in freshness.
+ * Camera files the owner supplies (files.js, server/CAMS.md "File sources"): in/paid/<dir>/ is listed at the start of
+ * every pass and, during a long one, between its jobs, before each try of an Overpass job (until a country in tiles
+ * has its first tile: fetchOsm) and every 30 s while a request waits (that one only lists); a new set is parsed when
+ * its listing (names, sizes, mtimes) is the same as one at least 30 s older with no other between (a copy in progress
+ * is never half-read): a set copied during a pass of hours is read within minutes (tail F1 of 18.12.2026). At the start of a pass a set is read again once a day or when
+ * the labels of the country rule changed by a tenth. Its records go through take() per country like a feed's (the
+ * shrink guard included), its date is the newest file's. It is used while on, there and at most maxDays old; never
+ * fetched, never in freshness.
  */
 const path = require('path');
 const crypto = require('crypto');
@@ -47,7 +52,7 @@ const P = require('../../shared/cams_pack');
 const RST = require('./adapters/rs_toll');
 const FD = require('./files');
 
-const VERSION = '0.31.2';
+const VERSION = '0.32.0';
 const gzip = util.promisify(zlib.gzip);
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const ADAPTERS = {};
@@ -55,13 +60,19 @@ const ADAPTERS = {};
 const DAY = 86400000;
 const PASS_MS = 30000;
 const PULSE_MS = 5 * 60000;
+const LOOK_MS = 30000;           // the folders of the file sources listed this often while a pass waits for an answer
+const SETTLE_MS = 30000;         // a listing is a set when it was the same this long (a copy in progress is never read)
 const RETRY_CUT_MS = 3600000;    // a job cut short (crash, kill, stop) runs again this long after its try ...
 const CUT_MAX = 2;               // ... unless it was cut this many times in a row: then at its next term
+const RETRY_FAIL_MS = 12 * 3600000;     // a job that failed runs again this long after its try ...
+const RETRY_FAILS = 2;                  // ... this many times in a row (2: three tries in a day), then at its next term
 const JOB_MAX_BYTES = 24 * 1048576;     // a feed's job: all its answers together (pages)
 const KEEP_PACKS = 5;
 const MARKS_VIEW_MAX = 2000;
 const REFUSED = Log.allow(['source', 'cc', 'endpoint', 'count', 'prev', 'set', 'serial', 'tries', 'jobs']);
-const FILE_FIELDS = { seen: 's', sig: 's', tried: 's', done: 's', running: 's', file_at: 'n', run_at: 'n', files: 'n', skipped: 'n', labels: 'n', err: 's', dir_err: 's', state: 's', used: 'b', stats: 'o', hashes: 'o' };
+const FILE_FIELDS = { seen: 's', seen_at: 'n', listed: 'n', sig: 's', tried: 's', done: 's', running: 's', file_at: 'n', run_at: 'n', files: 'n', skipped: 'n', labels: 'n', err: 's', dir_err: 's', state: 's',
+    used: 'b', stats: 'o', hashes: 'o' };
+const isNum = (v) => typeof v === 'number' && isFinite(v) && v >= 0;
 
 function tzOk(tz) {
     try { new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(0); return true; } catch (e) { return false; }
@@ -122,7 +133,7 @@ async function start(opts) {
     let inp = null;                  // the owner's files as last read
     const acceptedNow = new Set();   // countries whose held drop the owner just accepted: no country guard on their next build
     const crashedHere = new Set();   // file sources whose set this process found it had died on: not again until a restart
-    let inSig = null, ready = false, closing = false, busy = null, timer = null, pulseTimer = null, lastDirLog = 0, lastStatusWrite = 0, first = true;
+    let inSig = null, ready = false, closing = false, busy = null, timer = null, pulseTimer = null, lastDirLog = 0, lastStatusWrite = 0, first = true, stepping = false, looking = null;
     let statusChain = Promise.resolve();
     const today = () => new Date(cfg.now()).toISOString().slice(0, 10);
 
@@ -194,6 +205,17 @@ async function start(opts) {
                     st.files[id] = f;
                 });
             }
+            // the packs' lines on /cams (a set refused over the car's cap, europe near it) as the last publish left them:
+            // the page is right from the start, not only after this process's first publish (tail F5 of 18.12.2026)
+            if (s.pack_over && typeof s.pack_over === 'object') {
+                const o = {};
+                Object.keys(s.pack_over).slice(0, 80).forEach((k) => {
+                    const x = s.pack_over[k];
+                    if (S.SET_RE.test(k) && x && typeof x === 'object' && isNum(x.bytes) && isNum(x.count)) o[k] = { bytes: x.bytes, count: x.count };
+                });
+                st.pack_over = Object.keys(o).length ? o : null;
+            }
+            if (s.big && typeof s.big === 'object' && isNum(s.big.bytes) && isNum(s.big.count)) st.big = { bytes: s.big.bytes, count: s.big.count };
         }
         const c = await FS.readJson(F('packs', 'current.json'), S.OUT_MAX.current);
         if (c && Number.isInteger(c.serial) && c.sets && typeof c.sets === 'object') current = { v: 1, serial: c.serial, sets: c.sets };
@@ -260,11 +282,17 @@ async function start(opts) {
      */
     function dueAt(job, j, first) {
         const per = periodOf(job);
-        const ok = j && j.last_ok || 0, tr = j && j.last_try || 0;
+        // a large country taken with no camera (Austria, 18.12.2026: a mirror's broken answer) counts as never fetched
+        const none = job.source === 'osm' && j && j.count === 0 && OSM.large(S.BY_CC[job.cc]);
+        const ok = j && !none && j.last_ok || 0, tr = j && j.last_try || 0;
         const cut = j && Number.isInteger(j.unfinished) ? j.unfinished : 0;
         if (!ok && !tr) return 0;
         if (cut > 0 && cut < CUT_MAX) return tr + RETRY_CUT_MS;
         if (cut === 0 && first && cfg.now() - ok >= per && cfg.now() - tr >= RETRY_CUT_MS) return 0;
+        // a job that failed runs again RETRY_FAIL_MS after its try, RETRY_FAILS times in a row, then at its term (not
+        // Serbia: its night window)
+        const tier1 = job.source === 'osm' && S.BY_CC[job.cc].tier === 1;
+        if (cut === 0 && !tier1 && j && j.err && j.fails > 0 && j.fails <= RETRY_FAILS && RETRY_FAIL_MS < per) return tr + RETRY_FAIL_MS;
         const last = Math.max(ok, tr);
         if (job.source === 'osm' && S.BY_CC[job.cc].tier === 1) {
             const w = windowAt(last);
@@ -300,7 +328,8 @@ async function start(opts) {
         const pn = prev ? prev.count : 0;
         // a day list (it_bz: lifetimeH) is a new list each time, often empty: never held (review D-8)
         const daily = !!(S.SRC[source] && S.SRC[source].lifetimeH);
-        const hold = !daily && ((pn >= 20 && n < 0.7 * pn) || (pn >= 5 && pn < 20 && n === 0));
+        // OpenStreetMap empty where it had cameras: never taken by itself, whatever the count (two mirrors said so)
+        const hold = !daily && ((pn >= 20 && n < 0.7 * pn) || (pn >= 5 && pn < 20 && n === 0) || (source === 'osm' && pn > 0 && n === 0));
         if (hold) {
             const id = source + '-' + cc.toLowerCase() + '-' + cfg.now();
             await FS.mkdirs(F('held', source));
@@ -323,17 +352,84 @@ async function start(opts) {
         return 'ok';
     }
 
-    /** Between the tries of a job: the pulse, and the owner's changes of in/ (a long job must not keep them waiting). */
-    async function between() {
+    /**
+     * Between the tries of a job: the pulse, and the owner's changes of in/ (a long job must not keep them waiting).
+     * files: the job holds nothing of its own now (an Overpass try before the job's first tile is in): the file
+     * sources' step too, its rebuild with the owner's changes. A feed's pages, or the tiles of a country after its first
+     * (fetchOsm): no file step (the answers so far are on the heap, up to the parse budget; a set read beside them
+     * could exhaust it): such a set is read after the job.
+     */
+    async function between(files) {
         await pulse();
         if (closing || !ready) return;
         const sig = await inSignature();
-        if (sig === inSig) return;
-        inSig = sig;
-        inp = await readIn();
-        await promoteAccepted(inp);
-        await rebuild(inp);
-        await writeStatus();
+        const moved = sig !== inSig;
+        if (moved) {
+            inSig = sig;
+            inp = await readIn();
+            await promoteAccepted(inp);
+        }
+        if (files) {
+            if (await filesStep(inp, moved, null, false) || moved) await writeStatus();
+        } else if (moved) {
+            await rebuild(inp);
+            await writeStatus();
+        }
+    }
+
+    /**
+     * One country from Overpass, in tiles (osm.tilesOf: the tiles of its last run, its own split, or one query): a tile
+     * that timed out or was too big is asked again as its four quarters (up to 64 tiles), and the tiles are kept in
+     * jobs.<key>.tiles for the next run. A tile where the last good answer had cameras expects some (so does the whole of
+     * a large country): an answer without one is 'empty' (overpass.js). All tiles of a job share its 8 failed tries and
+     * one parse budget; their answers are joined into one (each element once) before the parse.
+     * -> { json, bytes, endpoint }; throws { code } (the cache stays as it was).
+     */
+    async function fetchOsm(job, j) {
+        const row = S.BY_CC[job.cc];
+        const prev = await cache('osm', job.cc, true);
+        const pts = prev ? prev.records.map((r) => [r.lat, r.lon]) : [];
+        const fail = (code) => Object.assign(new Error('overpass'), { code });
+        const budget = cfg.parseBudget || NET.parseBudget();
+        const J = OVP.job();
+        const queue = OSM.tilesOf(row, j.tiles), done = [], answers = [];
+        let bytes = 0, cost = 0, endpoint = null, empty = false;
+        const ctx = {
+            net, sleep: cfg.sleep, now: cfg.now, list: cfg.mirrors, state: ovpState, closing: () => closing, budget,
+            beforeTry: async (n) => { st.job.try = n; await between(!answers.length); },
+            onTry: (ep, code, ms, b) => log.warn('fetch', { source: 'osm', cc: job.cc, status: 'retry', code, ms, bytes: b, endpoint: ep })
+        };
+        while (queue.length) {
+            const t = queue.shift();
+            const box = OSM.tileBox(row, t);
+            const expect = pts.some((p) => OSM.inBox(box, p[0], p[1])) || (t === '' && OSM.large(row));
+            const r = await OVP.run(ctx, OSM.query(row, { tolls: job.cc === 'RS', tile: t ? box : null }), { job: J, expect, split: t.length < OSM.TILE_DEPTH });
+            if (!r.ok && r.split) {
+                queue.unshift(t + '0', t + '1', t + '2', t + '3');
+                j.tiles = done.concat(queue).sort();             // learnt even if the job fails later: no whole query next time
+                log.info('fetch', { source: 'osm', cc: job.cc, status: 'split', code: r.code, count: j.tiles.length });
+                continue;
+            }
+            if (!r.ok) throw fail(r.code);
+            cost += r.cost;
+            bytes += r.bytes;
+            if (cost > budget) throw fail('too_dense');          // all tiles together (review S-1)
+            answers.push(done.length || queue.length ? OSM.slim(r.json) : r.json);
+            r.json = null;
+            done.push(t);
+            endpoint = r.endpoint;
+            if (r.empty) empty = true;
+        }
+        if (done.length > 1) j.tiles = done.slice().sort(); else delete j.tiles;
+        const json = OSM.join(answers);
+        // a large country (or one that had cameras) without a single camera in any tile: a mirror's broken answer unless
+        // a second mirror said the same for a tile; the next try starts at another mirror
+        if (done.length > 1 && !empty && !OSM.hasCameras(json) && (pts.length || OSM.large(row))) {
+            const i = cfg.mirrors.indexOf(ovpState.last);
+            if (i >= 0 && cfg.mirrors.length > 1) ovpState.last = cfg.mirrors[(i + 1) % cfg.mirrors.length];
+            throw fail('empty');
+        }
+        return { json, bytes, endpoint };
     }
 
     async function runJob(job) {
@@ -348,13 +444,7 @@ async function start(opts) {
         let changed = false;
         try {
             if (job.source === 'osm') {
-                const row = S.BY_CC[job.cc];
-                const r = await OVP.run({
-                    net, sleep: cfg.sleep, list: cfg.mirrors, state: ovpState, closing: () => closing, budget: cfg.parseBudget,
-                    beforeTry: async (n) => { st.job.try = n; await between(); },
-                    onTry: (ep, code, ms, bytes) => log.warn('fetch', { source: 'osm', cc: job.cc, status: 'retry', code, ms, bytes, endpoint: ep })
-                }, OSM.query(row, { tolls: job.cc === 'RS' }));
-                if (!r.ok) throw Object.assign(new Error('overpass'), { code: r.code });
+                const r = await fetchOsm(job, j);
                 st.endpoint = ovpState.last;
                 const res = OSM.parse(r.json, { cc: job.cc, now: cfg.now(), fetched });
                 res.records = res.records.filter((x) => x.country === job.cc);
@@ -376,7 +466,7 @@ async function start(opts) {
                     urls: urlsOf(job.source), now: cfg.now(), allowLocal: cfg.allowHttpLocal,
                     get: async (u, o) => {
                         st.job.try = ++n;
-                        await between();
+                        await between(false);
                         if (closing) throw Object.assign(new Error('closing'), { code: 'closing' });
                         const r = await net.request(u, Object.assign({ kind: 'other' }, o || {}));
                         bytes += r.buf.length;
@@ -523,7 +613,7 @@ async function start(opts) {
 
     /**
      * One run of a file source: parse its files, take its records per country. -> the countries whose cache changed.
-     * `running` is on disk before the parse and cleared after the pass's rebuild (passBody): a builder killed in between
+     * `running` is on disk before the parse and cleared after the step's rebuild (filesStep): a builder killed in between
      * (memory: docker's OOM kill) finds it at its start and skips that set (crashed) instead of dying on it again.
      */
     async function fileRun(id, list, f, changed, eff) {
@@ -567,10 +657,72 @@ async function start(opts) {
     }
 
     /**
-     * The file sources at the start of a pass: list each folder; parse a set whose listing is the same as at the previous
-     * pass and new (or a day old, or the labels changed by a tenth). -> { changed: Set of countries, full: in use changed }
+     * A listing of a file source's folder seen (filePass, look): a new one starts its watch (seen, seen_at), the same one
+     * again keeps it; listed is its number of files (the page: «файлы найдены» before they are read). -> it is a set
+     * now: the same listing at least SETTLE_MS, no other between.
      */
-    async function filePass(inp) {
+    function watch(f, list) {
+        f.listed = list.files.length;
+        if (list.sig !== f.seen) { f.seen = list.sig; f.seen_at = cfg.now(); return false; }
+        return cfg.now() - (isNum(f.seen_at) ? f.seen_at : 0) >= SETTLE_MS;
+    }
+
+    /**
+     * While a pass waits for an answer (the timer, every LOOK_MS): each folder listed, nothing parsed, nothing built, so
+     * a set copied during a long request is a set at the next step of the pass. Never during the step itself.
+     */
+    function look() {
+        if (!ready || closing || stepping || looking || !st.on) return looking || Promise.resolve();
+        looking = (async () => {
+            let moved = false;
+            for (const id of FD.ids()) {
+                const list = await FD.listing(D.in, id);
+                if (list.err || stepping) continue;
+                const f = st.files[id] || (st.files[id] = {});
+                const before = f.seen + ':' + f.listed;
+                watch(f, list);
+                if (f.seen + ':' + f.listed !== before) moved = true;
+            }
+            if (moved && !closing) await writeStatus();
+        })().catch(() => {}).then(() => { looking = null; });
+        return looking;
+    }
+
+    /**
+     * The file sources' step: filePass, the rebuild of what it changed (everything when all, or when a source came into
+     * use or went out of it; also: more countries to rebuild), then `running` off the disk. At the start of a pass
+     * (start: a set read again, a day on or when the labels moved) and during a long one, for a new set only: after each
+     * job, before each Overpass try while the job holds no answer (passBody, between). -> st.files changed (status.json
+     * to write)
+     */
+    async function filesStep(inp, all, also, start) {
+        const before = JSON.stringify(st.files);
+        if (looking) await looking;
+        stepping = true;
+        try {
+            const fp = await filePass(inp, !!start);
+            if (all || fp.full) await rebuild(inp);
+            else {
+                const ccs = new Set(also || []);
+                fp.changed.forEach((cc) => ccs.add(cc));
+                if (ccs.size) await rebuild(inp, Array.from(ccs).sort());
+            }
+        } finally {
+            stepping = false;
+            // the file runs of this step and the rebuild with them are over (or threw: no crash): running off the disk
+            let ran = false;
+            FD.ids().forEach((id) => { const f = st.files[id]; if (f && f.running) { delete f.running; ran = true; } });
+            if (ran) await writeStatus();
+        }
+        return JSON.stringify(st.files) !== before;
+    }
+
+    /**
+     * The file sources: list each folder; parse a set whose listing has settled (watch) and is new, or at the start of a
+     * pass (start) a day old or the labels changed by a tenth (once a pass, as before). -> { changed: Set of countries,
+     * full: in use changed }
+     */
+    async function filePass(inp, start) {
         const out = { changed: new Set(), full: false };
         for (const id of FD.ids()) {
             const s = S.SRC[id];
@@ -588,12 +740,11 @@ async function start(opts) {
                 delete f.running;
             }
             // a folder or file the builder may not read, or a link: the last listing stays (f.seen, f.sig, f.files; never
-            // an empty set: review 18.12.2026), nothing is parsed, nothing dropped. Else a listing changed since the last
-            // pass: one more pass first
+            // an empty set: review 18.12.2026), nothing is parsed, nothing dropped. Else a listing that has not settled
+            // yet (new, or the same for under SETTLE_MS): a later step first
             if (list.err) {
                 if (list.err !== errBefore) log.warn('files', { source: id, status: 'error', code: list.err, n: list.files.length });
-            } else if (list.sig !== f.seen) f.seen = list.sig;
-            else {
+            } else if (watch(f, list)) {
                 f.sig = list.sig;
                 f.files = list.files.length;
                 f.skipped = list.skipped;
@@ -601,7 +752,7 @@ async function start(opts) {
                 // a set it died on: not again in this process, only when its files change or the builder is started again
                 // (docker compose restart cams: one more try; the kill's own restart finds running and skips it)
                 const again = f.err === 'crashed' ? !crashedHere.has(id) : (cfg.now() - (f.run_at || 0) >= DAY || Math.abs(ls - (f.labels || 0)) > Math.max(100, 0.1 * (f.labels || 0)));
-                const due = list.sig !== 'none' && inp.eff.sources[id] && (list.sig !== f.tried || again);
+                const due = list.sig !== 'none' && inp.eff.sources[id] && (list.sig !== f.tried || (start && again));
                 if (due) await fileRun(id, list, f, out.changed, inp.eff);
             }
             const use = fileUse(id, inp.eff);
@@ -637,7 +788,9 @@ async function start(opts) {
             const ids = new Set();
             recs.forEach((r) => {
                 if (typeof r.expires === 'number' && r.expires > nowMs && (nextExp === null || r.expires < nextExp)) nextExp = r.expires;
-                r.src.forEach((s) => ids.add(s.source));
+                // a check of the day that stays out of the pack leaves its source out of the attribution too (the car reads
+                // a pack that names it_bz as one with South Tyrol's posts in it)
+                if (!PUB.dayCheck(r) || PUB.keep(r, eff.countries[c.cc], nowMs, eff.sources)) r.src.forEach((s) => ids.add(s.source));
                 x.total++;
                 x.types[r.type] = (x.types[r.type] || 0) + 1;
                 new Set(r.src.filter((s) => !s.folded).map((s) => s.source)).forEach((s) => { x.sources[s] = (x.sources[s] || 0) + 1; });
@@ -659,7 +812,7 @@ async function start(opts) {
             });
             countries[c.cc] = x;
             if (recs.length) {
-                rowsBy[c.cc] = PUB.rows(recs, eff.countries[c.cc], nowMs);
+                rowsBy[c.cc] = PUB.rows(recs, eff.countries[c.cc], nowMs, eff.sources);
                 srcBy[c.cc] = ids;
             }
             // the pending marks: the camera the car named (its key) in the first country of the mark that has it, else the nearest
@@ -813,21 +966,8 @@ async function start(opts) {
         let dirty = sig !== inSig;
         inSig = sig;
         if (await promoteAccepted(inp)) dirty = true;
-        const filesBefore = JSON.stringify(st.files);
-        let fp, filesMoved;
-        try {
-            fp = await filePass(inp);
-            if (fp.full) dirty = true;
-            filesMoved = JSON.stringify(st.files) !== filesBefore;
-            if (st.next_expiry && cfg.now() >= st.next_expiry) dirty = true;
-            if (dirty || !st.pass_at) await rebuild(inp);
-            else if (fp.changed.size) await rebuild(inp, Array.from(fp.changed).sort());
-        } finally {
-            // the file runs of this pass and the rebuild with them are over (or threw: no crash): running off the disk
-            let ran = false;
-            FD.ids().forEach((id) => { const f = st.files[id]; if (f && f.running) { delete f.running; ran = true; } });
-            if (ran) await writeStatus();
-        }
+        if (st.next_expiry && cfg.now() >= st.next_expiry) dirty = true;
+        const filesMoved = await filesStep(inp, dirty || !st.pass_at, null, true);
         const force = new Set();
         if (st.applied.refresh_n === null) st.applied.refresh_n = inp.settings.refresh_n;
         if (inp.settings.refresh_n > st.applied.refresh_n) {
@@ -850,8 +990,12 @@ async function start(opts) {
             const changed = await runJob(job);
             await writeStatus();
             if (closing) break;
+            // the owner's changes, the job's country, and the file sources' step between the jobs (a set copied during
+            // a pass of hours is read now, not after it: tail F1 of 18.12.2026)
             sig = await inSignature();
-            if (sig !== inSig) { inSig = sig; inp = await readIn(); await rebuild(inp); } else if (changed) await rebuild(inp, [job.cc]);
+            const moved = sig !== inSig;
+            if (moved) { inSig = sig; inp = await readIn(); }
+            if (await filesStep(inp, moved, changed ? [job.cc] : null, false)) await writeStatus();
         }
         st.pass_at = cfg.now();
         if (due.length || dirty || filesMoved || cfg.now() - lastStatusWrite >= PULSE_MS) await writeStatus();
@@ -869,8 +1013,9 @@ async function start(opts) {
     if (!cfg.noTimer) {
         const tick = () => { if (!closing) pass().then(() => { if (!closing) timer = setTimeout(tick, PASS_MS); }); };
         timer = setTimeout(tick, 1000);
-        // the pulse while a job waits for an answer (a request may take 330 s, a job of 8 tries about 50 min)
-        pulseTimer = setInterval(() => { if (busy && !closing && ready) pulse().catch(() => {}); }, 60000);
+        // the pulse while a job waits for an answer (a request may take 330 s, a job of 8 tries about 50 min), and the
+        // folders of the file sources listed (look: a set copied now is read at the pass's next step)
+        pulseTimer = setInterval(() => { if (busy && !closing && ready) { pulse().catch(() => {}); look(); } }, LOOK_MS);
         if (pulseTimer.unref) pulseTimer.unref();
     }
 
@@ -881,10 +1026,11 @@ async function start(opts) {
         if (pulseTimer) clearInterval(pulseTimer);
         net.abort();
         if (busy) await busy;
+        if (looking) await looking;
         await statusChain;
     }
 
-    return { pass, close, state: st, cfg, net, current: () => current, meta, pulse, VERSION };
+    return { pass, close, state: st, cfg, net, current: () => current, meta, pulse, look, VERSION };
 }
 
 module.exports = { start, VERSION, config, REFUSED };

@@ -24,7 +24,8 @@ data/cams/
   tmp-r/                R  the receiver's tmp
   out/status.json       C  pulse (at, every 5 min, during a job too), job (the one running: key, since, try), jobs per source x country (last_try, last_ok,
                            count, fails, err, held, unfinished), country_held, warnings, seed (the night window's minute),
-                           files (the file sources), big (europe near the car's cap), pack_over (the sets publish refused)
+                           files (the file sources), big (europe near the car's cap), pack_over (the sets publish refused);
+                           big and pack_over are read back at a start, until the next publish (tail F5 of 18.12.2026)
   out/summary.json      C  counts per country / type / source, freshness, the hidden cameras (for /cams)
   out/marks_view.json   C  per pending mark: the country and the nearest camera of the base
   out/cc_grid.json      C  0.05-degree cells -> the country whose cameras are there ('*' when two): the page's country guess near borders
@@ -103,15 +104,20 @@ reads them (the page shows what the builder reports).
   The driver gives each record its id (`<source>:<id>`), `conf` 0.7, `fetched` (the newest file's date) and its
   country; a format that brings a country keeps it when that country's bbox holds the point; a direction, when a format
   has one, passes through. A second format (POIbase) is a module, a sources.json entry and its invented fixture.
-- **Reading.** Every pass lists the folder (a real folder, plain files, `O_NOFOLLOW`; dot-folders such as
-  `in/paid/.scdb-new` are never read). A set is parsed when its listing (names, sizes, mtimes) is the same as at the
-  previous pass (a copy in progress is never half-read), again once a day or when the labels of the country rule
-  changed by a tenth (the first OpenStreetMap answers after an install). The folder is listed at the start of a pass
-  only: files copied while a pass collects countries (hours, for Europe) are seen after it. Caps: a file over
-  `fileMax` is skipped (`too_big`), the others used; over `totalMax`, `rowsMax` or `filesMax` the run stops, nothing is
-  taken, the old caches stay in use and /cams says «файлы не прочитаны». SCDB: 8 MiB a file, 32 MiB, 400 000 lines
-  (the pack's row cap), 200 files. The parsed points are typed columns, the records are built one country at a time: a
-  200 000-line set peaks at a few MB of heap while it is parsed.
+- **Reading.** The folder is listed (a real folder, plain files, `O_NOFOLLOW`; dot-folders such as `in/paid/.scdb-new`
+  are never read) at the start of every pass and, while a pass collects countries (hours, for Europe), between its
+  jobs, before each try of an Overpass job and every 30 s while a request waits (that one only lists: nothing is
+  parsed or built during a request, nor between a feed's pages or the tiles of a country once its first tile is in:
+  the answers so far wait on the heap, up to the parse budget, and a set read beside them could exhaust it; such a set
+  is read after that job, for Russia's 16 tiles up to an hour). A set is parsed
+  when its listing (names, sizes, mtimes) is the same as one at least 30 s older with no other between (a copy in
+  progress is never half-read) and new: files copied during a long pass are read within minutes, not after it (tail F1
+  of 18.12.2026: before, only once a pass). Again, at the start of a pass only (once a pass, as before): once a day,
+  or when the labels of the country rule changed by a tenth (the first OpenStreetMap answers after an install). Caps:
+  a file over `fileMax` is skipped (`too_big`), the others used; over `totalMax`, `rowsMax` or `filesMax` the run
+  stops, nothing is taken, the old caches stay in use and /cams says «файлы не прочитаны». SCDB: 8 MiB a file,
+  32 MiB, 400 000 lines (the pack's row cap), 200 files. The parsed points are typed columns, the records are built one
+  country at a time: a 200 000-line set peaks at a few MB of heap while it is parsed.
 - **The budget** (`files.js` `BUDGET`, review P-car-1 of 18.12.2026): the line caps bound the parse, not the builder.
   Merging, the bases and the packs hold every row a file source keeps after the country rule, so the rows kept by all
   file sources in use together (SCDB, POIbase later) are capped: 150 000 in all, 60 000 in one country (raised on
@@ -135,10 +141,11 @@ reads them (the page shows what the builder reports).
   `err: 'unreadable'`; not one file of the set like the format: `err: 'not_asc'`; both: nothing taken, the old caches
   stay. A missing folder is no files (`none`).
 - **A crash on a set**: `files.<id>.running` (the listing's signature) is in status.json before the parse and cleared
-  after the pass's rebuild. A builder killed in between (docker's OOM kill) finds it at its next start: `err:
-  'crashed'`, the source unused (its caches may be half the new set's), no crash loop. That set is tried again when its
-  listing changes or once more after each manual start of the builder (`docker compose restart cams`), never by the
-  daily run.
+  after the rebuild with it (the step of a pass, or of a job between its tries). A builder killed in between (docker's
+  OOM kill) finds it at its next start: `err: 'crashed'`, the source unused (its caches may be half the new set's), no
+  crash loop. That set is tried again when its listing changes or once more after each manual start of the builder
+  (`docker compose restart cams`), never by the daily run. A kill in a step between the tries of a job also counts as
+  that job's cut try (it runs again an hour later).
 - **Taking.** Per country through `take()`, as a feed's answer (`out/src/<source>/<CC>.json.gz`, the shrink guard and
   «Принять новое» included); a country whose rows are all gone gets 0. `last_ok` and «Последний приход» are the newest
   file's date (`scp -p` keeps it). Never fetched (no job), never in a country's freshness. Used while the source is on,
@@ -164,7 +171,7 @@ reads them (the page shows what the builder reports).
   | `SCDB_Tunnel.asc` | no row: a point tied by id to a camera or a section start, not at its place; that camera's `ref` gets ` T` (`tunnel`; no such id: `tunnel_alone`) |
 - **Sections** (every file source): one record per start-end pair (`<source>:<start>-<k>`), the length along its line
   (start, its MIDs in order along the way, end; at most 32 points kept); with several ends a MID goes to the pair whose
-  straight line passes nearest. A suspect one is packed as one fixed point at its start (`<source>:<start>`, the
+  straight line passes nearest (the first end on a tie; each MID is measured once against each end of its start). A suspect one is packed as one fixed point at its start (`<source>:<start>`, the
   limit, the direction of its first 300 m when its line has a point that far, else unknown; several ends of one start:
   one point): `short` under 200 m (the merge would drop it, and the camera with it), `long` over 50 km (the car ends a
   section by the straight distance to its end), `bent` the line 1.5 times its straight distance or more, or its first
@@ -194,13 +201,15 @@ reads them (the page shows what the builder reports).
   file's date, its records, merged, new) and one line under the table: «SCDB: файл от ДД.ММ.ГГГГ, в базе N (совпали N,
   новых N). Не взяты: вне 56 стран — N, страна не определена (ни одной камеры других источников ближе 60 км) — N;
   участков стало точками — N; на платных участках Сербии — N; плохих строк — N. Частная лицензия, только для этой
-  машины.» (zero parts left out; no files: «SCDB: файлов нет», and while a pass collects countries that files copied
-  now are seen after it). «Внимание»: the file older than `warnDays`, expired, not read (too big, over the budget with
-  its count, no read rights with README step 3, none like ASC), the builder died on the set (`docker compose restart
-  cams` for one more try), a file not like ASC (its name, when the format accepts it), a folder that is a link. The
-  footer names the paid base only while it is in use. Counts and a
-  date only: never a row, a place or a file name the format does not accept (status.json `files.<id>`, summary.json
-  `merge`).
+  машины.» (zero parts left out; no files: «SCDB: файлов нет»; files the latest listing found that are not read yet,
+  also right after a start: «SCDB: файлы найдены (N), сборщик прочитает их в ближайшие минуты.», and after the line of
+  the set in use «Новые файлы найдены (N), …»; switched off in «Источники»: «SCDB: выключен (снята галочка «Вкл.»),
+  файл от ДД.ММ.ГГГГ. Камер SCDB в пакетах нет.», never «в базе 0»; ticked again: «включён, сборщик возьмёт его файлы
+  в ближайшие минуты» until the builder has). «Внимание»: the file older than `warnDays`, expired, not read (too
+  big, over the budget with its count, no read rights with README step 3, none like ASC), the builder died on the set
+  (`docker compose restart cams` for one more try), a file not like ASC (its name, when the format accepts it), a
+  folder that is a link. The footer names the paid base only while it is in use. Counts and a date only: never a row,
+  a place or a file name the format does not accept (status.json `files.<id>`, summary.json `merge`).
 - **The pack**: `lic` gets `['scdb', 'private', 'SCDB.info (private licence)']`; `attr` names the file sources right
   after OpenStreetMap (the car folds the line to 4 lines and cuts the end). Format v1 unchanged.
 - **Logs**: `files` (source, status, n files, bytes, rows, ms; `code` on an error). Never a coordinate or a file name.
@@ -212,13 +221,38 @@ latter), printed with `.a out ids` so that a missing area is told from an empty 
 parent roads `out body` (tags and node ids), and `out geom` only for the roads of cameras whose direction is
 `forward` / `backward` (the one use of the geometry; the geometry of every parent road was about 40 % of an answer:
 review O-1); the enforcement relations `out geom meta`; for Serbia also `barrier=toll_booth` `out center tags`.
-Russia, Turkey and Kazakhstan are clipped to their European bbox (`clip` in countries.json).
+Russia, Turkey and Kazakhstan are clipped to their European bbox (`clip` in countries.json). Each request asks
+`[timeout:180][maxsize:268435456]` (Overpass's own defaults are 180 s and 512 MiB; the builder asked 300 s before
+18.12.2026): a smaller claim is let in sooner on a busy mirror.
+
+Tiles (18.12.2026, `g3` probe: the relations of Germany's area took minutes on a mirror, its south-west quarter 61 s):
+a country can go as bbox tiles, each its own request with the area AND the tile's bbox for the cameras, the relations
+and the toll booths. `''` is the whole bbox; each digit halves it both ways (0 south-west, 1 south-east, 2 north-west,
+3 north-east), at most 3 times (64 tiles). The tiles of a job: those of its last run (`status.json` `jobs.<key>.tiles`,
+used only when they cover the bbox once), else countries.json `split` (1: 4 tiles for DE FR IT GB ES PL UA SE; 2: 16
+for RU), else one query. A tile that Overpass says timed out or ran out of memory, or that came back too big or too
+dense from two mirrors, is asked again as its four quarters, and the new tiles are kept at once. The answers are joined
+before the parse as one query's: each element once by type and id (a camera or a relation on a tile's edge, a road in
+two tiles; a road with its geometry wins), in Overpass's order; the kept answers lose `user`, `uid`, `changeset`,
+`version` and `bounds` first. All tiles of a job share its 8 failed tries and one parse budget.
 
 Mirrors (or `RECV_CAMS_OVERPASS`, https only): overpass-api.de, overpass.private.coffee, maps.mail.ru,
-overpass.kumi.systems, ovp.dresel.systems; it starts with the last one that answered. 429, 5xx, a time-out, a cut
-connection, not JSON, a remark with a runtime error, no elements, no area, over 24 MiB, or more heap to parse than the
-process can spare (`too_dense`, below) -> the next mirror 30 s later; a full round without success -> a pause of 30 s
-doubling to 4 min; at most 8 tries, then the job waits for its next term.
+overpass.kumi.systems, ovp.dresel.systems; a job starts with the last one that answered, and after a failed try its next
+request (another tile too) goes to the next mirror. 429, 5xx, a time-out, a cut connection, not JSON (Overpass's HTML
+error page is told apart: `db_down` its database is not running, `rate_limited`, `busy`, `timed_out`, `out_of_memory`),
+a remark about an error, a time-out or memory (`timed_out`, `out_of_memory`, else `remark`: what Overpass printed
+before it is never a whole answer), no elements, no area, over 24 MiB, or more heap to parse than the process can spare
+(`too_dense`, below) -> the next mirror 30 s later; a mirror whose database is down, that refuses the connection or
+cannot be reached (`db_down`, `connect_timeout`, `ECONNREFUSED`, `ENOTFOUND`...) is skipped for an hour (all of them:
+tried anyway); a full round of the mirrors left without success -> a pause of 30 s doubling to 4 min; at most 8 failed
+tries per job, then the job fails (the cache stays).
+
+An answer without a camera (no `speed_camera` node, no enforcement relation) where cameras are expected is `empty`, the
+next mirror: a tile where the last good answer had cameras, or the whole of a large country (bbox of 10 square degrees
+or more). Austria on 18.12.2026: the server took a mirror's valid answer with the area and nothing else as Austria's 0,
+while overpass-api.de and ovp.dresel.systems had 1433 cameras and 1085 relations in it. A second mirror with the same
+empty answer makes it real; a job of several tiles whose joined answer is empty without that is `empty` too (its next
+try starts at another mirror). An empty answer where the cache had cameras is never taken by itself: held (below).
 
 Normalisation (each rule is a check in tools/cams_check.js §3):
 - type: node -> fixed (`mobile=yes` or `speed_camera=mobile` -> mobile_zone; `enforcement=traffic_signals` on the node
@@ -266,7 +300,9 @@ Normalisation (each rule is a check in tools/cams_check.js §3):
 Merging (`merge.js`, per country, a 0.001-degree grid): two points are one camera within 30 m; 50 m when either is on a
 motorway/trunk or has a limit of 100+; a source's own `matchRadiusM` (up to 100 m) when its coordinates are coarser.
 fixed and red_light are one family; sections merge when both ends are within 100 m in the same direction; zones with
-zones and mobile zones with mobile zones within 200 m. Directions must agree (within 45 degrees, or either unknown or
+zones and mobile zones with mobile zones within 200 m. A check of the day (a record that expires: South Tyrol's
+`it_bz`) merges with nothing: mobile police at work today is not a camera's place, and as a record of its own it never
+renames or ends another source's mobile place, and the packs can leave it out whole. Directions must agree (within 45 degrees, or either unknown or
 both ways); 135+ degrees apart never merge, nor 45..135. A group takes at most one record of each source, but in the
 builder points of one source within 10 m with compatible directions are one camera (a source that lists one camera
 twice; two known opposite ones stay two: the owner, 18.12.2026; `merge(..., { twins: true })`: `tools/cams_base.js`
@@ -286,7 +322,9 @@ that order a camera at a paid section's end never ends up in a ticket's `src` (r
 paid row takes another source's camera at its start only: at its end that camera stays in the pack, since the car
 enters a section at its start only and would not warn of it when it joins the road inside; at the start it folds, else
 the car meets the camera first and never takes the section (a hide on it then hides the section: the 50 m rule
-below). An accepted «камеры нет»
+below). The first section in their order that takes a point keeps it; the sections' starts and ends lie on the
+same grid, so a point meets only the sections near it (review B150-5: at the budget every point against every
+section of a country took minutes). An accepted «камеры нет»
 hides the record, and a point of paid sources only within 50 m of a hidden one (directions compatible) too: a paid
 file never brings back a camera the owner said is not there. Confidence: osm 0.6 (+0.1 edited within 2 years, +0.1 limit, +0.1 direction; at most 0.9),
 official 0.9 (0.7 when the file is older than a year), rs_toll 0.4, fi_vayla 0.5, file sources 0.7, own 1.0; +0.1 for each further
@@ -294,8 +332,9 @@ independent source, at most 1.0. A camera gone from every source is gone from th
 
 ## The shrink guard
 
-- Source x country: >= 20 before and the new answer under 70 % of it, or 5..19 before and 0 now -> the new answer is
-  held (`out/held/`), the old one stays in use. An answer that does not parse is refused (not held). A day list
+- Source x country: >= 20 before and the new answer under 70 % of it, or 5..19 before and 0 now, or OpenStreetMap
+  with 0 where it had any (two mirrors said so: "OpenStreetMap" above) -> the new answer is held (`out/held/`), the old one
+  stays in use. An answer that does not parse is refused (not held). A day list
   (`lifetimeH`: South Tyrol) is never held: each answer is the whole day's list, often empty (review D-8).
 - A country after merging under 80 % of its last published count (>= 20), with the same sources on -> its base and packs
   stay, a warning. Records that expire (a day list's checks) are not counted.
@@ -307,8 +346,10 @@ independent source, at most 1.0. A camera gone from every source is gone from th
 A pass every 30 s. Serbia once a day at a random minute (stable per day, across restarts too: its seed is in
 `status.json`, review O-5) between 03:00 and 05:00 `RECV_TZ`; tier 2 (HR BA ME MK AL XK SI BG RO GR HU) every 3 days;
 the rest every 7 days; the official feeds every 7 days, South Tyrol (`it_bz`, off by default) every 6 h once switched
-on. A job that failed waits for its next term. The first pass after a start takes what is older than its term or never
-fetched (unless tried within the hour). When Serbia's window opens during a long pass, its job goes next. A change of
+on. A job that failed runs again 12 h after its try, two times in a row (not Serbia: its night window; not a source
+fetched more often anyway), then waits for its next term. The first pass after a start takes what is older than its
+term or never fetched (unless tried within the hour); an OpenStreetMap job of a large country taken with 0 cameras counts
+as never fetched (Austria, 18.12.2026). When Serbia's window opens during a long pass, its job goes next. A change of
 `in/` rebuilds from the cache without the network, also between the tries (and pages) of a running job.
 «Обновить сейчас» (`refresh_n`) fetches tier 1 and 2 at once. `RECV_CAMS=off`: no request at all, status says so.
 
@@ -316,7 +357,7 @@ Crashes and stops (review S-1, O-2 of 17.12.2026): a job's try (`last_try`, `unf
 `status.json` before its first request, so a job that kills the process (memory, docker's SIGKILL, a reboot) counts
 as tried. Cut short once: it runs again an hour after that try; cut short twice in a row: only at its next term, and
 /cams says «сборщик прерывался на этом задании N раз подряд»; done (or failed in a normal way): `unfinished` 0. The
-pulse (`status.json` every 5 min) goes on during a job (between tries, and a 1-min timer while a request waits), with
+pulse (`status.json` every 5 min) goes on during a job (between tries, and a 30-s timer while a request waits), with
 the job and its try: /cams shows «Сейчас: OSM, Россия, попытка 3» instead of «Сборщик камер не отвечает» (review O-3).
 `close()` (SIGTERM) cuts the request on the wire, so the builder stops well within docker's 15 s.
 
@@ -330,11 +371,13 @@ the chunks of an answer are dropped before its parse. A feed's job takes at most
 
 `net.js`: https from core only (http://127.0.0.1 only in the tests), at most 3 redirects and only to https, strictly
 one request at a time, >= 10 s after the previous one, >= 60 s between two to the same host, gzip accepted, answers
-capped after unpacking (Overpass 24 MiB, the rest 16 MiB), time-outs (connect 20 s, Overpass 330 s, others 90 s),
+capped after unpacking (Overpass 24 MiB, the rest 16 MiB), time-outs (connect 20 s: DNS, TCP and TLS only, never the wait
+for the answer's headers, which Overpass sends only when its query is done: 52 s and 24 s in the probe of 18.12.2026,
+when the builder gave up at 20 s with `connect_timeout`; Overpass 330 s, others 90 s for the whole answer),
 `User-Agent: catrec-cams/<version>`, nothing about the owner; `abort()` on stop.
 
 Logs (one JSON line each, `server/lib/log.js`): builder `cams_start`, `fetch` (source, cc, status, ms, bytes, count,
-endpoint host, code; status `retry`, `ok`, `held`, `error`, `cut`), `held` (source, cc, count, prev), `publish` (set,
+endpoint host, code; status `retry`, `ok`, `held`, `error`, `cut`, `split` with the count of tiles), `held` (source, cc, count, prev), `publish` (set,
 serial, count, bytes), `pass`, `cams_cut` (at a start: the job the last run died in), `cams_write` (name, code
 `too_big`, bytes), `cams_dir` (EACCES: «на сервере: sudo chown -R 1000:1000 data», retried every minute); receiver `cams_pack` (car, set, status),
 `cams_marks` (car, n, result), `cams_action` (name, result); `files` (a file source's run: source, status, n, bytes,
@@ -367,7 +410,11 @@ Format v1, one JSON object, gzip level 9:
 `zone` (t 4): brg ≥ 0 — a stretch of `len` m from (lat, lon) along brg; brg −1 — a circle of radius len/2 around
 (lat, lon). `mobile_zone` (t 3): a spot where mobile cameras are often set up; the car warns along its own road within
 len/2 of it (and in a circle of radius len/2 when it has no heading); a known brg limits the way of travel (bi: both).
-France and Monaco (mode zone) have only zones: never a camera's place.
+France and Monaco (mode zone) have only zones: never a camera's place. South Tyrol's checks of the day (`it_bz`, mobile
+police) go only as mobile zones of their own, in a country on `warn` with mobile zones, while the owner has the source
+on: never as zones (Italy on «Только зона»: not at all), never once the source is off (a base on disk built before
+counts nothing: `publish.keep`), and a pack without them does not name `it_bz` in `lic` or `attr` (the car reads a pack
+that names it as one with the posts in it and keeps Italy's mobile rows off).
 
 `decode(obj)` never throws and checks lengths, ranges and the version; `gunzipCapped(buf, max, cb)` streams (Node 8 has
 no maxOutputLength). Mode `zone` (France, Monaco): no exact place; each camera -> a stretch of 4000 m (fast road or
@@ -395,8 +442,8 @@ plaza missing from OSM -> its pairs skipped, a warning on /cams.
 ## Tests
 
 `node tools/cams_check.js` (offline: a network fuse refuses any host but 127.0.0.1; fake Overpass and feeds; virtual
-clocks; about a minute: §14 runs the builder in child processes under `--max-old-space-size=384` (compose), kills it in a
+clocks; about a minute: §5 the fold on the grid of the sections' ends against every section (G); §14 runs the builder in child processes under `--max-old-space-size=384` (compose), kills it in a
 request, feeds it 60 MiB and dense answers and a synthetic Europe; §11 the receiver under a 128 MB heap against dense
 files at its caps; §15 the file sources on invented ASC rows only: parser, kinds, sections, the country rule, the
-merge, the last pass over a set, the builder end to end with the page, a 200 000-line set's heap, the pack with SCDB
-rows under node:8.16.2-alpine). Fixtures and their provenance: `tools/fixtures/cams/SOURCES.md`.
+merge, the last pass over a set, the builder end to end with the page, a 200 000-line set's heap, one start with
+200 ends, the pack with SCDB rows under node:8.16.2-alpine). Fixtures and their provenance: `tools/fixtures/cams/SOURCES.md`.

@@ -4,6 +4,38 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 18 2026
 
+- **Receiver 0.32.0: the owner's bought camera files, read within minutes, the countries Overpass never gave, and a
+  truthful «Камеры» after a restart.** The camera builder takes camera files the owner licensed (SCDB ASC) from
+  `data/cams/in/paid/scdb/` on his own server, merges them with OpenStreetMap and the official lists, and publishes
+  them to his paired car only; the files never enter the repository, the image or the tests (synthetic rows only). The
+  rows of all bought files share a budget of 150 000 (60 000 a country); compose gives `cams` 640 MiB and a 384 MB
+  heap. When the europe pack would pass the car's 2 MiB, the builder keeps the previous one and «Внимание» says which
+  set, how big, and what the car still gets. Files copied while the builder collects countries (a pass of hours) are
+  read within minutes: the folder is listed between the jobs and the tries of a pass and every 30 s while a request
+  waits, and a set is taken once its listing has not changed for 30 s; no restart needed. Under «Источники» the line
+  says «SCDB: файлы найдены (N), сборщик прочитает их в ближайшие минуты» until then (never «файлов нет» while files
+  are there, also right after a start), and «SCDB: выключен (снята галочка «Вкл.»), файл от …» when the source is
+  unticked (was «в базе 0»). The europe pack's lines in «Внимание» (refused over the car's cap, near it) are right
+  from a restart on. README «Купленная база (SCDB)» says how to install, update, switch off and remove the files;
+  CAMS.md «File sources». Server side only (`server/`, `tools/`).
+  - **OpenStreetMap countries:** 14 countries never came since the start of the server, most with `connect_timeout`:
+    the 20 s connect time-out ran until Overpass's first byte, which it sends only when the query is done (a minute
+    and more). It now covers DNS, TCP and TLS only. Big countries go in bbox tiles (4 for DE FR IT GB ES PL UA SE, 16
+    for RU; a tile that times out is split again, at most 64), their answers joined before the parse. Overpass's HTML
+    error pages and remarks are told apart (a mirror whose database is down is skipped for an hour). An answer with no
+    camera where cameras are expected (a large country, a tile that had some) goes to the next mirror; OpenStreetMap's
+    0 where the cache had cameras is held, never taken by itself, and Austria's 0 of 18.12.2026 counts as never
+    fetched. A failed job runs again 12 h after its try, twice, then at its term. Files copied once a country in tiles
+    has its first tile are read after that job (its tiles' answers wait on the heap; a parse beside them could exhaust
+    it).
+  - **South Tyrol:** its checks of the day (`it_bz`, off by default) reach the car only as mobile zones of a country
+    on «Предупреждать» while the owner has the source on: never as zones, never once it is off; a pack without them
+    does not name `it_bz` (the car turned Italy off for such a pack on «Только зона»; it keeps Italy's zones now).
+    They never merge with another source's record.
+  - **Speed:** the fold of points into sections looks only at the sections whose ends are near (a grid), and the SCDB
+    parser measures each MID once against each end of its start: a builder pass over an invented set at the budget
+    with a third of its rows in sections took minutes, now seconds; the output is the same byte for byte.
+
 - **Cat Clusters 0.34.0: a G-ball in Track, the HUD map only with a route and the Auto layout, «Что нового».** Three
   things the owner sees: in SPORT Track's music / trip box becomes a G-ball; the HUD can leave the phone's map to Maps
   on cluster only while a route runs (with Maps on cluster 0.19) and show the new Auto layout otherwise; after each

@@ -1,7 +1,8 @@
 'use strict';
 /**
- * osm.js - OpenStreetMap through Overpass: the query per country and the answer turned into camera records
- * (server/CAMS.md "OpenStreetMap"). The rules, each with a check in tools/cams_check.js §3:
+ * osm.js - OpenStreetMap through Overpass: the query per country (or per bbox tile of a big one: tileBox, tilesOf; the
+ * tiles' answers joined into one before the parse: join) and the answer turned into camera records (server/CAMS.md
+ * "OpenStreetMap"). The rules, each with a check in tools/cams_check.js §3:
  *  - type: a node highway=speed_camera -> fixed (mobile=yes or speed_camera=mobile -> mobile_zone; enforcement with
  *    traffic_signals on the node itself -> red_light); a type=enforcement relation with traffic_signals -> red_light
  *    (with its maxspeed if it has one); average_speed -> one average_section per relation: from (or the first device)
@@ -26,26 +27,122 @@ const G = require('./geo');
 const KINDS = ['maxspeed', 'average_speed', 'traffic_signals'];
 const CARD = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 const FAST = /^(motorway|trunk)(_link)?$/;
+/**
+ * What one request may ask of a mirror: 180 s and 256 MiB (Overpass's defaults are 180 s and 512 MiB; the builder
+ * asked 300 s). A smaller claim is let in sooner when a mirror is busy; a tile that needs more is split (TILE_DEPTH).
+ */
+const Q_TIMEOUT_S = 180;
+const Q_MAXSIZE = 256 * 1048576;
+/** A tile is the country's bbox halved this many times at most each way (4 ^ 3 = 64 tiles): '' the whole bbox, then
+ * one digit per halving: 0 south-west, 1 south-east, 2 north-west, 3 north-east. */
+const TILE_DEPTH = 3;
+const TILE_RE = /^[0-3]{0,3}$/;
+/** A country whose bbox covers this many square degrees has cameras in OpenStreetMap: an answer without one is 'empty'. */
+const LARGE_DEG2 = 10;
 
 /**
- * The Overpass query for one country: its cameras (out meta), their parent roads (out body: tags and node ids; the
- * geometry only of the roads of cameras whose direction is forward / backward, the one use of it: review O-1 of
- * 17.12.2026, the geometry of every parent road was about 40 % of an answer), the enforcement relations of interest
- * (out geom meta); for Serbia also the toll booths (out center tags). The area line comes first and is printed (.a out
- * ids) so that an area that is missing is told from an area without cameras. clip: the country's bbox as an extra
- * filter (European part only of RU, TR, KZ).
+ * The Overpass query for one country (or one tile of it: opts.tile [s, w, n, e]): its cameras (out meta), their parent
+ * roads (out body: tags and node ids; the geometry only of the roads of cameras whose direction is forward / backward,
+ * the one use of it: review O-1 of 17.12.2026, the geometry of every parent road was about 40 % of an answer), the
+ * enforcement relations of interest (out geom meta); for Serbia also the toll booths (out center tags). The area line
+ * comes first and is printed (.a out ids) so that an area that is missing is told from an area without cameras. clip:
+ * the country's bbox as an extra filter (European part only of RU, TR, KZ); a tile's bbox replaces it (a tile lies
+ * inside the bbox). A camera or relation on a tile's edge comes in both tiles: join() keeps one.
  */
 function query(row, opts) {
     const cc = row.cc;
-    const bb = row.clip ? '(' + row.bbox.join(',') + ')' : '';
-    let q = '[out:json][timeout:300];' +
+    const box = opts && opts.tile ? opts.tile : row.clip ? row.bbox : null;
+    const bb = box ? '(' + box.join(',') + ')' : '';
+    let q = '[out:json][timeout:' + Q_TIMEOUT_S + '][maxsize:' + Q_MAXSIZE + '];' +
         '(area["ISO3166-1"="' + cc + '"]["admin_level"="2"];area["ISO3166-1:alpha2"="' + cc + '"]["admin_level"="2"];)->.a;.a out ids;' +
         'node["highway"="speed_camera"](area.a)' + bb + '->.c;.c out meta;' +
         '(node.c["direction"~"forward|backward",i];node.c["camera:direction"~"forward|backward",i];)->.f;' +
         'way(bn.c)["highway"]->.w;way(bn.f)["highway"]->.g;(.w; - .g;);out body;.g out geom;' +
         'rel["type"="enforcement"]["enforcement"~"maxspeed|average_speed|traffic_signals"](area.a)' + bb + ';out geom meta;';
-    if (opts && opts.tolls) q += 'nwr["barrier"="toll_booth"](area.a);out center tags;';
+    if (opts && opts.tolls) q += 'nwr["barrier"="toll_booth"](area.a)' + (opts.tile ? bb : '') + ';out center tags;';
     return q;
+}
+
+/* ---------------- tiles ---------------- */
+
+const r4 = (v) => Math.round(v * 1e4) / 1e4;
+
+/** The bbox [s, w, n, e] of a tile ('' the country's bbox): each digit halves it (0 SW, 1 SE, 2 NW, 3 NE). */
+function tileBox(row, tile) {
+    let [s, w, n, e] = row.bbox;
+    for (const c of String(tile || '')) {
+        const ml = r4((s + n) / 2), mo = r4((w + e) / 2);
+        if (c === '0' || c === '1') n = ml; else s = ml;
+        if (c === '0' || c === '2') e = mo; else w = mo;
+    }
+    return [s, w, n, e];
+}
+
+/**
+ * The tiles of a country's job: those its last run used (status.json jobs.<key>.tiles, when they cover the bbox), else
+ * the country's own split (countries.json "split": 1 -> 4 tiles, 2 -> 16; the big and dense ones), else [''] (one query).
+ */
+function tilesOf(row, kept) {
+    if (Array.isArray(kept) && kept.length && kept.length <= Math.pow(4, TILE_DEPTH) && kept.every((t) => typeof t === 'string' && TILE_RE.test(t))) {
+        // the tiles must cover the bbox exactly once: their shares add up to 1, and none lies inside another
+        const share = kept.reduce((a, t) => a + Math.pow(4, -t.length), 0);
+        const nested = kept.some((t, i) => kept.some((u, j) => i !== j && u.length >= t.length && u.slice(0, t.length) === t));
+        if (Math.abs(share - 1) < 1e-9 && !nested) return kept.slice().sort();
+    }
+    const d = Number.isInteger(row.split) ? Math.max(0, Math.min(TILE_DEPTH, row.split)) : 0;
+    let out = [''];
+    for (let i = 0; i < d; i++) out = [].concat(...out.map((t) => [t + '0', t + '1', t + '2', t + '3']));
+    return out;
+}
+
+const inBox = (b, lat, lon) => lat >= b[0] && lat <= b[2] && lon >= b[1] && lon <= b[3];
+
+/** A country large enough to have cameras for sure (bbox >= LARGE_DEG2 square degrees): Austria's empty answer (18.12.2026). */
+function large(row) {
+    const b = row.bbox;
+    return (b[2] - b[0]) * (b[3] - b[1]) >= LARGE_DEG2;
+}
+
+/** An answer has a camera: a speed_camera node or an enforcement relation. */
+function hasCameras(json) {
+    const els = json && Array.isArray(json.elements) ? json.elements : [];
+    return els.some((e) => e && e.tags && ((e.type === 'node' && e.tags.highway === 'speed_camera') || (e.type === 'relation' && e.tags.type === 'enforcement')));
+}
+
+const SLIM_DROP = ['user', 'uid', 'changeset', 'version', 'bounds'];
+/** An answer kept for join(): its elements only, without what parse() never reads (user, uid, changeset, version, bounds). */
+function slim(json) {
+    const elements = (json && Array.isArray(json.elements) ? json.elements : []).map((e) => {
+        if (!e || typeof e !== 'object') return e;
+        if (!SLIM_DROP.some((k) => k in e)) return e;
+        const x = Object.assign({}, e);
+        SLIM_DROP.forEach((k) => { delete x[k]; });
+        return x;
+    });
+    return { elements };
+}
+
+/**
+ * The answers of a job's tiles -> one answer as a single query would give it: each element once (by type and id; a
+ * road with its geometry wins over the same road without), in Overpass's order: the area, the cameras, the roads without
+ * geometry, those with it, the relations, the toll booths; each group by type and id. One answer: as it is.
+ */
+function join(answers) {
+    if (answers.length === 1) return answers[0];
+    const by = new Map();
+    for (const a of answers) {
+        for (const e of (a && Array.isArray(a.elements) ? a.elements : [])) {
+            if (!e || typeof e !== 'object') continue;
+            const k = e.type + ':' + e.id + (e.center ? ':c' : '');      // a toll booth's 'out center' copy stays apart from the road's
+            const old = by.get(k);
+            if (!old || (e.type === 'way' && !Array.isArray(old.geometry) && Array.isArray(e.geometry))) by.set(k, e);
+        }
+    }
+    const TYPE = { node: 0, way: 1, relation: 2 };
+    const group = (e) => (e.type === 'area' ? 0 : e.tags && e.tags.barrier === 'toll_booth' ? 5 : e.type === 'node' ? 1 : e.type === 'way' ? (Array.isArray(e.geometry) ? 3 : 2) : 4);
+    const els = Array.from(by.values());
+    els.sort((a, b) => (group(a) - group(b)) || ((TYPE[a.type] || 0) - (TYPE[b.type] || 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { elements: els };
 }
 
 function parseSpeed(v) {
@@ -268,13 +365,39 @@ function parse(json, opts) {
     return out;
 }
 
-/** A parsed answer is good: a JSON object with an elements array and no runtime error in remark. -> null or the reason. */
+/**
+ * What Overpass says went wrong, from its remark or its HTML error page (probe of 18.12.2026): 'timed_out' and
+ * 'out_of_memory' (the query was too big: a tile is split), 'rate_limited', 'busy' (the dispatcher had no room for
+ * it), 'db_down' (the mirror's database is not running: "open64: 2 No such file or directory ... Unix_Socket"), else
+ * null.
+ */
+function overpassError(text) {
+    const s = String(text || '').slice(0, 4000);
+    if (/rate_limited/.test(s)) return 'rate_limited';
+    if (/too busy|request_read_and_idx::timeout/i.test(s)) return 'busy';
+    if (/timed out/i.test(s)) return 'timed_out';
+    if (/out of memory|ran out of memory|run out of memory/i.test(s)) return 'out_of_memory';
+    if (/No such file or directory|Unix_Socket/.test(s)) return 'db_down';
+    return null;
+}
+
+/**
+ * A parsed answer is good: a JSON object with an elements array, its area, and no remark about an error, a time-out or
+ * memory (Overpass ends a query it cut with such a remark after what it printed so far: never a whole answer).
+ * -> null or the reason ('not_json', 'timed_out', 'out_of_memory', 'remark', 'no_elements', 'no_area').
+ */
 function badAnswer(json) {
     if (!json || typeof json !== 'object' || Array.isArray(json)) return 'not_json';
-    if (typeof json.remark === 'string' && /error/i.test(json.remark)) return 'remark';
+    if (typeof json.remark === 'string' && /error|timed out|memory/i.test(json.remark)) {
+        const k = overpassError(json.remark);
+        return k === 'timed_out' || k === 'out_of_memory' ? k : 'remark';
+    }
     if (!Array.isArray(json.elements)) return 'no_elements';
     if (!json.elements.some((e) => e && e.type === 'area')) return 'no_area';
     return null;
 }
 
-module.exports = { query, parse, parseSpeed, direction, relDirection, badAnswer, KINDS };
+module.exports = {
+    query, parse, parseSpeed, direction, relDirection, badAnswer, overpassError, hasCameras, large, tileBox, tilesOf, inBox, slim, join,
+    KINDS, TILE_DEPTH, LARGE_DEG2, Q_TIMEOUT_S, Q_MAXSIZE
+};

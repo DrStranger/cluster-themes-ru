@@ -14,16 +14,22 @@
  *      CAMS.md says so.
  *   2. The pack: encode / decode both ways, differences, the same bytes for the same input, decode's checks, sizes of
  *      synthetic sets, gunzipCapped, es2017_check, decode and gunzipCapped under node:8.16.2-alpine (skip without docker).
- *   3. OpenStreetMap: every rule of osm.js on osm/rules.json, the real samples, the query; user / uid never kept.
+ *   3. OpenStreetMap: every rule of osm.js on osm/rules.json, the real samples, the query; user / uid never kept; the
+ *      tiles of a big country (their bboxes, the kept ones, a made-up country joined from 4 and 16 tiles = one query),
+ *      Overpass's remarks and error pages, a large country.
  *   4. The feeds: each fixture, the code pages, broken input, NVDB and Väylä paging, the portals' resource lookup,
  *      the Serbian toll sections.
- *   5. Merging: distances, directions, families, priorities, folding into sections, hiding, ids, first/last seen.
+ *   5. Merging: distances, directions, families, priorities, folding into sections, hiding, ids, first/last seen; the
+ *      grid of the sections' ends against every section, and its time at a country's cap (G).
  *   6. The shrink guard: a source down 30 %, a country down 20 %, zero after 5..19, small numbers, «Принять новое».
  *   7. Network and schedule: mirrors on every kind of failure, the doubling pause and 8 tries, one request at a time,
  *      the gaps, the night window, tiers, feeds, refresh_n, in/ changes without the network, South Tyrol only when
- *      switched on, RECV_CAMS=off, https only, the User-Agent, X-Client.
+ *      switched on, RECV_CAMS=off, https only, the User-Agent, X-Client; the server's tails of 18.12.2026: headers after
+ *      the connect time-out, a mirror whose database is down, Austria's empty answer, the tiles split and kept, Germany
+ *      in tiles, a job's tries shared by its tiles, a failed job again after 12 h.
  *   8. Publishing: atomic, 5 kept, current.json, same content -> same serial and ETag, off countries, France's zones,
- *      Norway without mobile zones, expired mobile zones, the attribution.
+ *      Norway without mobile zones, expired mobile zones, the attribution; South Tyrol's checks of the day never as zones
+ *      or once switched off, never merged.
  *   9. The receiver's API: index, 200 / 304 / 400 / 404 / 422 / 401 / 403 / 405 / 429, X-Sha256, marks and their errors.
  *  10. The page /cams: Basic, the blocks, every action (same origin, refused fields leave the file alone), escaping,
  *      the footer, a builder that stopped answering.
@@ -35,11 +41,13 @@
  *      started again; 60 MiB and dense answers; close() in a request; the pulse and the owner's changes during a long
  *      job; Serbia's window during a long pass; the window's seed across restarts; a synthetic Europe's heap.
  *  15. File sources (the owner's camera files, SCDB ASC; invented rows only): the parser (P), the kinds (K), the sections
- *      and the car over them (S), the country of a point (C), the merge with OSM and the official feeds, the hidden ones,
+ *      and the car over them, one start with many ends (S), the country of a point (C), the merge with OSM and the official feeds, the hidden ones,
  *      one source twice and the last pass over a set (M), the builder end to end with the page (B, R), the budget of the
  *      file sources and a full builder pass at it, errors that never empty a set, a link for a folder, a crash on a set
- *      (P10, B8, B10-B13, R3), the europe pack over the car's cap at the budget (B14), the pack under node:8.16.2-alpine
- *      (G), the docs and README's install command (D).
+ *      (P10, B8, B10-B13, R3), the europe pack over the car's cap at the budget (B14), files copied during a long pass
+ *      read within minutes (between tries and jobs, a listing while a request waits, not beside a country's tiles; B15,
+ *      B16, B18, B19), the packs' lines after a restart (B17), the pack under node:8.16.2-alpine (G), the docs and
+ *      README's install command (D).
  * Node 20 or later. Data in temporary folders, removed at the end. About a minute.
  */
 const fs = require('fs');
@@ -179,9 +187,33 @@ async function fakeServer(handler, clock) {
 
 const ccOfQuery = (body) => { const q = decodeURIComponent(String(body).replace(/^data=/, '').replace(/\+/g, ' ')); const m = /"ISO3166-1"="([A-Z]{2})"/.exec(q); return m ? m[1] : ''; };
 const AREA = { type: 'area', id: 3600000001 };
+/** Overpass's HTML error page (HTTP 200) as two mirrors gave it on 18.12.2026 while their database was down (g3 probe). */
+const ovpPage = (msg) => '<?xml version="1.0" encoding="UTF-8"?>\n<html><head><title>OSM3S Response</title></head><body>\n' +
+    '<p>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</p>\n' +
+    '<p><strong style="color:#FF0000">Error</strong>: runtime error: ' + msg + ' </p>\n</body></html>\n';
+const OVP_DOWN_PAGE = ovpPage('open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base Unix_Socket::7');
 const els = (f) => fxj(f).elements.filter((e) => e.type !== 'area');
 
-/** The Overpass of the tests: answers per country from OV[cc] (elements), empty (with an area) otherwise. */
+/** The tile of a query: the bbox after the cameras' area filter, or null (the whole country). */
+const tileOfQuery = (body) => {
+    const q = decodeURIComponent(String(body).replace(/^data=/, '').replace(/\+/g, ' '));
+    const m = /node\["highway"="speed_camera"\]\(area\.a\)\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)/.exec(q);
+    return m ? m.slice(1, 5).map(Number) : null;
+};
+/**
+ * The elements of a tile as Overpass gives them: nodes inside its bbox (edges included), the ways of those nodes, the
+ * relations with a member inside it; every other element as it is.
+ */
+function inTile(list, box) {
+    if (!box) return list;
+    const inB = (lat, lon) => lat >= box[0] && lat <= box[2] && lon >= box[1] && lon <= box[3];
+    const nodes = new Set(list.filter((e) => e.type === 'node' && inB(e.lat, e.lon)).map((e) => e.id));
+    return list.filter((e) => (e.type === 'node' ? nodes.has(e.id) : e.type === 'way' && Array.isArray(e.nodes) ? e.nodes.some((id) => nodes.has(id)) :
+        e.type === 'relation' && Array.isArray(e.members) ? e.members.some((m) => (m.type === 'node' && nodes.has(m.ref)) || (typeof m.lat === 'number' && inB(m.lat, m.lon)) ||
+            (Array.isArray(m.geometry) && m.geometry.some((g) => g && inB(g.lat, g.lon)))) : true));
+}
+
+/** The Overpass of the tests: answers per country from OV[cc] (elements; a tile's query: those in its bbox), empty (with an area) otherwise. */
 function overpassHandler(OV, plan) {
     return (req, body, srv) => {
         const cc = ccOfQuery(body);
@@ -189,8 +221,50 @@ function overpassHandler(OV, plan) {
             const p = plan.shift();
             if (p) return p;
         }
-        return { status: 200, body: { version: 0.6, generator: 'fake', elements: [AREA].concat(OV[cc] || []) } };
+        return { status: 200, body: { version: 0.6, generator: 'fake', elements: [AREA].concat(inTile(OV[cc] || [], tileOfQuery(body))) } };
     };
+}
+
+/**
+ * A made-up OpenStreetMap of one country for the tiles (§3, §7): camera nodes on a grid over bbox b (some exactly on the
+ * lines that halve it), each on a road of its own and every fourth pair on one road (a road with a forward camera in
+ * one tile and a plain one in the next), maxspeed relations whose "from" lies in another tile than their device.
+ * answer(box) gives what Overpass gives for the builder's query of that bbox (null: the whole country): the area, the
+ * cameras (out meta, with user and uid), their roads (out body; out geom for those of forward / backward cameras), the
+ * relations with a member inside (out geom meta); each group by id.
+ */
+function osmWorld(b, n) {
+    const nodes = [], ways = [], rels = [];
+    const ml = Math.round((b[0] + b[2]) / 2 * 1e4) / 1e4, mo = Math.round((b[1] + b[3]) / 2 * 1e4) / 1e4;
+    for (let i = 0; i < n; i++) {
+        const lat = i % 7 === 0 ? ml : G.r6(b[0] + (b[2] - b[0]) * ((i * 37) % 97 + 0.5) / 97), lon = i % 11 === 0 ? mo : G.r6(b[1] + (b[3] - b[1]) * ((i * 53) % 89 + 0.5) / 89);
+        const dir = i % 5 === 0 ? 'forward' : i % 5 === 1 ? 'backward' : String((i * 29) % 360);
+        nodes.push({ type: 'node', id: 9100000 + i, lat, lon, timestamp: '2026-10-01T00:00:00Z', user: 'someone', uid: 7, version: 3, changeset: 9, tags: { highway: 'speed_camera', direction: dir, maxspeed: i % 3 ? String(50 + 10 * (i % 4)) : undefined } });
+    }
+    nodes.forEach((nd) => { if (nd.tags.maxspeed === undefined) delete nd.tags.maxspeed; });
+    const geo = (id, lat, lon) => ({ type: 'node', id, lat, lon });
+    for (let i = 0; i < n; i += 1) {
+        const c = nodes[i], c2 = i % 4 === 0 && nodes[i + 1] ? nodes[i + 1] : null;
+        const pts = [geo(9500000 + i * 3, c.lat - 0.001, c.lon - 0.001), c].concat(c2 ? [c2] : []).concat([geo(9500000 + i * 3 + 1, (c2 || c).lat + 0.001, (c2 || c).lon + 0.002)]);
+        ways.push({ type: 'way', id: 8100000 + i, nodes: pts.map((p) => p.id), geometry: pts.map((p) => ({ lat: p.lat, lon: p.lon })), tags: { highway: i % 6 ? 'primary' : 'motorway', maxspeed: '90' } });
+        if (c2) i++;
+    }
+    for (let k = 0; k + 3 < n; k += 9) {
+        const dev = nodes[k + 3], from = nodes[(k + n / 2) % n];
+        rels.push({ type: 'relation', id: 7100000 + k, timestamp: '2026-09-01T00:00:00Z', user: 'someone', uid: 7, tags: { type: 'enforcement', enforcement: 'maxspeed', maxspeed: '70' },
+            members: [{ type: 'node', ref: 9600000 + k, role: 'from', lat: from.lat, lon: from.lon }, { type: 'node', ref: dev.id, role: 'device', lat: dev.lat, lon: dev.lon }] });
+    }
+    const inB = (box, lat, lon) => !box || (lat >= box[0] && lat <= box[2] && lon >= box[1] && lon <= box[3]);
+    const answer = (box) => {
+        const cams = nodes.filter((x) => inB(box, x.lat, x.lon));
+        const ids = new Set(cams.map((x) => x.id)), fwd = new Set(cams.filter((x) => /forward|backward/.test(x.tags.direction)).map((x) => x.id));
+        const g = ways.filter((w) => w.nodes.some((id) => fwd.has(id)));
+        const w = ways.filter((x) => x.nodes.some((id) => ids.has(id)) && g.indexOf(x) < 0).map((x) => Object.assign({}, x, { geometry: undefined }));
+        w.forEach((x) => { delete x.geometry; });
+        const r = rels.filter((x) => x.members.some((m) => inB(box, m.lat, m.lon)));
+        return { version: 0.6, generator: 'world', elements: [AREA].concat(cams, w, g, r) };
+    };
+    return { nodes, ways, rels, answer, ml, mo };
 }
 
 /** The feeds of the tests: every source's fixtures under its own path, the portal answers pointing back here. */
@@ -523,10 +597,14 @@ function checkOsm() {
     const q = OSM.query(S.BY_CC.RS, { tolls: true });
     ok(/area\["ISO3166-1"="RS"\]\["admin_level"="2"\]/.test(q) && /ISO3166-1:alpha2/.test(q) && /\.a out ids/.test(q) && /out meta/.test(q) &&
         /way\(bn\.c\)\["highway"\]->\.w;way\(bn\.f\)\["highway"\]->\.g;\(\.w; - \.g;\);out body;\.g out geom;/.test(q) &&
-        /enforcement"~"maxspeed\|average_speed\|traffic_signals"/.test(q) && /out geom meta/.test(q) && /toll_booth/.test(q) && /\[timeout:300\]/.test(q), '3 the query: area by code (or alpha2), its id printed, cameras meta, parent roads, relations, toll booths for Serbia');
+        /enforcement"~"maxspeed\|average_speed\|traffic_signals"/.test(q) && /out geom meta/.test(q) && /toll_booth/.test(q) && /^\[out:json\]\[timeout:180\]\[maxsize:268435456\];/.test(q),
+        '3 the query: area by code (or alpha2), its id printed, cameras meta, parent roads, relations, toll booths for Serbia; 180 s and 256 MiB asked of the mirror');
     ok(!/toll_booth/.test(OSM.query(S.BY_CC.HR, {})) && /\(41\.19,19\.64,70,60\)/.test(OSM.query(S.BY_CC.RU, {})), '3 ... no toll booths elsewhere; Russia clipped to its European bbox (lon <= 60)');
-    ok(OSM.badAnswer({ elements: [] }) === 'no_area' && OSM.badAnswer({ remark: 'runtime error: Query timed out', elements: [AREA] }) === 'remark' && OSM.badAnswer('x') === 'not_json' &&
-        OSM.badAnswer({ elements: [AREA] }) === null, '3 a good answer: JSON, elements, the area, no runtime error');
+    ok(OSM.badAnswer({ elements: [] }) === 'no_area' && OSM.badAnswer({ remark: 'runtime error: Query timed out in "query" at line 3 after 171 seconds.', elements: [AREA] }) === 'timed_out' &&
+        OSM.badAnswer({ remark: 'runtime error: Query ran out of memory in "query" at line 9.', elements: [AREA] }) === 'out_of_memory' &&
+        OSM.badAnswer({ remark: 'runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request.', elements: [AREA] }) === 'remark' &&
+        OSM.badAnswer('x') === 'not_json' && OSM.badAnswer({ elements: [AREA] }) === null && OSM.badAnswer({ remark: 'a note', elements: [AREA] }) === null,
+        '3 a good answer: JSON, elements, the area, no remark about an error, a time-out (timed_out) or memory (out_of_memory)');
     // the parent roads: geometry only for forward / backward cameras (review O-1 of 17.12.2026)
     ok(/\(node\.c\["direction"~"forward\|backward",i\];node\.c\["camera:direction"~"forward\|backward",i\];\)->\.f;/.test(q) && !/way\(bn\.c\)\["highway"\];out geom/.test(q),
         '3 the query: the parent roads out body (tags and node ids), out geom only for the roads of forward / backward cameras (review O-1)', q);
@@ -553,6 +631,62 @@ function checkOsm() {
     // a camera at traffic lights tagged on the node only (review D-9)
     ok(rsm.records.filter((x) => /^osm:n1332405724[78]$/.test(x.id) && x.type === 'red_light' && x.maxspeed === 50 && typeof x.bearing === 'number').length === 2,
         '3 a camera node with enforcement=traffic_signals and no relation (Serbia): red_light, with its limit and direction (review D-9)', JSON.stringify(rsm.records.map((x) => [x.id, x.type])));
+}
+
+/** §3, 18.12.2026: big countries in bbox tiles, their answers joined; what Overpass's remarks and error pages say. */
+function checkOsmTiles() {
+    const RS = S.BY_CC.RS, b = RS.bbox;
+    const ml = Math.round((b[0] + b[2]) / 2 * 1e4) / 1e4, mo = Math.round((b[1] + b[3]) / 2 * 1e4) / 1e4;
+    const q4 = ['0', '1', '2', '3'].map((t) => OSM.tileBox(RS, t));
+    ok(OSM.tileBox(RS, '').join() === b.join() && q4[0].join() === [b[0], b[1], ml, mo].join() && q4[1].join() === [b[0], mo, ml, b[3]].join() &&
+        q4[2].join() === [ml, b[1], b[2], mo].join() && q4[3].join() === [ml, mo, b[2], b[3]].join() && OSM.tileBox(RS, '03')[0] === OSM.tileBox(RS, '01')[2],
+        '3 tiles: \'\' the bbox, each digit halves it (0 south-west, 1 south-east, 2 north-west, 3 north-east), neighbours share their edge', JSON.stringify(q4));
+    const dflt = OSM.tilesOf(RS), de = OSM.tilesOf(S.BY_CC.DE), ru = OSM.tilesOf(S.BY_CC.RU);
+    ok(dflt.join() === '' && dflt.length === 1 && de.join() === '0,1,2,3' && ru.length === 16 && ru[0] === '00' && ru[15] === '33',
+        '3 the tiles of a job: one query by default; countries.json split 1 (Germany) -> 4 tiles, 2 (Russia) -> 16', JSON.stringify([dflt, de, ru.length]));
+    const kept = ['3', '1', '00', '01', '02', '03', '2'];
+    ok(OSM.tilesOf(RS, kept).join() === '00,01,02,03,1,2,3' && OSM.tilesOf(RS, ['0', '1', '2']).join() === '' && OSM.tilesOf(RS, ['0', '00', '1', '2', '3']).join() === '' &&
+        OSM.tilesOf(RS, ['0000', '1', '2', '3']).join() === '' && OSM.tilesOf(RS, [3, '1']).join() === '' && OSM.tilesOf(S.BY_CC.DE, ['bad']).join() === '0,1,2,3',
+        '3 ... a run\'s kept tiles when they cover the bbox once (else the default): none missing, none inside another, at most 3 halvings');
+    const qt = OSM.query(RS, { tolls: true, tile: q4[2] }), bb = '(' + q4[2].join(',') + ')';
+    const qru = OSM.query(S.BY_CC.RU, { tile: OSM.tileBox(S.BY_CC.RU, '00') });
+    ok(qt.indexOf('node["highway"="speed_camera"](area.a)' + bb + '->.c;') >= 0 && qt.indexOf('traffic_signals"](area.a)' + bb + ';out geom meta;') >= 0 &&
+        qt.indexOf('nwr["barrier"="toll_booth"](area.a)' + bb + ';') >= 0 && qru.indexOf('(41.19,19.64,70,60)') < 0 && qru.indexOf('(' + OSM.tileBox(S.BY_CC.RU, '00').join(',') + ')') >= 0,
+        '3 a tile\'s query: the area AND the tile\'s bbox for the cameras, the relations and the toll booths; a tile replaces Russia\'s clip', qt.slice(0, 300));
+    // join: each element once, a road with its geometry wins, Overpass's order
+    const wNo = { type: 'way', id: 20, nodes: [1, 2], tags: { highway: 'primary' } }, wGeo = Object.assign({}, wNo, { geometry: [{ lat: 1, lon: 1 }, { lat: 1.1, lon: 1 }] });
+    const cam = (id) => ({ type: 'node', id, lat: 44, lon: 20, tags: { highway: 'speed_camera' } });
+    const rel = { type: 'relation', id: 30, tags: { type: 'enforcement' }, members: [] }, toll = { type: 'node', id: 5, lat: 44, lon: 20, tags: { barrier: 'toll_booth' } };
+    const jn = OSM.join([{ elements: [AREA, cam(2), wNo, rel] }, { elements: [AREA, cam(2), cam(1), wGeo, rel, toll] }]);
+    ok(jn.elements.map((e) => e.type[0] + e.id).join() === 'a3600000001,n1,n2,w20,r30,n5' && Array.isArray(jn.elements[3].geometry),
+        '3 join: each element once by type and id (a camera on a tile\'s edge, a relation in two tiles), the road with its geometry, in Overpass\'s order', jn.elements.map((e) => e.type[0] + e.id).join());
+    // a made-up country: the same records from 4 or 16 tiles as from one query, the cameras on the halving lines once
+    const W = osmWorld(b, 120);
+    const one = OSM.parse(W.answer(null), { cc: 'RS', now: NOW0, fetched: TODAY }).records;
+    const viaTiles = (tiles) => {
+        const answers = tiles.map((t) => OSM.slim(W.answer(OSM.tileBox(RS, t))));
+        return { n: answers.reduce((a, x) => a + x.elements.length, 0), recs: OSM.parse(OSM.join(answers), { cc: 'RS', now: NOW0, fetched: TODAY }).records, answers };
+    };
+    const t4 = viaTiles(['0', '1', '2', '3']), t16 = viaTiles(OSM.tilesOf(Object.assign({}, RS, { split: 2 })));
+    const onLine = W.nodes.filter((x) => x.lat === ml || x.lon === mo).length;
+    const same = (a) => JSON.stringify(a) === JSON.stringify(one);
+    ok(one.length >= 120 && onLine >= 20 && same(t4.recs) && same(t16.recs) && t4.n > W.answer(null).elements.length && one.some((x) => x.maxspeed === 70) &&
+        one.filter((x) => typeof x.bearing === 'number').length > 60,
+        '3 a made-up country of 120 cameras (' + onLine + ' on the halving lines, roads and relations across tiles): 4 and 16 tiles joined give the very records of one query',
+        one.length + ' ' + t4.recs.length + ' ' + t16.recs.length + ' ' + onLine);
+    ok(t4.answers.every((a) => a.elements.every((e) => !('user' in e) && !('uid' in e) && !('changeset' in e))), '3 ... the kept tile answers without user, uid and changeset (slim)');
+    // what Overpass says (probe of 18.12.2026: g3/overpass_probe.txt)
+    ok(OSM.overpassError(OVP_DOWN_PAGE) === 'db_down' && OSM.overpassError(ovpPage('open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::rate_limited. Please check /api/status for the quota of your IP address.')) === 'rate_limited' &&
+        OSM.overpassError(ovpPage('open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request.')) === 'busy' &&
+        OSM.overpassError(ovpPage('Query timed out in "query" at line 3 after 171 seconds.')) === 'timed_out' && OSM.overpassError(ovpPage('Query ran out of memory in "query" at line 9.')) === 'out_of_memory' &&
+        OSM.overpassError('<html>runtime error</html>') === null && OSM.overpassError('') === null,
+        '3 Overpass\'s HTML error pages told apart: database down, rate limited, too busy, timed out, out of memory; anything else is not_json');
+    ok(OSM.badAnswer({ remark: 'Query timed out in "query" at line 1 after 181 seconds.', elements: [AREA] }) === 'timed_out' &&
+        OSM.badAnswer({ remark: 'Query run out of memory using about 256 MB of RAM.', elements: [AREA, cam(1)] }) === 'out_of_memory',
+        '3 a remark that a query timed out or ran out of memory, with or without "runtime error": refused (what came before it is never a whole answer)');
+    ok(OSM.large(S.BY_CC.AT) && OSM.large(S.BY_CC.RS) && !OSM.large(S.BY_CC.XK) && !OSM.large(S.BY_CC.AM) && !OSM.large(S.BY_CC.MC) &&
+        OSM.hasCameras({ elements: [AREA, cam(1)] }) && OSM.hasCameras({ elements: [AREA, rel] }) && !OSM.hasCameras({ elements: [AREA, wNo, toll] }),
+        '3 a large country (bbox of 10 square degrees or more: Austria, Serbia; not Kosovo, Armenia, Monaco); an answer has a camera: a speed_camera node or an enforcement relation');
 }
 
 /* ======================= 4. the feeds ======================= */
@@ -676,7 +810,7 @@ function checkMerge() {
     ok(out.length === 1 && outBi.length === 1 && out[0].bearing === 10, '5 an unknown or both-ways direction merges with a known one; the bearing kept');
     out = run([rec({ road: 'fast', bearing: 0 }), rec(Object.assign({ id: 'pl:Z', source: 'pl_canard', bearing: 0 }, mv(rec({}), 0, 45)))]);
     const slow = run([rec({ road: 'other', bearing: 0, maxspeed: 50 }), rec(Object.assign({ id: 'be:Z', source: 'be_bxl', bearing: 0 }, mv(rec({}), 0, 45)))]);
-    const lim = run([rec({ road: 'other', bearing: 0, maxspeed: 100 }), rec(Object.assign({ id: 'it:Z', source: 'it_bz', bearing: 0 }, mv(rec({}), 0, 45)))]);
+    const lim = run([rec({ road: 'other', bearing: 0, maxspeed: 100 }), rec(Object.assign({ id: 'fi:Z', source: 'fi_vayla', bearing: 0 }, mv(rec({}), 0, 45)))]);
     ok(out.length === 1 && slow.length === 2 && lim.length === 1, '5 45 m apart: one camera on a motorway or at 100+, two on a 50 street (30 m)', out.length + ' ' + slow.length + ' ' + lim.length);
     out = run([rec({}), rec(Object.assign({ id: 'fr:1', source: 'fr_radars', country: 'FR' }, mv(rec({}), 90, 80)))]);
     const pl = run([rec({}), rec(Object.assign({ id: 'pl:1', source: 'pl_canard' }, mv(rec({}), 90, 80)))]);
@@ -705,8 +839,8 @@ function checkMerge() {
     const s3 = Object.assign({}, s2, { id: 'pl:S2', bearing: 271 });
     ok(run([s, s2]).length === 1 && run([s, s3]).length === 2, '5 sections: both ends within 100 m and the same direction merge; the other way does not');
     ok(run([rec({ type: 'zone' }), rec(Object.assign({ id: 'fi:1', source: 'fi_vayla', type: 'zone' }, mv(rec({}), 0, 150)))]).length === 1 &&
-        run([rec({ type: 'mobile_zone' }), rec(Object.assign({ id: 'it:1', source: 'it_bz', type: 'mobile_zone' }, mv(rec({}), 0, 150)))]).length === 1 &&
-        run([rec({ type: 'zone' }), rec(Object.assign({ id: 'it:1', source: 'it_bz', type: 'mobile_zone' }, mv(rec({}), 0, 50)))]).length === 2, '5 zones with zones and mobile zones with mobile zones within 200 m; not with each other');
+        run([rec({ type: 'mobile_zone' }), rec(Object.assign({ id: 'fi:1', source: 'fi_vayla', type: 'mobile_zone' }, mv(rec({}), 0, 150)))]).length === 1 &&
+        run([rec({ type: 'zone' }), rec(Object.assign({ id: 'fi:1', source: 'fi_vayla', type: 'mobile_zone' }, mv(rec({}), 0, 50)))]).length === 2, '5 zones with zones and mobile zones with mobile zones within 200 m; not with each other');
     // one source that lists one camera twice: within 10 m, directions compatible, one camera (the owner, 18.12.2026)
     const oneSrc = (d, b1, b2, t2, o) => run([rec({ bearing: b1 }), rec(Object.assign({ id: 'osm:n9', bearing: b2, type: t2 || 'fixed' }, mv(rec({}), 0, d)))], o || { twins: true }).length;
     ok(oneSrc(5, null, null) === 1 && oneSrc(9, 80, 110) === 1 && oneSrc(5, null, null, 'red_light') === 1 && oneSrc(12, null, null) === 2 && oneSrc(5, 0, 180) === 2 && oneSrc(5, 0, 90) === 2 && oneSrc(5, null, null, 'mobile_zone') === 2 &&
@@ -750,15 +884,115 @@ function checkMerge() {
     ok(luOff.length === 3 && luOsm.length === 3 && lm.length === 3 && lm.every((x) => x.src.length === 2 && /^lu:/.test(x.id)),
         '5 Luxembourg: each official radar and its OSM twin «LuxRadar NN» (' + dists.join(', ') + ' m apart) are one camera (lu_radar radius 75 m)', lm.map((x) => x.id + ':' + x.src.length).join(','));
     ok(run([rec({ maxspeed: 50, road: 'other' }), rec(Object.assign({ id: 'be:Q', source: 'be_bxl' }, mv(rec({}), 0, 35)))]).length === 1, '5 Brussels: an official point 35 m off an OSM camera merges (be_bxl radius 40 m)');
+    checkMergeGrid();
+}
+
+/**
+ * Invented sections (every kind of source, OSM ones with devices; a quarter start where the one before does) with their
+ * ends on or a hair off the merge grid's 0.001-degree lines, and points 0..70 m around both ends facing every way (in
+ * memory only).
+ */
+function gridShape(r, lat0, lon0, nSec, span) {
+    const pick = (a) => a[Math.floor(r() * a.length)];
+    const near = (v) => Math.round(v / 0.001) * 0.001 + pick([0, 1e-7, -1e-7, 2e-6, -2e-6]);
+    const out = [];
+    let n = 0, last = null;
+    for (let i = 0; i < nSec; i++) {
+        const src = pick(['osm', 'scdb', 'scdb', 'own', 'rs_toll', 'pl_canard']);
+        const shared = last && r() < 0.25;
+        const lat = shared ? last.lat : G.r6(near(lat0 + r() * span)), lon = shared ? last.lon : G.r6(near(lon0 + r() * span * 1.5));
+        const e = G.dest(lat, lon, r() * 360, 250 + r() * 3000);
+        const s = rec({ id: src + ':s' + (++n), source: src, ref: 's' + n, lat, lon, type: 'average_section', maxspeed: pick([0, 80, 110]), bearing: G.norm(G.bearing(lat, lon, e[0], e[1])), road: 'fast', conf: 0.7 });
+        s.section = { end_lat: G.r6(e[0]), end_lon: G.r6(e[1]), len_m: Math.round(G.dist(lat, lon, e[0], e[1])), line: [[lat, lon], [G.r6(e[0]), G.r6(e[1])]], unofficial: false, corridor: null, ord: null };
+        if (src === 'osm') s.devices = [];
+        out.push(s);
+        last = s;
+        [[lat, lon], [s.section.end_lat, s.section.end_lon]].forEach((p) => {
+            for (let k = 0; k < 6; k++) {
+                const q = G.dest(p[0], p[1], r() * 360, r() < 0.3 ? 45 + r() * 10 : r() * 70);
+                const ps = pick(['osm', 'osm', 'scdb', 'scdb', 'own', 'fr_radars', 'be_bxl']), b = r();
+                const pt = rec({ id: ps + ':p' + (++n), source: ps, ref: 'p' + n, lat: G.r6(q[0]), lon: G.r6(q[1]), type: r() < 0.2 ? 'red_light' : 'fixed', maxspeed: pick([0, 50, 100]),
+                    bearing: b < 0.25 ? null : b < 0.5 ? (s.bearing + Math.floor(r() * 100) - 50 + 360) % 360 : Math.floor(r() * 360), bidir: r() < 0.1, road: r() < 0.3 ? 'fast' : null, conf: pick([0.6, 0.7, 0.9]) });
+                if (s.devices && r() < 0.2) s.devices.push(pt.id);
+                out.push(pt);
+            }
+        });
+    }
+    return out;
+}
+
+/** 5 G: the fold of points into sections on the grid of the sections' ends (review B150-5 of 18.12.2026). */
+function checkMergeGrid() {
+    // G1 the grid finds every section with its start or end within 50 m, in the sections' order
+    if (!ok(typeof M.endsIndex === 'function', '5 G1 merge.js has the grid of the sections\' ends (endsIndex)')) return checkMergeTime();
+    const r = rng(5101);
+    let missed = 0, unsorted = 0, probes = 0, found = 0;
+    for (const [lat0, lon0] of [[44.2, 20.4], [70.1, 25.3], [-0.004, -0.006]]) {
+        const recs = gridShape(r, lat0, lon0, 300, 0.02);
+        const secs = recs.filter((x) => x.type === 'average_section').map((s) => ({ s }));
+        const ix = M.endsIndex(secs);
+        for (const p of recs.filter((x) => x.type !== 'average_section')) {
+            probes++;
+            const near = ix.near(p.lat, p.lon) || [];
+            if (near.some((x, i) => i > 0 && near[i - 1] >= x)) unsorted++;
+            secs.forEach((x, i) => {
+                const d = Math.min(G.dist(p.lat, p.lon, x.s.lat, x.s.lon), G.dist(p.lat, p.lon, x.s.section.end_lat, x.s.section.end_lon));
+                if (d <= M.END_M) { found++; if (near.indexOf(i) < 0) missed++; }
+            });
+        }
+    }
+    const odd = M.endsIndex([{ s: { lat: 44.5, lon: 20.5, section: { end_lat: 44.51, end_lon: 20.5 } } }, { s: { lat: 44.6, lon: 20.6, section: { end_lat: NaN, end_lon: 20.6 } } }, { s: { lat: 44.7, lon: 20.7 } }]);
+    ok(probes === 10800 && found > 2000 && !missed && !unsorted && odd.near(44.5, 20.5).join() === '0,1,2' && odd.near(10, 10).join() === '1,2' &&
+        odd.near(89.1, 20) === null && odd.near(65, 179.9997) === null && odd.near(65, -179.9997) === null,
+        '5 G1 the grid of the sections\' ends: every section with its start or end within 50 m of a point is a candidate, in the sections\' order (ends on and a hair off the 0.001-degree lines, at 44 and 70 N, around 0/0); a section with an end that is no plain number always; near a pole or the 180th meridian: every section',
+        JSON.stringify({ probes, found, missed, unsorted }));
+    // G2 the same base as when every point met every section (twins on and off; odd ends too)
+    const r2 = rng(5102);
+    const shapes = [gridShape(r2, 44.2, 20.4, 400, 0.03), gridShape(r2, 69.5, 25.0, 300, 0.03), gridShape(r2, -0.01, -0.01, 300, 0.02)];
+    const odd2 = gridShape(r2, 44.0, 21.0, 60, 0.01);
+    const nan = odd2.find((x) => x.type === 'average_section');
+    nan.section = Object.assign({}, nan.section, { end_lat: NaN });
+    shapes.push(odd2);
+    const same = [];
+    shapes.forEach((recs) => [true, false].forEach((twins) => {
+        const a = M.merge(recs, { today: TODAY, seen: {}, twins }), b = M.merge(recs, { today: TODAY, seen: {}, twins, everySection: true });
+        same.push(JSON.stringify(a) === JSON.stringify(b) && a.folded > 0 ? a.folded : 'differs');
+    }));
+    ok(same.every((x) => typeof x === 'number'), '5 G2 the base with the grid is the one of every point against every section, byte for byte (4 invented shapes, twins on and off, a section with a NaN end)', same.join(','));
+    checkMergeTime();
+}
+
+function checkMergeTime() {
+    // G3 a country at the file sources' cap with a third of it sections: near-linear (every point against every section:
+    // 24 000 x 12 000 pairs, two distances each, about 15 s)
+    const r3 = rng(5103);
+    const big = [];
+    for (let i = 0; i < 12000; i++) {
+        const lat = 43.3 + r3() * 1.2, lon = 19.6 + r3() * 1.8, e = G.dest(lat, lon, r3() * 360, 1000 + r3() * 4000);
+        big.push(scdbRec({ id: 'scdb:' + (i + 1) + '-1', ref: String(i + 1), lat: G.r6(lat), lon: G.r6(lon), type: 'average_section', maxspeed: 100, bearing: G.norm(G.bearing(lat, lon, e[0], e[1])),
+            section: { end_lat: G.r6(e[0]), end_lon: G.r6(e[1]), len_m: Math.round(G.dist(lat, lon, e[0], e[1])), line: [[G.r6(lat), G.r6(lon)], [G.r6(e[0]), G.r6(e[1])]], unofficial: false, corridor: null, ord: null } }));
+    }
+    for (let i = 0; i < 24000; i++) big.push(scdbRec({ id: 'scdb:' + (100000 + i), ref: String(100000 + i), lat: G.r6(43.3 + r3() * 1.2), lon: G.r6(19.6 + r3() * 1.8), maxspeed: 80 }));
+    const dist0 = G.dist;
+    let calls = 0;
+    G.dist = function () { calls++; return dist0.apply(null, arguments); };
+    const t0 = Date.now();
+    let gm;
+    try { gm = M.merge(big, { today: TODAY, seen: {}, twins: true }); } finally { G.dist = dist0; }
+    const ms = Date.now() - t0;
+    info('5 G3 merge of 36 000 rows (12 000 sections): ' + ms + ' ms, ' + calls + ' distances, ' + gm.folded + ' folded');
+    ok(gm.records.length > 30000 && calls < 40 * big.length && ms < 5000,
+        '5 G3 one country of 36 000 paid rows, 12 000 of them sections: the merge measures under 40 distances a row and takes under 5 s (every point against every section: 576 million distances)',
+        JSON.stringify({ rows: gm.records.length, folded: gm.folded, calls, ms }));
 }
 
 /* ======================= 6. the shrink guard ======================= */
 
-/** n synthetic camera nodes along a Belgrade street (real start: node 7777750241), 150 m apart. */
-function camNodes(n, id0, dLat) {
+/** n synthetic camera nodes along a Belgrade street (real start: node 7777750241), 150 m apart; dLat, dLon move the start. */
+function camNodes(n, id0, dLat, dLon) {
     const out = [];
     for (let i = 0; i < n; i++) {
-        const p = G.dest(44.8149354 + (dLat || 0), 20.4502801, 120, i * 150);
+        const p = G.dest(44.8149354 + (dLat || 0), 20.4502801 + (dLon || 0), 120, i * 150);
         out.push({ type: 'node', id: (id0 || 960000000) + i, lat: G.r6(p[0]), lon: G.r6(p[1]), timestamp: '2026-10-01T00:00:00Z', tags: { highway: 'speed_camera', maxspeed: '50', direction: '120' } });
     }
     return out;
@@ -769,7 +1003,8 @@ async function checkShrink() {
     const OV = { RS: camNodes(100), HR: camNodes(10, 970000000) };
     const ovp = await fakeServer(overpassHandler(OV));
     writeIn(dir, 'settings.json', settingsFor(['RS', 'HR'], { sources: { rs_toll: false } }));
-    const B = await builder(dir, { endpoints: [ovp.base + '/api/interpreter'] });
+    // two mirrors (two addresses of one fake): an empty answer is real only when a second mirror says the same
+    const B = await builder(dir, { endpoints: [ovp.base + '/api/interpreter', ovp.base + '/m2/api/interpreter'] });
     const c = B.c;
     await c.pass();
     const jobRS = () => c.state.jobs['osm:RS'];
@@ -805,19 +1040,20 @@ async function checkShrink() {
     OV.HR = [];
     await again();
     const jh = c.state.jobs['osm:HR'];
-    ok(jh.held && jh.held.count === 0 && jh.held.prev === 10, '6 10 before and 0 now: held', JSON.stringify(jh.held));
+    ok(jh.held && jh.held.count === 0 && jh.held.prev === 10, '6 10 before and 0 now (two mirrors say so): held', JSON.stringify(jh.held));
     const dir2 = tmpDir();
     const OV2 = { RS: camNodes(15), HR: camNodes(4, 970000000) };
     const ovp2 = await fakeServer(overpassHandler(OV2));
     writeIn(dir2, 'settings.json', settingsFor(['RS', 'HR'], { sources: { rs_toll: false } }));
-    const B2 = await builder(dir2, { endpoints: [ovp2.base + '/api/interpreter'] });
+    const B2 = await builder(dir2, { endpoints: [ovp2.base + '/api/interpreter', ovp2.base + '/m2/api/interpreter'] });
     await B2.c.pass();
     OV2.RS = camNodes(8);
     OV2.HR = [];
     writeIn(dir2, 'settings.json', settingsFor(['RS', 'HR'], { sources: { rs_toll: false }, refresh_n: 1 }));
     await B2.c.pass();
-    ok(!B2.c.state.jobs['osm:RS'].held && !B2.c.state.jobs['osm:HR'].held && packOf(dir2, 'rs').d.n === 8 && !packOf(dir2, 'hr'),
-        '6 small numbers are not held: 15 -> 8 (under 20 before), 4 -> 0 (under 5 before)', JSON.stringify([B2.c.state.jobs['osm:RS'].count, B2.c.state.jobs['osm:HR'].count]));
+    ok(!B2.c.state.jobs['osm:RS'].held && B2.c.state.jobs['osm:HR'].held && B2.c.state.jobs['osm:HR'].held.count === 0 && packOf(dir2, 'rs').d.n === 8 && packOf(dir2, 'hr').d.n === 4,
+        '6 small numbers are not held: 15 -> 8 (under 20 before); but OpenStreetMap empty where it had cameras never replaces them by itself: 4 -> 0 held (18.12.2026)',
+        JSON.stringify([B2.c.state.jobs['osm:RS'].count, B2.c.state.jobs['osm:HR']]));
     const errDir = tmpDir();
     const ovp3 = await fakeServer(() => ({ status: 200, body: { elements: [AREA, { type: 'node', id: 1, tags: { highway: 'speed_camera' } }] } }));
     writeIn(errDir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
@@ -863,7 +1099,8 @@ async function checkNetwork() {
     const kinds = [
         ['429', { status: 429, body: 'slow down' }], ['504', { status: 504, body: 'gateway' }], ['a time-out', { hang: true }], ['a cut connection', { cut: true }],
         ['HTML instead of JSON', { status: 200, body: '<html>runtime error</html>', headers: { 'content-type': 'text/html' } }],
-        ['a remark with a runtime error', { status: 200, body: { remark: 'runtime error: Query timed out in "query" at line 1 after 301 seconds.', elements: [] } }],
+        ['a remark with a runtime error', { status: 200, body: { remark: 'runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request.', elements: [AREA] } }],
+        ['Overpass\'s error page of a mirror whose database is down', { status: 200, body: OVP_DOWN_PAGE, headers: { 'content-type': 'text/html' } }],
         ['no area', { status: 200, body: { elements: [] } }], ['an answer over the cap', { status: 200, body: { elements: [AREA].concat(camNodes(400)) } }]
     ];
     for (const [name, bad] of kinds) {
@@ -1005,6 +1242,164 @@ async function checkNetwork() {
 }
 function t0(a, b) { return Math.min.apply(null, a.hits.concat(b.hits).map((h) => h.at)); }
 
+/** §7, 18.12.2026: the server's tails (g3/overpass_probe.txt): headers late, mirrors down, empty answers, big countries in tiles. */
+async function checkOverpassTails() {
+    const ep = (s, p) => s.base + (p || '') + '/api/interpreter';
+    const tileHits = (srv) => srv.hits.filter((h) => tileOfQuery(h.body)).length;
+    // the connect time-out ends with the connection: an answer whose headers come later is taken (Overpass sends them
+    // only when its query is done: 52 s, 24 s on 18.12.2026, and the builder gave up at 20 s)
+    {
+        const clock = { now: NOW0 };
+        const late = await fakeServer(async (req) => { if (req.url === '/hang') return { hang: true }; await new Promise((r) => setTimeout(r, 1000)); return { status: 200, body: { ok: 1 } }; });
+        const net = NET.make({ now: () => clock.now, sleep: async (ms) => { clock.now += ms; }, version: '0.31.0', allowHttpLocal: true, timeouts: { connect: 300, overpass: 3000, other: 2500 } });
+        let r = null, code = null, code2 = null;
+        try { r = await net.request(late.base + '/late', { kind: 'other' }); } catch (e) { code = e.code; }
+        try { await net.request(late.base + '/hang', { kind: 'other' }); } catch (e) { code2 = e.code; }
+        ok(r && r.status === 200 && code === null && code2 === 'timeout', '7 headers 1 s after a connect time-out of 300 ms: the answer is taken; one that never comes ends at the whole time-out (timeout)',
+            (r && r.status) + ' ' + code + ' ' + code2);
+        await late.close();
+    }
+    // a mirror whose database is down (Overpass's error page, HTTP 200) is skipped for the rest of the job: not asked again
+    {
+        const dir = tmpDir();
+        const A = await fakeServer(() => ({ status: 200, body: OVP_DOWN_PAGE, headers: { 'content-type': 'text/html' } }));
+        let n = 0;
+        const Bm = await fakeServer((req, body) => (n++ === 0 ? { status: 504, body: 'gateway' } : overpassHandler({ RS: camNodes(3) })(req, body)));
+        writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
+        const B = await builder(dir, { endpoints: [ep(A), ep(Bm)] });
+        await B.c.pass();
+        const codes = B.lines.filter((l) => /"status":"retry"/.test(l)).map((l) => JSON.parse(l).code);
+        ok(A.hits.length === 1 && Bm.hits.length === 2 && B.c.state.jobs['osm:RS'].count === 3 && codes.join() === 'db_down,http_504',
+            '7 a mirror whose database is down (db_down): skipped for the rest of the job (the other mirror asked again after its 504)', A.hits.length + ' ' + Bm.hits.length + ' ' + codes.join());
+        await B.c.close(); await A.close(); await Bm.close();
+    }
+    // Austria (18.12.2026): a mirror's valid answer with the area and no camera, for a large country -> 'empty', the next mirror
+    {
+        const AT = camNodes(4, 980000000, 47.5 - 44.8149354, 14 - 20.4502801);
+        const areaOnly = () => ({ status: 200, body: { version: 0.6, elements: [AREA] } });
+        const runAt = async (mirrorFns, pre) => {
+            const dir = tmpDir();
+            const srvs = [];
+            for (const f of mirrorFns) srvs.push(await fakeServer(f));
+            if (pre) { fs.mkdirSync(path.join(dir, 'out', 'src', 'osm'), { recursive: true }); fs.writeFileSync(path.join(dir, 'out', 'src', 'osm', 'AT.json.gz'), zlib.gzipSync(JSON.stringify(pre))); }
+            writeIn(dir, 'settings.json', settingsFor(['AT']));
+            const B = await builder(dir, { endpoints: srvs.map((s) => ep(s)) });
+            await B.c.pass();
+            const r = { j: Object.assign({}, B.c.state.jobs['osm:AT']), hits: srvs.map((s) => s.hits.length), src: outGz(dir, 'src', 'osm', 'AT.json.gz'), held: fs.existsSync(path.join(dir, 'out', 'held', 'osm', 'AT.json.gz')) };
+            await B.c.close();
+            for (const s of srvs) await s.close();
+            return r;
+        };
+        const two = await runAt([areaOnly, overpassHandler({ AT })]);
+        ok(two.j.count === 4 && two.hits.join() === '1,1' && two.src && two.src.count === 4, '7 Austria\'s empty answer (area, no camera: a large country) -> \'empty\', the next mirror\'s cameras taken',
+            JSON.stringify(two.j) + ' ' + two.hits.join());
+        const alone = await runAt([areaOnly]);
+        ok(alone.j.err === 'empty' && !alone.j.last_ok && !alone.src && alone.hits.join() === '1', '7 ... with no other mirror: the job fails (empty), nothing taken', JSON.stringify(alone.j));
+        const prev = { v: 1, source: 'osm', cc: 'AT', at: NOW0 - 86400000, records: OSM.parse({ elements: [AREA].concat(camNodes(3, 990000000, 47.5 - 44.8149354, 14 - 20.4502801)) }, { cc: 'AT', now: NOW0 }).records };
+        const kept = await runAt([areaOnly], prev);
+        ok(kept.j.err === 'empty' && kept.src && kept.src.records.length === 3 && !kept.held, '7 ... a country that had cameras: the empty answer never replaces them (the cache stays, nothing held)', JSON.stringify(kept.j));
+        // a small country (Montenegro, not large) where the last good answer had cameras: an empty answer is 'empty' too
+        {
+            const dir = tmpDir();
+            const ME = camNodes(3, 995000000, 42.7 - 44.8149354, 19.3 - 20.4502801);
+            const prevMe = { v: 1, source: 'osm', cc: 'ME', at: NOW0 - 86400000, records: OSM.parse({ elements: [AREA].concat(ME) }, { cc: 'ME', now: NOW0 }).records };
+            fs.mkdirSync(path.join(dir, 'out', 'src', 'osm'), { recursive: true });
+            fs.writeFileSync(path.join(dir, 'out', 'src', 'osm', 'ME.json.gz'), zlib.gzipSync(JSON.stringify(prevMe)));
+            const A = await fakeServer(areaOnly), Bm = await fakeServer(overpassHandler({ ME: ME.concat(camNodes(1, 996000000, 42.8 - 44.8149354, 19.3 - 20.4502801)) }));
+            writeIn(dir, 'settings.json', settingsFor(['ME']));
+            const B = await builder(dir, { endpoints: [ep(A), ep(Bm)] });
+            await B.c.pass();
+            const j = B.c.state.jobs['osm:ME'];
+            ok(!OSM.large(S.BY_CC.ME) && j.count === 4 && !j.held && A.hits.length === 1 && Bm.hits.length === 1,
+                '7 ... a small country (Montenegro) whose last good answer had cameras: an empty answer is \'empty\' as well, the next mirror\'s 4 taken', JSON.stringify(j));
+            await B.c.close(); await A.close(); await Bm.close();
+        }
+        const both = await runAt([areaOnly, areaOnly]);
+        ok(both.j.count === 0 && both.j.last_ok && both.hits.join() === '1,1', '7 ... two mirrors with the same empty answer: so it is (taken, 0)', JSON.stringify(both.j) + ' ' + both.hits.join());
+        // the server's state of 18.12.2026: osm:AT taken with 0 cameras -> asked again at the first pass after a start
+        const dir = tmpDir();
+        const T = NOW0;
+        fs.mkdirSync(path.join(dir, 'out'), { recursive: true });
+        const jobsWas = { 'osm:AT': { source: 'osm', cc: 'AT', last_try: T - 7 * 3600000, unfinished: 0, count: 0, errors: 0, last_ok: T - 7 * 3600000 + 300000, err: null, fails: 0 },
+            'osm:XK': { source: 'osm', cc: 'XK', last_try: T - 7 * 3600000, unfinished: 0, count: 0, errors: 0, last_ok: T - 7 * 3600000 + 60000, err: null, fails: 0 } };
+        fs.writeFileSync(path.join(dir, 'out', 'status.json'), JSON.stringify({ v: 1, jobs: jobsWas }));
+        const ovp = await fakeServer(overpassHandler({ AT, XK: [] }));
+        writeIn(dir, 'settings.json', settingsFor(['AT', 'XK']));
+        const B = await builder(dir, { endpoints: [ep(ovp)], now: T });
+        await B.c.pass();
+        const asked = ovp.hits.map((h) => ccOfQuery(h.body)).join();
+        ok(asked === 'AT' && B.c.state.jobs['osm:AT'].count === 4, '7 the server\'s osm:AT of 18.12.2026 (taken with 0 cameras, a large country): asked again at the first pass after a start; Kosovo\'s 0 (small) waits for its term',
+            asked + ' ' + JSON.stringify(B.c.state.jobs['osm:AT']));
+        await B.c.close(); await ovp.close();
+    }
+    // a country whose whole query times out: split in four, the tiles kept for the next run; a quarter that times out too: in four again
+    {
+        const dir = tmpDir();
+        const RS = S.BY_CC.RS;
+        const W = osmWorld(RS.bbox, 80);
+        const slow0 = OSM.tileBox(RS, '0').join(',');
+        const timedOut = { status: 200, body: { version: 0.6, elements: [AREA], remark: 'runtime error: Query timed out in "query" at line 1 after 181 seconds.' } };
+        const ovp = await fakeServer((req, body) => { const t = tileOfQuery(body); return !t || t.join(',') === slow0 ? timedOut : { status: 200, body: W.answer(t) }; });
+        writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
+        const B = await builder(dir, { endpoints: [ep(ovp)] });
+        await B.c.pass();
+        const j = B.c.state.jobs['osm:RS'];
+        const wantRecs = OSM.parse(W.answer(null), { cc: 'RS', now: NOW0 }).records;
+        const want = wantRecs.map((x) => x.id).sort().join();
+        const got = (outGz(dir, 'src', 'osm', 'RS.json.gz') || { records: [] }).records.map((x) => x.id).sort().join();
+        ok(j.count >= 80 && j.count === wantRecs.length && got === want && (j.tiles || []).join() === '00,01,02,03,1,2,3' && ovp.hits.length === 1 + 4 + 4 && B.lines.filter((l) => /"status":"split"/.test(l)).length === 2,
+            '7 the whole query timed out: its four quarters asked, one of them timed out too and went in four; every camera once, the 7 tiles kept (jobs.<key>.tiles)', JSON.stringify(j).slice(0, 300) + ' hits ' + ovp.hits.length);
+        const h0 = ovp.hits.length;
+        writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false }, refresh_n: 1 }));
+        await B.c.pass();
+        const again = ovp.hits.slice(h0);
+        ok(again.length === 7 && again.every((h) => tileOfQuery(h.body) && tileOfQuery(h.body).join(',') !== slow0) && B.c.state.jobs['osm:RS'].count === j.count,
+            '7 ... the next run asks the kept 7 tiles straight away: no whole query, no timed-out quarter', again.length + ' ' + JSON.stringify(B.c.state.jobs['osm:RS'].tiles));
+        await B.c.close(); await ovp.close();
+    }
+    // the big ones go in tiles from the start (countries.json split): Germany in 4 queries, never the whole country
+    {
+        const dir = tmpDir();
+        const DE = S.BY_CC.DE;
+        const W = osmWorld(DE.bbox, 40);
+        const ovp = await fakeServer((req, body) => ({ status: 200, body: W.answer(tileOfQuery(body)) }));
+        writeIn(dir, 'settings.json', settingsFor(['DE']));
+        const B = await builder(dir, { endpoints: [ep(ovp)] });
+        await B.c.pass();
+        const boxes = ovp.hits.map((h) => (tileOfQuery(h.body) || ['whole']).join(','));
+        ok(boxes.length === 4 && ['0', '1', '2', '3'].every((t) => boxes.indexOf(OSM.tileBox(DE, t).join(',')) >= 0) && B.c.state.jobs['osm:DE'].count >= 40 && tileHits(ovp) === 4,
+            '7 Germany (split 1): four tile queries at its first run, never the whole country', boxes.join(' | '));
+        await B.c.close(); await ovp.close();
+    }
+    // all the tiles of a job share its 8 failed tries
+    {
+        const dir = tmpDir();
+        let clock = null;
+        const ovp = await fakeServer((req, body) => (tileOfQuery(body) ? { status: 503, body: 'busy' } : { status: 200, body: { elements: [AREA], remark: 'runtime error: Query timed out in "query" at line 1 after 181 seconds.' } }), () => clock.now);
+        writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
+        const B = await builder(dir, { endpoints: [ep(ovp), ep(ovp, '/m2')] });
+        clock = B.clock;
+        await B.c.pass();
+        const j = B.c.state.jobs['osm:RS'];
+        ok(ovp.hits.length === 8 && j.err === 'http_503' && j.fails === 1 && (j.tiles || []).length === 4, '7 the tiles of a job share its 8 failed tries (the whole query, then 7 on its quarters), the split kept for the next run',
+            ovp.hits.length + ' ' + JSON.stringify(j));
+        await B.c.close(); await ovp.close();
+    }
+    // a job that failed runs again 12 h after its try, twice, then at its term (Austria, tier 3: 7 days)
+    {
+        const dir = tmpDir();
+        const ovp = await fakeServer(() => ({ status: 503, body: 'busy' }));
+        writeIn(dir, 'settings.json', settingsFor(['AT']));
+        const B = await builder(dir, { endpoints: [ep(ovp)] });
+        const n = [];
+        await B.c.pass(); n.push(ovp.hits.length);
+        const t1 = B.c.state.jobs['osm:AT'].last_try;
+        for (const dt of [11, 12.1, 24.2, 36.3, 48.4]) { B.clock.now = t1 + dt * 3600000; await B.c.pass(); n.push(ovp.hits.length); }
+        ok(n.join() === '8,8,16,24,24,24' && B.c.state.jobs['osm:AT'].fails === 3, '7 a failed job: again 12 h after its try, two times, then at its term (8 tries each)', n.join() + ' ' + JSON.stringify(B.c.state.jobs['osm:AT']));
+        await B.c.close(); await ovp.close();
+    }
+}
+
 /* ======================= 8. publishing ======================= */
 
 async function fullBuild(dir, extra) {
@@ -1109,6 +1504,49 @@ async function checkPublish() {
         (itAfter ? itAfter.d.type.join(',') : 'no it pack'));
     await c.close();
     await F.ovp.close();
+}
+
+/** §8, 18.12.2026: South Tyrol's checks of the day (it_bz: mobile police) never reach the car as anything else. */
+async function checkDayChecks() {
+    const bzRecs = AD.it_bz.parse({ geo: fxj('it_bz/speedchecks_hand.geojson') }, { now: NOW0, fetched: TODAY, lifetimeH: 24 }).records;
+    // merging: a check of the day stays a record of its own
+    const place = rec({ id: 'osm:n5', ref: 'n5', type: 'mobile_zone', zone_len_m: 1000, lat: bzRecs[0].lat, lon: bzRecs[0].lon, country: 'IT' });
+    const day = Object.assign({}, bzRecs[0], mv(place, 90, 100));
+    const mm = M.merge([place, day], { today: TODAY, seen: {} }).records;
+    const mp = mm.find((x) => x.id === 'osm:n5');
+    ok(mm.length === 2 && mp && mp.expires === undefined && mp.src.length === 1 && mm.some((x) => x.id === day.id && typeof x.expires === 'number' && x.src.length === 1),
+        '5 a check of the day (it_bz, it expires) never merges with another source\'s mobile place 100 m away: the place keeps its id and never expires with it', JSON.stringify(mm.map((x) => [x.id, x.src.length, x.expires])));
+    // the builder: Italy on «Только зона», South Tyrol switched on, one own camera near Rome
+    const dir = tmpDir();
+    const feeds = await feedServer();
+    const sIt = (mode) => settingsFor(['IT'], { sources: { osm: false, it_bz: true }, countries: { IT: { mode, fetch: true } } });
+    writeIn(dir, 'settings.json', sIt('zone'));
+    writeIn(dir, 'manual.json', { v: 1, items: [{ id: 'dddddddddddd', type: 'fixed', lat: 41.9, lon: 12.5, maxspeed: 50, bearing: null, bidir: false, cc: 'IT', note: '', at: NOW0 }] });
+    const B = await builder(dir, { urls: feeds.urls });
+    await B.c.pass();
+    const near = (d) => bzRecs.some((x) => { for (let i = 0; i < d.n; i++) if (G.dist(d.lat[i], d.lon[i], x.lat, x.lon) < 6000) return true; return false; });
+    const names = (d) => d.meta.lic.some((l) => l[0] === 'it_bz') || /Bolzano/.test(d.meta.attr);
+    const it = packOf(dir, 'it'), eu = packOf(dir, 'europe');
+    ok(B.c.state.jobs['it_bz:IT'].count === 2 && it && it.d.n === 1 && it.d.type[0] === 'zone' && !near(it.d) && eu && !near(eu.d) && !names(it.d) && !names(eu.d),
+        '8 Italy on «Только зона» with South Tyrol on: its 2 checks of the day in no pack, not as zones either (the owner\'s camera near Rome is a zone); the packs do not name it_bz',
+        it && JSON.stringify([it.d.n, it.d.type, it.d.meta.lic.map((l) => l[0])]));
+    writeIn(dir, 'settings.json', sIt('warn'));
+    B.clock.now += 30000;
+    await B.c.pass();
+    const it2 = packOf(dir, 'it').d;
+    ok(it2.n === 3 && it2.type.filter((t) => t === 'mobile_zone').length === 2 && names(it2), '8 ... on «Предупреждать»: the checks as mobile zones of their own, the pack names it_bz (the owner switched it on; the car keeps Italy\'s mobile rows off while it does)',
+        JSON.stringify([it2.n, it2.type]));
+    // a base on disk that still has the checks (built before the owner switched South Tyrol off), or rows without the sources in force
+    const base = outGz(dir, 'db', 'IT.json.gz').records;
+    const warn = { mode: 'warn', mobile: true };
+    const dayIds = new Set(base.filter((r) => PUB.dayCheck(r)).map((r) => r.id));
+    const dayRows = (list) => list.filter((r) => dayIds.has(r.id) || (r.cams || []).some((x) => dayIds.has(x))).length;
+    ok(base.filter((r) => PUB.dayCheck(r)).length === 2 && dayRows(PUB.rows(base, warn, NOW0, { it_bz: true })) === 2 && dayRows(PUB.rows(base, warn, NOW0, { it_bz: false })) === 0 &&
+        dayRows(PUB.rows(base, warn, NOW0)) === 0 && dayRows(PUB.rows(base, { mode: 'zone', mobile: true }, NOW0, { it_bz: true })) === 0 && PUB.rows(base, { mode: 'zone', mobile: true }, NOW0, { it_bz: true }).length === 1,
+        '8 ... and twice over in publish.js: a check of the day leaves the rows when its source is off (a base built before) or not given (tools/cams_base.js), and never becomes a zone',
+        JSON.stringify([base.filter((r) => PUB.dayCheck(r)).length, dayRows(PUB.rows(base, warn, NOW0, { it_bz: true })), dayRows(PUB.rows(base, warn, NOW0, { it_bz: false })), dayRows(PUB.rows(base, warn, NOW0)),
+            dayRows(PUB.rows(base, { mode: 'zone', mobile: true }, NOW0, { it_bz: true })), PUB.rows(base, { mode: 'zone', mobile: true }, NOW0, { it_bz: true }).length]));
+    await B.c.close(); await feeds.close();
 }
 
 /* ======================= 9. the receiver's API ======================= */
@@ -1708,7 +2146,10 @@ async function checkLife() {
         fetchCc.forEach((cc, i) => { if (!N[cc]) N[cc] = 1100; });
         const OVM = {};
         fetchCc.forEach((cc, i) => {
-            const nodes = camNodes(N[cc], 100000000 + i * 1000000, i * 0.01);     // each country its own line, 1.1 km apart: one place in two countries is one camera
+            // each country its own line, 1.1 km apart: one place in two countries is one camera. A country asked in tiles
+            // (countries.json split) gets only what lies in each tile's bbox, as from Overpass: its line inside its bbox
+            const b = S.BY_CC[cc].bbox, tiled = OSM.tilesOf(S.BY_CC[cc]).length > 1;
+            const nodes = tiled ? camNodes(N[cc], 100000000 + i * 1000000, (b[0] + b[2]) / 2 + 0.5 - 44.8149354, b[1] + (b[3] - b[1]) / 4 - 20.4502801) : camNodes(N[cc], 100000000 + i * 1000000, i * 0.01);
             const ways = nodes.map((n, k) => ({ type: 'way', id: 500000000 + i * 1000000 + k, nodes: [n.id - 1000000000, n.id, n.id + 1000000000], tags: { highway: k % 3 ? 'primary' : 'motorway', maxspeed: '90' } }));
             OVM[cc] = nodes.concat(ways);
         });
@@ -1948,6 +2389,7 @@ async function checkFiles() {
         ok(st12 && dS.indexOf('sec-in') >= 0 && dS.indexOf('passed') > dS.indexOf('sec-in') && dS.indexOf('sec-done') >= 0 && dJ.indexOf('passed') >= 0,
             '15 S12 the car: from the section\'s start it takes the section and passes the end camera\'s warning; joining the road 3 km in, the end camera is still warned of', dS.join(' ') + ' | ' + dJ.join(' '));
     }
+    checkFilesFan();
     // ---- C: the country of a point
     const ov = [46.10, 19.80];          // in the bboxes of Serbia and Hungary
     const lHu = [[ov[0] + 0.0005, ov[1], 'HU']];
@@ -2078,6 +2520,7 @@ async function checkFiles() {
     await checkFilesBytes();
     await checkFilesErrors();
     await checkFilesShared();
+    await checkFilesLive();
     // ---- D: the docs
     const md = fs.readFileSync(path.join(ROOT, 'server', 'CAMS.md'), 'utf8'), nt = fs.readFileSync(path.join(ROOT, 'server', 'NOTICE'), 'utf8'), rd = fs.readFileSync(path.join(ROOT, 'server', 'README.md'), 'utf8');
     ok(!/SCDB[^.\n]*forbid/i.test(md) && !/SCDB[^.\n]*forbid/i.test(nt) && /## File sources/.test(md) && /`scdb`/.test(md) && /10\. Camera files the owner supplies/.test(nt) && /Купленная база \(SCDB\)/.test(rd) &&
@@ -2088,12 +2531,18 @@ async function checkFiles() {
     const step = (n) => (rd.split('**Купленная база (SCDB).**')[1] || '').split('\n' + (n + 1) + '. ')[0].split('\n' + n + '. ')[1] || '';
     ok(/data\/cams\/in\/paid\/scdb/.test(step(6)) && /data\/cams\/out\/src\/scdb/.test(step(6)) && /data\/cams\/out\/held\/scdb/.test(step(6)) && /пакеты с SCDB сервер удалит сам после пяти новых\s+сборок/.test(step(6)),
         '15 D3 README step 6: «убрать совсем» names the caches out/src/scdb and out/held/scdb too, and when the old packs go (5 kept per set)', step(6).slice(0, 200));
-    ok(/после сбора/.test(step(4)) && !/^Через минуту-две на/.test(step(4)) && /с вашей стороны дороги/.test(step(4)) && lht.join() === 'CY,GB,GG,IE,IM,JE,MT' &&
+    ok(/^Обычно через минуту-две \(если сервер в это время ждёт ответа по большой стране — через несколько минут, а если\s+качает её частями — когда докачает, у России это бывает до часа\)/.test(step(4)) && !/после сбора|несколько часов/.test(step(4)) &&
+        /«SCDB: файлы найдены \(…\), сборщик прочитает их в\s+ближайшие минуты»;\s+перезапускать сборщик не нужно/.test(step(4)) && /с вашей стороны дороги/.test(step(4)) && lht.join() === 'CY,GB,GG,IE,IM,JE,MT' &&
         ['Великобритания', 'Ирландия', 'Мальта', 'Кипр', 'Мэн', 'Джерси', 'Гернси'].every((w) => step(4).indexOf(w) >= 0) && !/справа по ходу/.test(rd) &&
         md.indexOf('left in left-hand\n  traffic: GB IE MT CY IM JE GG') >= 0 && !/right side only/.test(md),
-        '15 D4 README step 4: «через минуту-две», or after a pass that collects countries; SCDB-only cameras on the driver\'s side: left in the 7 left-hand countries (as the car: shared/cams_countries.js), in README and CAMS.md', step(4).slice(0, 300));
+        '15 D4 README step 4: «через минуту-две», a few minutes while a big country\'s answer is awaited, after a country in tiles (up to an hour for Russia) (never «после сбора»: tail F1), «файлы найдены» until then, no restart; SCDB-only cameras on the driver\'s side: left in the 7 left-hand countries (as the car: shared/cams_countries.js), in README and CAMS.md', step(4).slice(0, 300));
     ok(/open\s+sources below \(1, 3-9\), uses a seed in the repository \(2\), reads camera files the owner supplies under the owner's own\s+licence \(10\)/.test(nt),
         '15 D5 NOTICE: its intro says what is downloaded (1, 3-9), what is a seed (2) and what the owner supplies (10)', nt.slice(0, 400));
+    ok(/between its\s+jobs, before each try of an Overpass job and every 30 s while a request waits/.test(md) && /the same as one at least 30 s older with no other between/.test(md) &&
+        /nor between a feed's pages or the tiles of a country once its first tile is in:\s+the answers so far wait on the heap/.test(md) &&
+        !/listed at the start of a pass\s+only/.test(md) && !/между двумя\s+проходами/.test(rd) && /не менялась хотя бы полминуты/.test(rd) && /big and pack_over are read back at a start/.test(md) &&
+        /SCDB: выключен \(снята галочка «Вкл\.»\)/.test(md) && /файлы найдены \(N\)/.test(md),
+        '15 D7 CAMS.md and README: the folder is listed between the jobs and tries of a pass (not once a country in tiles has a tile: B19) and while a request waits, a set taken once its listing is 30 s old (no more «at the start of a pass only», «между двумя проходами»); big and pack_over read back at a start; the page\'s «выключен» and «файлы найдены» lines (tails F1, F1b, F2, F5)');
     const fj = fs.readFileSync(path.join(ROOT, 'server', 'cams', 'files.js'), 'utf8');
     ok(!/pack stays under the car/.test(md) && /The budget bounds rows, not\s+the europe pack's bytes/.test(md) && /keeps the old europe pack/.test(md) && /«Пакет europe не обновлён/.test(md) && /`pack_over`/.test(md) &&
         !/europe pack at the budget stays under/.test(fj) && /The budget bounds rows, not the europe pack's bytes/.test(fj) && /publish keeps the old europe pack/.test(fj) && /pack_over/.test(fj) &&
@@ -2106,6 +2555,91 @@ async function checkFiles() {
  * chown and sudo stubs): it may run twice; a sudo that fails (no terminal) leaves the live set and the new one as they
  * were, and the same command again puts the new one in place.
  */
+/**
+ * Invented SCDB sections of one start with many ends (a fan) and its MIDs: { files, start, ends: [{ k, lat, lon }],
+ * mids: [{ k, lat, lon }] } as parse() reads them (6 decimals). Ends at random bearings, some twice at one place (a tie
+ * for every MID), some on another end's line, one at the start; MIDs near the lines, anywhere, at the start, behind it.
+ */
+function fanAsc(r, id, nEnds, nMids, p0) {
+    const v = (x) => G.r6(Number(x.toFixed(6)));
+    const start = { lat: v(p0[0]), lon: v(p0[1]) };
+    const ends = [], mids = [];
+    const way = [];
+    for (let k = 1; k <= nEnds; k++) {
+        const kind = r();
+        let b = r() * 360, d = 300 + r() * 8000;
+        if (k > 3 && kind < 0.1) { const w = way[Math.floor(r() * way.length)]; b = w[0]; d = w[1]; } else if (k > 3 && kind < 0.2) { const w = way[Math.floor(r() * way.length)]; b = w[0]; d = w[1] * 0.5; }
+        const e = k === nEnds ? [start.lat, start.lon] : G.dest(start.lat, start.lon, b, d);
+        way.push([b, d]);
+        ends.push({ k: ((k - 1) % 999) + 1, lat: v(e[0]), lon: v(e[1]) });
+    }
+    for (let m = 0; m < nMids; m++) {
+        const x = r();
+        let q;
+        if (x < 0.05) q = [start.lat, start.lon];
+        else if (x < 0.15) q = G.dest(start.lat, start.lon, r() * 360, r() * 9000);
+        else { const w = way[Math.floor(r() * (way.length - 1))]; q = G.dest(start.lat, start.lon, w[0] + (r() - 0.5) * 0.6, w[1] * (r() * 1.3 - 0.15)); }
+        mids.push({ k: 1 + Math.floor(r() * 999), lat: v(q[0]), lon: v(q[1]) });
+    }
+    const files = {
+        'SCDB_Section_90.asc': asc([start.lat, start.lon], id),
+        'SCDB_Section_End.asc': ends.map((e) => asc([e.lat, e.lon], secId(id, e.k))).join('\n'),
+        'SCDB_Section_MID.asc': mids.map((q) => asc([q.lat, q.lon], secId(id, q.k))).join('\n')
+    };
+    return { files, start, ends, mids };
+}
+
+/** The lines of a fan's sections by the rule as 0.33.0 wrote it: each end takes the MIDs whose nearest pair it is, measured against every end. */
+function fanLines(f) {
+    const S = f.start;
+    const off = (E, M) => {
+        const L = G.dist(S.lat, S.lon, E.lat, E.lon);
+        const t = G.track(S.lat, S.lon, G.bearing(S.lat, S.lon, E.lat, E.lon), M.lat, M.lon);
+        return Math.abs(t.cross) + (t.along < 0 ? -t.along : t.along > L ? t.along - L : 0);
+    };
+    const endsK = f.ends.slice().sort((a, b) => a.k - b.k);
+    let ties = 0;
+    f.mids.forEach((M) => { const d = endsK.map((E) => off(E, M)), lo = Math.min.apply(null, d); if (d.filter((x) => x === lo).length > 1) ties++; });
+    const lines = endsK.map((E) => {
+        const own = f.mids.filter((M) => {
+            let best = null, bx = Infinity;
+            endsK.forEach((E2) => { const d = off(E2, M); if (d < bx) { bx = d; best = E2; } });
+            return best === E;
+        });
+        const brg = G.bearing(S.lat, S.lon, E.lat, E.lon);
+        const ord = own.map((M) => ({ M, a: G.track(S.lat, S.lon, brg, M.lat, M.lon).along })).sort((a, b) => (a.a - b.a) || (a.M.k - b.M.k)).map((o) => [o.M.lat, o.M.lon]);
+        return [[S.lat, S.lon]].concat(ord, [[E.lat, E.lon]]);
+    });
+    return { lines, ties };
+}
+
+/** 15 S13, S14: one start with many ends (review MC-5 of 18.12.2026: 300 ends and 3 000 MIDs took 51 s). */
+function checkFilesFan() {
+    const r = rng(1513);
+    const f1 = fanAsc(r, 81, 40, 400, at(20000, 20000)), f2 = fanAsc(r, 82, 3, 60, at(30000, 40000));
+    const files = {};
+    Object.keys(f1.files).forEach((n) => { files[n] = f1.files[n] + '\n' + f2.files[n]; });
+    const p = parseAsc(files);
+    const got = (id) => p.sections.filter((x) => x.start === String(id)).map((x) => x.line);
+    const w1 = fanLines(f1), w2 = fanLines(f2);
+    const tiedOwn = (w1.lines[0] || []).length;
+    ok(JSON.stringify(got(81)) === JSON.stringify(w1.lines) && JSON.stringify(got(82)) === JSON.stringify(w2.lines) && w1.lines.length === 40 && w1.ties >= 20 && tiedOwn > 22,
+        '15 S13 one start with 40 ends (two at one place, some on one line, one at the start) and 400 MIDs, another with 3: every section\'s line as when each end measured every MID against every end, the first end on a tie',
+        JSON.stringify({ secs: p.sections.length, ties: w1.ties, first: tiedOwn }));
+    const f3 = fanAsc(r, 83, 200, 2000, at(25000, 70000));
+    const track0 = G.track;
+    let calls = 0;
+    G.track = function () { calls++; return track0.apply(null, arguments); };
+    const t0 = Date.now();
+    let p3;
+    try { p3 = parseAsc(f3.files); } finally { G.track = track0; }
+    const ms = Date.now() - t0;
+    info('15 S14 parse of one start with 200 ends and 2 000 MIDs: ' + ms + ' ms, ' + calls + ' tracks');
+    ok(p3.sections.length === 200 && calls <= 2 * 200 * 2000 && ms < 3000,
+        '15 S14 one start with 200 ends and 2 000 MIDs: each MID measured once against every end (at most 2 x 200 x 2 000 tracks; each end against every pair: 80 million), under 3 s',
+        JSON.stringify({ calls, ms }));
+}
+
 function checkReadmeInstall(rd) {
     const line = rd.split('\n').find((l) => l.indexOf('mv .scdb-new scdb') >= 0) || '';
     const m = /^\s*ssh -t \S+ '([^']+)'\s*$/.exec(line);
@@ -2296,32 +2830,206 @@ async function checkFilesErrors() {
     }
     // R3 the page's lines for the file source (P-hygiene-5, -6; P-car-1, -2): crafted states of status.json
     const sj = st();
-    const craft = async (f, job) => {
+    const craft = async (f, job, only) => {
         const o = JSON.parse(JSON.stringify(sj));
-        o.files.scdb = Object.assign({}, o.files.scdb, f);
+        o.files.scdb = Object.assign({}, only ? {} : o.files.scdb, f);
         if (job) o.job = { key: 'osm:RS', since: B.clock.now - 60000, try: 1 };
         o.at = B.clock.now;
         fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(o));
         return pageNow();
     };
-    const pW = await craft({ state: 'wait', file_at: null, done: null, err: null }, true), pN = await craft({ state: 'none', files: 0 }, true), pW0 = await craft({ state: 'wait', file_at: null, done: null, err: null });
+    const pW = await craft({ state: 'wait', file_at: null, done: null, err: null, listed: 3 }, true), pN = await craft({ state: 'none', files: 0, listed: 0 }, true);
+    const pW0 = await craft({ state: 'wait', file_at: null, done: null, err: null, listed: 3 });
+    // F1b: right after a first start (one listing, not settled yet: nothing else known), a new set beside the one in use,
+    // new files in a folder that was empty; F1b with a status.json of 0.31.2 (no listed)
+    const pS = await craft({ seen: 'a1b2c3d4e5f60718', seen_at: B.clock.now - 10000, listed: 42, state: 'wait', dir_err: null }, true, true);
+    const pF = await craft({ seen: 'ffff000011112222', seen_at: B.clock.now - 10000, listed: 4 });
+    const pE = await craft({ state: 'none', sig: 'none', files: 0, seen: 'eeee000011112222', listed: 2 });
+    const pV = await craft({ seen: 'a1b2c3d4e5f60718', sig: 'a1b2c3d4e5f60718', files: 5, state: 'wait', done: null, file_at: null, err: null, listed: undefined }, false, true);
     const pL = await craft({ stats: Object.assign({}, sj.files.scdb.stats, { outside: 3, far: 2, bad: 4 }) });
     const pO = await craft({ err: 'too_big', stats: Object.assign({}, sj.files.scdb.stats, { over: { rows: 150001, max: 150000, cc: null, cc_rows: 0, cc_max: 60000 } }) });
     const pC = await craft({ err: 'too_big', stats: Object.assign({}, sj.files.scdb.stats, { over: { rows: 70000, max: 150000, cc: 'PL', cc_rows: 60001, cc_max: 60000 } }) });
     const pA = await craft({ err: 'not_asc' }), pU = await craft({ err: 'unreadable' });
+    const found = (n) => '<p class="muted">SCDB: файлы найдены (' + n + '), сборщик прочитает их в ближайшие минуты.</p>';
     const out = [
-        pW.indexOf('SCDB: файлы найдены, сборщик прочитает их при следующем проходе, после текущего сбора стран.') >= 0 && pW0.indexOf('SCDB: файлы найдены, сборщик прочитает их при следующем проходе.') >= 0 && !/до минуты/.test(pW + pW0),
-        pN.indexOf('SCDB: файлов нет. Как положить — README, «Купленная база». Сейчас сборщик собирает страны: только что положенные файлы он увидит после сбора.') >= 0,
+        pW.indexOf(found(3)) >= 0 && pW0.indexOf(found(3)) >= 0 && !/до минуты|после текущего сбора|после сбора|файлов нет/.test(pW + pW0),
+        pN.indexOf('<p class="muted">SCDB: файлов нет. Как положить — README, «Купленная база».</p>') >= 0,
         pL.indexOf('Не взяты: вне 56 стран — 3, страна не определена (ни одной камеры других источников ближе 60 км) — 2; плохих строк — 4.') >= 0 && pL.indexOf('далеко от своих стран') < 0,
         pO.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (150\u00a0001 при пределе 150\u00a0000): набор не взят, работает прежняя база.') >= 0,
         pC.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (Польша — 60\u00a0001 при пределе 60\u00a0000): набор не взят, работает прежняя база.') >= 0,
         pA.indexOf('SCDB: ни один файл не похож на ASC: набор не взят, работает прежняя база.') >= 0 && pU.indexOf('SCDB: файлы не прочитаны (нет прав на чтение): работает прежняя база. На сервере дайте права — README, «Купленная база», шаг 3.') >= 0
     ];
-    ok(out.every(Boolean), '15 R3 /cams: files found while a pass collects countries (read after it; never «до минуты»), no files then; the dropped rows named (outside the 56, no country); over the budget (in all, in one country); none like ASC; no read rights',
+    ok(out.every(Boolean), '15 R3 /cams: files found (with their count; read within minutes, also while a pass collects countries: tail F1), no files; the dropped rows named (outside the 56, no country); over the budget (in all, in one country); none like ASC; no read rights',
         JSON.stringify(out) + ' ' + ((pO.match(/SCDB: в наборе[^<]*/) || [''])[0]) + ' ' + ((pC.match(/SCDB: в наборе[^<]*/) || [''])[0]));
+    const line1 = (pg) => (pg.match(/<p class="muted">SCDB: [^<]*<\/p>/) || [''])[0];
+    ok(line1(pS) === found(42) && line1(pE) === found(2) && line1(pV) === found(5) && /^<p class="muted">SCDB: файл от [^<]*\. Новые файлы найдены \(4\), сборщик прочитает их в ближайшие минуты\. Частная лицензия, только для этой машины\.<\/p>$/.test(line1(pF)) &&
+        !/файлов нет/.test(pS + pE + pV),
+        '15 R3 /cams (tail F1b): files the latest listing found are never «файлов нет»: right after a start (42 found, not settled yet), a new set beside the one in use («Новые файлы найдены»), new files in a folder that was empty, a status.json of 0.31.2',
+        [line1(pS), line1(pF), line1(pE), line1(pV)].join(' | '));
     fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(sj));
     await srv.close();
     await B.c.close();
+}
+
+/**
+ * B15-B19 (tails F1, F1b, F5 of 18.12.2026): files copied while the builder collects countries are read within minutes,
+ * not after the pass (between the tries of a long Overpass job until a country in tiles has its first tile; between
+ * jobs, once a listing taken while a request waited has settled); /cams says «файлы найдены (N)» until then; the packs' lines in «Внимание» from a restart on.
+ * Invented rows in Serbia (SC), fake Overpass servers, virtual clocks.
+ */
+async function checkFilesLive() {
+    const day0 = NOW0 - 2 * 86400000;
+    // n invented rows in k files (SCDB_Speed_50.asc, _60, ...)
+    const copySet = (cams, n, k) => {
+        const d = path.join(cams, 'in', 'paid', 'scdb');
+        fs.mkdirSync(d, { recursive: true });
+        const rows = Array.from({ length: n }, (x, i) => asc(at(70000 + Math.floor(i / 6) * 1500, (i % 6) * 1500), 1500 + i));
+        for (let i = 0; i < (k || 1); i++) {
+            const f = path.join(d, 'SCDB_Speed_' + (50 + 10 * i) + '.asc');
+            fs.writeFileSync(f, rows.filter((r, j) => j % (k || 1) === i).join('\n'));
+            fs.utimesSync(f, new Date(day0), new Date(day0));
+        }
+    };
+    const srcN = (cams) => { const c = outGz(cams, 'src', 'scdb', 'RS.json.gz'); return c ? c.count : 0; };
+    const run0 = FD.run;
+    // B15 a job of 8 Overpass tries of 5 min each (all fail): the set copied during the 2nd try is listed before the
+    // 3rd, read before the 4th (its listing the same 5 min later), inside the job; running on disk during the parse,
+    // gone after the step; the page says «файлы найдены (3)» while the set waits
+    {
+        const data = tmpDir(), cams = path.join(data, 'cams');
+        let B = null, srv = null;
+        const snaps = [], inRun = [];
+        const ovp = await fakeServer(async () => {
+            const sj = outJ(cams, 'status.json') || {}, f = (sj.files || {}).scdb || {};
+            srv.clock.now = B.clock.now;
+            const line = ((await page(srv)).text.match(/<p class="muted">SCDB: [^<]*<\/p>/) || [''])[0];
+            snaps.push({ n: srcN(cams), listed: f.listed, running: f.running || null, line, eu: !!(packOf(cams, 'europe') && packOf(cams, 'europe').d.meta.lic.some((l) => l[0] === 'scdb')) });
+            if (snaps.length === 2) copySet(cams, 12, 3);
+            B.clock.now += 300000;
+            return { status: 504, body: 'busy' };
+        });
+        writeIn(cams, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
+        B = await builder(cams, { endpoints: [ovp.base + '/api/interpreter'] });
+        srv = await receiver(data);
+        FD.run = async function () { const sj = outJ(cams, 'status.json') || {}; inRun.push({ job: sj.job && sj.job.key, running: ((sj.files || {}).scdb || {}).running || null }); return run0.apply(this, arguments); };
+        try { await B.c.pass(); } finally { FD.run = run0; }
+        const j = B.c.state.jobs['osm:RS'] || {};
+        const found3 = '<p class="muted">SCDB: файлы найдены (3), сборщик прочитает их в ближайшие минуты.</p>';
+        ok(snaps.length === 8 && snaps.slice(0, 3).every((x) => x.n === 0) && snaps.slice(3).every((x) => x.n === 12 && x.eu && !x.running) && snaps[2].listed === 3 && snaps[2].line === found3 &&
+            inRun.length === 1 && inRun[0].job === 'osm:RS' && /^[0-9a-f]{16}$/.test(String(inRun[0].running)) && j.fails === 1 && j.unfinished === 0,
+            '15 B15 SCDB (3 files, 12 rows) copied during the 2nd of 8 five-minute Overpass tries: «файлы найдены (3)» at the 3rd, read and in europe before the 4th (the job still running: before, only after the pass); running on disk during the parse, gone after its step; the job ends as usual',
+            JSON.stringify(snaps.map((x) => [x.n, x.listed, x.eu, x.line.slice(22, 60)])) + ' ' + JSON.stringify(inRun) + ' ' + JSON.stringify([j.fails, j.unfinished]));
+        await srv.close(); await B.c.close(); await ovp.close();
+    }
+    // B16 a pass of three 40-minute jobs (tier 3, one try each): the set copied during the first, listed while its request
+    // waits (the builder's 30 s timer: look), is read between the first and the second job (not inside the second: a
+    // crash there would count as its cut try); without that listing, after the second
+    for (const withLook of [true, false]) {
+        const data = tmpDir(), cams = path.join(data, 'cams');
+        let B = null;
+        const seen = [], inRun = [];
+        const ovp = await fakeServer(async (req, body) => {
+            seen.push([ccOfQuery(body), srcN(cams)]);
+            if (seen.length === 1) { copySet(cams, 9); if (withLook) await B.c.look(); }
+            B.clock.now += 40 * 60000;
+            return { status: 200, body: { elements: [AREA].concat(camNodes(2, 990000000 + seen.length * 10)) } };
+        });
+        writeIn(cams, 'settings.json', settingsFor(['AT', 'CZ', 'DK'], { sources: { rs_toll: false } }));
+        B = await builder(cams, { endpoints: [ovp.base + '/api/interpreter'] });
+        FD.run = async function () { const sj = outJ(cams, 'status.json') || {}; inRun.push(sj.job ? sj.job.key : null); return run0.apply(this, arguments); };
+        try { await B.c.pass(); } finally { FD.run = run0; }
+        const got = seen.map((x) => x[0] + ':' + x[1]).join(' ');
+        if (withLook) {
+            ok(got === 'AT:0 CZ:9 DK:9' && inRun.length === 1 && inRun[0] === null && B.c.state.files.scdb.state === 'ok',
+                '15 B16 SCDB copied during the 1st of three 40-minute jobs, listed while its request waits (look): read between the 1st and the 2nd job (no job running), in the cache before the 2nd job\'s request', got + ' ' + JSON.stringify(inRun));
+        } else {
+            ok(got === 'AT:0 CZ:0 DK:9' && inRun.length === 1 && inRun[0] === null,
+                '15 B16 ... with no listing during the request: seen between the 1st and the 2nd job, read between the 2nd and the 3rd (its listing the same 40 min later), not after the pass', got + ' ' + JSON.stringify(inRun));
+        }
+        await B.c.close(); await ovp.close();
+    }
+    // B19 a country in tiles (Sweden: four): the file step runs before a try while the job holds no tile's answer yet
+    // (the 2nd try of its 1st tile), never once a tile's answer is on the heap (the parse of a set beside it could
+    // exhaust the heap): a set copied during the 1st tile's good answer is read after the job, not before the 2nd tile
+    for (const firstFails of [true, false]) {
+        const data = tmpDir(), cams = path.join(data, 'cams');
+        let B = null, n = 0;
+        const seen = [], inRun = [];
+        const ovp = await fakeServer(async (req, body) => {
+            n++;
+            seen.push((tileOfQuery(body) ? 't' : 'w') + ':' + srcN(cams));
+            if (n === 1) { copySet(cams, 9); await B.c.look(); }
+            B.clock.now += 5 * 60000;
+            if (firstFails && n === 1) return { status: 504, body: 'busy' };
+            return { status: 200, body: { elements: [AREA].concat(camNodes(2, 993000000 + n * 10)) } };
+        });
+        writeIn(cams, 'settings.json', settingsFor(['SE'], { sources: { rs_toll: false } }));
+        B = await builder(cams, { endpoints: [ovp.base + '/api/interpreter'] });
+        FD.run = async function () { const sj = outJ(cams, 'status.json') || {}; inRun.push(sj.job ? sj.job.key + '#' + n : null); return run0.apply(this, arguments); };
+        try { await B.c.pass(); } finally { FD.run = run0; }
+        const got = seen.join(' '), tiles = (B.c.state.jobs['osm:SE'] || {}).tiles;
+        if (firstFails) {
+            ok(got === 't:0 t:9 t:9 t:9 t:9' && JSON.stringify(inRun) === JSON.stringify(['osm:SE#1']) && JSON.stringify(tiles) === JSON.stringify(['0', '1', '2', '3']),
+                '15 B19 Sweden in four tiles, its 1st tile\'s 1st try busy, a set copied during it: read before that tile\'s 2nd try (the job holds no tile yet), in the cache for all four tiles',
+                got + ' ' + JSON.stringify(inRun) + ' ' + JSON.stringify(tiles));
+        } else {
+            ok(got === 't:0 t:0 t:0 t:0' && JSON.stringify(inRun) === JSON.stringify([null]) && srcN(cams) === 9,
+                '15 B19 ... a set copied during the 1st tile\'s good answer: not read before the 2nd, 3rd or 4th tile (a tile\'s answer on the heap), read after the job',
+                got + ' ' + JSON.stringify(inRun) + ' ' + srcN(cams));
+        }
+        await B.c.close(); await ovp.close();
+    }
+    // B18 during a pass only a new set is read: a set in use is read again for the labels (OpenStreetMap moved by a
+    // tenth) at the start of the next pass only, once, as before tail F1 (not after each job of a long pass)
+    {
+        const cams = path.join(tmpDir(), 'cams');
+        copySet(cams, 6);
+        let n = 0, B = null, phase = 'pass 1';
+        const runs = [];
+        const ovp = await fakeServer(async () => { n++; B.clock.now += 40 * 60000; return { status: 200, body: { elements: [AREA].concat(camNodes(150, 991000000 + n * 1000)) } }; });
+        writeIn(cams, 'settings.json', settingsFor(['AT', 'CZ'], { sources: { rs_toll: false } }));
+        B = await builder(cams, { endpoints: [ovp.base + '/api/interpreter'] });
+        FD.run = async function () { runs.push([n, phase, B.c.state.job ? B.c.state.job.key : null]); return run0.apply(this, arguments); };
+        try {
+            await B.c.pass();
+            B.clock.now += 30000;
+            phase = 'pass 2';
+            await B.c.pass();
+        } finally { FD.run = run0; }
+        ok(n === 2 && JSON.stringify(runs) === JSON.stringify([[1, 'pass 1', null], [2, 'pass 2', null]]) && srcN(cams) === 6,
+            '15 B18 a set in use is not read again between the jobs when OpenStreetMap moved its labels (150 cameras a job): read once after the 1st job (new), again at the start of the next pass (the labels), never after the 2nd job',
+            JSON.stringify(runs) + ' ' + n);
+        await B.c.close(); await ovp.close();
+    }
+    // B17 a restart: the packs' lines of «Внимание» (a set refused over the car's cap, europe near it) are in the builder's
+    // status from its start, also in a status.json it writes before its first publish (here: a file run at the start),
+    // until that publish computes them again; what is not a set or a number is not taken
+    {
+        const data = tmpDir(), cams = path.join(data, 'cams');
+        copySet(cams, 6);
+        writeIn(cams, 'settings.json', settingsFor([]));
+        const list = await FD.listing(path.join(cams, 'in'), 'scdb');
+        fs.mkdirSync(path.join(cams, 'out'), { recursive: true });
+        const over = { pl: { bytes: 2200000, count: 61000 }, Europe: { bytes: 2300000, count: 1 }, hr: { bytes: 'many', count: 5 } };
+        fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify({ v: 1, jobs: {}, pub: {}, seed: '0123456789abcdef', files: { scdb: { seen: list.sig, seen_at: NOW0 - 3600000, listed: 1 } },
+            pack_over: over, big: { bytes: 1600000, count: 150000 } }));
+        const B = await builder(cams, {});
+        const srv = await receiver(data);
+        const atRun = [];
+        FD.run = async function () {
+            const sj = outJ(cams, 'status.json') || {};
+            srv.clock.now = B.clock.now;
+            const pg = (await page(srv)).text;
+            atRun.push({ over: sj.pack_over, big: sj.big, pl: /<li>Пакет pl не собран: новый — 2\s149 КБ, 61\s000 камер, больше предела \(2\s048 КБ\)\.<\/li>/.test(pg), near: /<li>Пакет europe: 1,5 МБ, 150\s000 камер — близко к пределу машины/.test(pg) });
+            return run0.apply(this, arguments);
+        };
+        try { await B.c.pass(); } finally { FD.run = run0; }
+        const a = atRun[0] || {}, after = { over: B.c.state.pack_over, big: B.c.state.big };
+        ok(atRun.length === 1 && JSON.stringify(a.over) === JSON.stringify({ pl: over.pl }) && a.big && a.big.count === 150000 && a.pl && a.near && after.over === null && after.big === null && srcN(cams) === 6,
+            '15 B17 a restart: pack_over and big from the last status.json in the builder\'s first writes (the page shows «Пакет pl не собран», «близко к пределу машины» from the start: tail F5), only sets and numbers; the first publish computes them again',
+            JSON.stringify([a, after]).slice(0, 400));
+        await srv.close(); await B.c.close();
+    }
 }
 
 /** World of B: synthetic OSM caches (labels) and SCDB files in data/cams, the builder and the receiver over them. */
@@ -2358,6 +3066,13 @@ async function checkFilesBuilder() {
     const srcF = (cc) => path.join(cams, 'out', 'src', 'scdb', cc + '.json.gz');
     await B.c.pass();
     const notYet = !fs.existsSync(srcF('RS'));
+    // F1b: after the first pass (the set listed, not settled yet) /cams says the files were found, with their count
+    const srv0 = await receiver(data);
+    srv0.clock.now = B.clock.now;
+    const pg0 = (await page(srv0)).text;
+    await srv0.close();
+    ok(notYet && outJ(cams, 'status.json').files.scdb.state === 'wait' && pg0.indexOf('<p class="muted">SCDB: файлы найдены (5), сборщик прочитает их в ближайшие минуты.</p>') >= 0 && pg0.indexOf('файлов нет') < 0,
+        '15 R1 the first pass after a start lists the set (not read yet): /cams says «SCDB: файлы найдены (5), сборщик прочитает их в ближайшие минуты», never «файлов нет» (tail F1b)', (pg0.match(/<p class="muted">SCDB: [^<]*/) || [''])[0]);
     await pass();
     const cRS = outGz(cams, 'src', 'scdb', 'RS.json.gz');
     const eu = packOf(cams, 'europe');
@@ -2442,12 +3157,25 @@ async function checkFilesBuilder() {
     ageTo(2);
     await pass(); await pass();
     // B6 switched off in «Источники»: no SCDB row, the files still listed
+    const belgradeDay = (ms) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Belgrade', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(ms)).replace(/\//g, '.');
+    const sLine = (pg) => (pg.match(/<p class="muted">SCDB: [^<]*<\/p>/) || [''])[0];
     writeIn(cams, 'settings.json', settingsFor([], { sources: { scdb: false } }));
+    srv.clock.now = B.clock.now;
+    const offNow = sLine((await page(srv)).text);
     await pass();
     const eOff = packOf(cams, 'europe').d;
     ok(eOff.n === 41 && !eOff.meta.lic.some((l) => l[0] === 'scdb') && st().files.scdb.state === 'off' && st().files.scdb.files === 5, '15 B6 SCDB off in «Источники»: no SCDB row in any pack; its files still listed', eOff.n + ' ' + st().files.scdb.state);
+    srv.clock.now = B.clock.now;
+    const offPg = (await page(srv)).text, offWant = '<p class="muted">SCDB: выключен (снята галочка «Вкл.»), файл от ' + belgradeDay(st().files.scdb.file_at) + '. Камер SCDB в пакетах нет.</p>';
     writeIn(cams, 'settings.json', settingsFor([]));
+    const onNow = sLine((await page(srv)).text);
     await pass(); await pass();
+    srv.clock.now = B.clock.now;
+    const onPg = sLine((await page(srv)).text);
+    ok(offNow === offWant && sLine(offPg) === offWant && offPg.indexOf('в базе 0') < 0 && onNow === '<p class="muted">SCDB: включён, сборщик возьмёт его файлы в ближайшие минуты.</p>' &&
+        /^<p class="muted">SCDB: файл от [^<]*, в базе [1-9]/.test(onPg),
+        '15 B6 /cams with SCDB off: «SCDB: выключен (снята галочка «Вкл.»), файл от …» from the save on (never «в базе 0 (совпали 0, новых 0)»: tail F2); ticked again: «включён …» until the builder has taken it, then its line',
+        [offNow, sLine(offPg), onNow, onPg].join(' | '));
     const backOn = packOf(cams, 'europe').d.n;
     // B7 a new file with under 70 % of a country's rows: held; «Принять новое» takes it
     fs.writeFileSync(path.join(pdir, 'SCDB_Speed_50.asc'), Array.from({ length: 10 }, (x, i) => asc(at(Math.floor(i / 6) * 1500, 500 + (i % 6) * 1500), i + 1)).join('\n'));
@@ -2753,11 +3481,14 @@ async function main() {
         checkCountries();
         await checkPack();
         checkOsm();
+        checkOsmTiles();
         await checkFeeds();
         checkMerge();
         await checkShrink();
         await checkNetwork();
+        await checkOverpassTails();
         await checkPublish();
+        await checkDayChecks();
         await checkApi();
         await checkPage();
         await checkWriters();
