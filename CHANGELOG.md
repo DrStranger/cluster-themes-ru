@@ -4,6 +4,36 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 18 2026
 
+- **Cat Clusters 0.35.0: a read-only Bluetooth check, to decide whether a RaceBox could ever be shown live.** The
+  RaceBox records by itself and its file is lined up with the car's trips on the server; showing it live on the
+  cluster would need the head unit to read it over BLE, next to wireless CarPlay on the same Broadcom chip. Before any
+  such step the app now finds out what the head unit runs, without touching it.
+  - **More › Checks › Developer details › Bluetooth** (a third tab, one screen for a photo): the verdict (the stack:
+    BlueZ, a kernel HCI without BlueZ, or BMW's own around `/usr/lib/wicome/libpal_bt.so`; whether a BLE central is
+    possible through BlueZ; whether Bluetooth sits on the same chip as the Wi-Fi), what BlueZ says (powered,
+    discovering, roles; devices known, paired and connected, counted, with their profiles: iAP2, HFP, A2DP...), the
+    controller (`hci0`, its bus, rfkill, links; maker and HCI version when debugfs is mounted), who maps
+    `libpal_bt.so`, who holds the UART, `/dev/rfkill` or a Bluetooth socket, the serial ports' traffic, the Wi-Fi chip
+    and CarPlay's P2P links, the BlueZ files and the wicome libraries. «Проверить снова» asks again; opening the tab
+    does too when the result is over 2 minutes old or from an earlier start. Its one-line verdict («BT: …») is also
+    under the helper's lines on «Проверки», and every line goes to the log once per result (`bt probe: …`).
+  - **The helper Cat Clusters CarPlay mirror 0.3.0** (Cat Clusters requires it, the Store updates it with the app; it
+    starts after the next head unit restart) does the probe as root, once 2.5 minutes after the head unit starts and on
+    request (`{"op":"bt"}` on its socket), and keeps the last one in `/var/opt/cat-clusters-mirror/bt-last.json`.
+    **Read only:** it reads `/proc` and `/sys` only (never a `/dev` node), lists three folders, and asks the system
+    D-Bus through its own small client (`tools/carplay-mirror/dbus_lite.js`) that can send only the bus daemon's own
+    questions (Hello, ListNames, ListActivatableNames, GetNameOwner, GetConnectionUnixProcessID) and
+    ObjectManager.GetManagedObjects, each with NO_AUTO_START; BlueZ is asked only when it already runs, by its unique
+    name, so nothing is ever started. No pairing, scanning, connecting, rfkill or hci tool; nothing written. No
+    address, device name, device path or key is kept, on the page, in the log or in the helper's files.
+  - «Что нового» 0.35: the tab and the photo to take (parked, with CarPlay connected); the notes keep 0.35, 0.34,
+    0.33 and 0.32.
+  - Checks: new `tools/bt_probe_check.js` (a fake head unit and a fake system bus: BlueZ on a UART beside Broadcom
+    Wi-Fi, a vendor stack with `org.bluez` only activatable, no bus, a silent or refusing bus, garbage; the members that
+    change something refused before encoding; nothing read outside `/proc` and `/sys`; nothing private in the result,
+    the journal line, the app's lines or log; `probe.js` 0.3.0 as a process), on the Mac and under node:8.16.2;
+    page_check's «Bluetooth» tab in every state; es2017_check reads the helper's files too.
+
 - **Receiver 0.32.0: the owner's bought camera files, read within minutes, the countries Overpass never gave, and a
   truthful «Камеры» after a restart.** The camera builder takes camera files the owner licensed (SCDB ASC) from
   `data/cams/in/paid/scdb/` on his own server, merges them with OpenStreetMap and the official lists, and publishes

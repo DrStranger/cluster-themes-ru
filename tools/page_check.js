@@ -97,6 +97,11 @@
  * both HUD sizes); the line gives way to the software path, a demo playing (the cameras' show too) and a fault, and
  * comes before the tasks; a page_news.js that does not load. A world that brings an earlier checks.json has read this
  * version's notes (makeWorld), unless it asks for the line (newsArmed).
+ * 0.35 (btViews): «Проверки › Подробности для разработчика › Bluetooth», the helper's Bluetooth probe (mirror_probe.js
+ * btState / btLines on a stand-in status and request socket): the third chip, the note in each state (read only, running,
+ * no result, the helper's error, helper 0.2.0, none), the 18 px lines above the bottom, «Проверить снова» asking
+ * {"op":"bt"}, the tab asking by itself for an old result or one of an earlier start, the log once per result, nothing
+ * shaped like an address; and the helper's «BT: …» line on «Проверки».
  *
  * It loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel and shared/hud are
  * apps/cat_clusters/panel and hud), like tools/hud_fit_check.js. Data goes to a temporary folder; nothing of the repo
@@ -938,6 +943,9 @@ const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
     'OpenStreetMap', 'ODbL', 'README', 'N',
     // 0.34, «Что нового»: BMW's own name of the button (the owner knows it so)
     'Auto Hold',
+    // 0.35, the helper's Bluetooth probe (Developer details' third tab): the standard's name, as BMW's menu writes it;
+    // the lap timer's name in «Что нового» 0.35
+    'Bluetooth', 'RaceBox',
 ]).sort((a, b) => b.length - a.length);
 /** The Latin left in s once the allowed names, units (°C, °F) and hex numbers (0x351) are taken out; '' when none. */
 function latinLeft(s) {
@@ -1160,7 +1168,8 @@ function mainChecks(w, s, state) {
 
 /** What the spec says a view shows (Russian words, checked on the Russian run). */
 const EXPECT = {
-    news: [/^ЧТО ДЕЛАТЬ$/, /^Эта страница: что нового после каждого обновления$/, /^«Ещё» › «Что нового»$/, /Эта страница всегда в «Ещё»/],
+    // 0.35: the newest notes, the Bluetooth check (its menu path ends in «Bluetooth», a Latin name on the page)
+    news: [/^ЧТО ДЕЛАТЬ$/, /^Проверка Bluetooth: можно ли будет показывать RaceBox на приборах вживую$/, /^«Ещё» › «Проверки» › «Подробности для разработчика» › «Bluetooth»$/, /Эта страница всегда в «Ещё»/],
     more: [/^Что нового$/, /Темы по режимам/, /Датчики в темах/, /Вид приборов/, /Вид HUD/, /HUD: положение/, /Предупреждения и лампы/, /G-метр/, /Машина и единицы/, /(^| )Демо( |$)/, /Самописец/, /Проверки/, /Все настройки списком/],
     p1: [/Менять тему с режимом езды/, /COMFORT/, /SPORT/, /ECO PRO/],
     p3: [/Шильдик/, /Карта в теме/, /Ночью темнее/, /Показывать наддув/, /Предупреждения BMW внутри темы/, /Не закрывать нижнюю полосу BMW/, /Праздничное оформление/],
@@ -1883,7 +1892,7 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.34.0', 'app.json: version 0.34.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.35.0', 'app.json: version 0.35.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
     const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js', 'page_recorder.js',
         'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js', 'woc_ctl.js', 'page_map.js',
@@ -3432,6 +3441,171 @@ async function sigDetails() {
  * (main.js gives the kit's store as it is): its values come from the copy, settings.json.torn keeps the torn bytes, and
  * «Общее» says "Settings: restored from settings.json.bak, copy of <UTC>: settings.json torn (N bytes)".
  */
+/* ---------------- 0.35: «Проверки › Подробности › Bluetooth» (the helper's Bluetooth probe) ---------------- */
+
+/** A result of the helper's probe (tools/carplay-mirror/bt_probe.js), as its status carries it: BlueZ on a UART. */
+function btResult(at) {
+    return {
+        v: 1, at, ms: 41, errors: [], trigger: 'start',
+        kernel: { release: '4.14.198-apl', modules: ['bluetooth', 'hci_uart', 'btbcm', 'bcmdhd'], protocols: ['L2CAP', 'HCI'], config: ['BT', 'BT_LE', 'BT_HCIUART_BCM'], procNet: ['hci', 'l2cap'], sockets: { hci: 2, l2cap: 3 } },
+        hci: { present: true, links: 2, debugfs: '/sys/kernel/debug', hosts: [{ name: 'hci0', bus: 'uart', where: 'dw-apb-uart.10/serial0/serial0-0', driver: 'hci_uart_bcm', rfkill: { type: 'bluetooth', name: 'hci0', state: '1', soft: '0', hard: '0' },
+            links: 2, uevent: 'DEVTYPE=host', dbg: { manufacturer: '15', hci_version: '9', hci_revision: '4096', features: '0: 0xbf 0xfe 0xcf 0xfe 0xdb 0xff 0x7b 0x87 LE: 0xff 0x49 0x01 0x00 0x00 0x00 0x00 0x00' } }] },
+        rfkill: [{ type: 'bluetooth', name: 'hci0', state: '1', soft: '0', hard: '0' }, { type: 'wlan', name: 'phy0', state: '1', soft: '0', hard: '0' }],
+        uart: [{ port: 'S2', uart: '16550A', tx: 4423411, rx: 9123441, flags: 'RTS|CTS|DTR|DSR' }], ttyDrivers: ['serial /dev/ttyS'],
+        wifi: [{ name: 'wlan0', driver: 'bcmdhd', bus: 'pci', id: '14e4:4359', oper: 'up' }, { name: 'p2p-wlan0-0', driver: 'bcmdhd', bus: 'pci', id: '14e4:4359', oper: 'up' }],
+        fw: { 'bcm/4359': ['4359b1.clm_blob', 'BCM4359C0.hcd', 'nvram.txt', 'rtecdc.bin'] }, wicome: ['libpal_bt.so', 'libpal_wifi.so'],
+        bluez: { bins: ['/usr/libexec/bluetooth/bluetoothd'], varLib: 1, conf: true, unit: true, activation: true },
+        procScan: { pids: 212, denied: 0, mapsRead: 180, found: 4 },
+        procs: [{ name: 'connhelper', pid: 707, exe: '/usr/bin/connhelper', libs: ['wicome/libpal_bt.so', 'wicome/libpal_wifi.so'], tty: [], dev: [], socks: { l2cap: 1 } },
+            { name: 'bluetoothd', pid: 512, exe: '/usr/libexec/bluetooth/bluetoothd', libs: [], tty: [], dev: ['rfkill'], socks: { hci: 2 } },
+            { name: 'btattach', pid: 800, exe: '/usr/bin/btattach', libs: [], tty: ['ttyS2'], dev: [], socks: {} }],
+        dbus: { socket: '/var/run/dbus/system_bus_socket', err: null, names: 61, wellKnown: ['org.bluez', 'org.freedesktop.DBus', 'org.freedesktop.systemd1'],
+            bt: [{ name: 'org.bluez', pid: 512, comm: 'bluetoothd' }],
+            bluez: { running: true, activatable: true, owner: { pid: 512, comm: 'bluetoothd' }, err: null,
+                adapters: [{ path: 'hci0', powered: true, discoverable: false, pairable: false, discovering: false, roles: ['central', 'peripheral'], uuids: 9, ifaces: ['GattManager1', 'LEAdvertisingManager1', 'Media1'] }],
+                devices: { known: 2, paired: 1, trusted: 1, connected: 1, connectedRandom: 0, connectedPublic: 1, profiles: ['iAP2', 'HFP', 'A2DP'], resolved: 1, gattServices: 0 } } },
+        verdict: { stack: 'bluez', central: 'bluez-dbus', sameChip: 'likely', bluezPid: 512, palBy: ['connhelper 707'], ttyBy: ['btattach ttyS2'], carplayP2p: ['p2p-wlan0-0'] },
+    };
+}
+
+/**
+ * 0.35: the third tab of «Подробности для разработчика», «Bluetooth» (page_checks.js btTab, mirror_probe.js btState /
+ * btLines), and the helper's line on «Проверки»: the chip, each state's note (read only; running; no result yet; helper
+ * 0.2.0; not installed; the helper's error), the probe's lines at 18 px above the bottom, «Проверить снова» (bt:retry)
+ * asking the helper {"op":"bt"} on its socket, the tab asking by itself for an old result and not for a fresh one,
+ * every result into the app's log once, nothing shaped like an address drawn or logged.
+ */
+async function btViews() {
+    const T = '0.35 Bluetooth';
+    const net = require('net');
+    const ST = process.env.MIRROR_STATUS, CTL = process.env.MIRROR_CTL;
+    const asked = [];
+    let answer = true;
+    try { fs.unlinkSync(CTL); } catch (e) { /* not there */ }
+    const srv = net.createServer((c) => {
+        let b = '';
+        c.setEncoding('utf8');
+        c.on('error', () => {});
+        c.on('data', (d) => {
+            b += d;
+            if (b.indexOf('\n') < 0) return;
+            try { asked.push(JSON.parse(b)); } catch (e) { asked.push(b); }
+            if (answer) c.end(JSON.stringify({ type: 'ok', op: 'bt', started: true }) + '\n'); else c.end(JSON.stringify({ type: 'error', op: 'bt', error: 'bt probe did not load: x' }) + '\n');
+        });
+    });
+    await new Promise((res) => srv.listen(CTL, res));
+    const realWait = (ms) => new Promise((res) => REAL.setTimeout(res, ms));
+    const put = (o) => fs.writeFileSync(ST, JSON.stringify(Object.assign({ version: '0.3.0', at: clock.now(), socket: true, grab: null, carplay: {}, bt: null, btBusy: null }, o)));
+    const gone = () => { try { fs.unlinkSync(ST); } catch (e) { /* gone */ } };
+    const addr = /([0-9a-f]{2}[:_-]){5}[0-9a-f]{2}/i;
+    const note = (s) => (s.texts.find((t) => !t.frame && t.size === 20 && t.y > 130 && t.y < 170 && t.x >= 290) || {}).s || '';
+    try {
+        put({ bt: btResult(clock.now() - 30000) });
+        let w = await makeWorld({ name: T + ' ru', lang: 'ru', hud: '480x240', files: { 'panel/checks.json': { onMigrated: 'x', mirrorDone: '2026-12-01T00:00:00Z' } } });
+        await clock.tick(1100);
+        let s = await open(w, 'p10');
+        checkFrame(s, { view: 'p10', state: 'bt line' });
+        ok(s.has(/^BT: BlueZ · hci0 uart links 2 · BLE bluez-dbus · \d+ s ago$/) && s.has(/^Helper 0\.3\.0/), T + ': «Проверки»: the helper\'s second line is the probe\'s verdict',
+            clip(s.all.filter((x) => /^(Helper|BT)/.test(x)).join(' / '), 200));
+        s = await open(w, 'details');
+        const bi = s.keys.indexOf('details:tab:bt');
+        ok(bi === 3 && s.label(bi) === 'Bluetooth' && s.targets[bi].y === 64 && s.keys.indexOf('bt:retry') < 0, T + ': a third chip «Bluetooth» after «Общее» and «Сигналы»; «Общее» first', s.keys.slice(0, 5).join(' '));
+        s = await pressKey(w, s, 'details:tab:bt');
+        await realWait(80);
+        s = await frame(w);
+        checkFrame(s, { view: 'details', state: 'bluetooth', dev: true });
+        ok(!asked.length, T + ': a result 30 s old: opening the tab asks nothing', JSON.stringify(asked));
+        ok(note(s) === 'Только чтение: без сопряжения, поиска и подключения. Сфотографируйте этот экран.' && s.has(/^BT probe \d+ s ago · start, 41 ms · helper 0\.3\.0$/) &&
+            s.has(/^Verdict: stack bluez · BLE central bluez-dbus · same chip as Wi-Fi: likely · CarPlay P2P up: p2p-wlan0-0$/) && s.has(/^BlueZ devices: 2 known, 1 paired, 1 connected/) && s.has(/^hci: hci0 uart /),
+            T + ': the note (read only, the photo), then the probe\'s lines: the time, the verdict, D-Bus, BlueZ, hci', note(s) + ' | ' + clip(linesOf(s).join(' / '), 300));
+        const ri = s.keys.indexOf('bt:retry');
+        ok(ri >= 0 && s.label(ri) === 'Проверить снова' && s.targets[ri].y === 64 && s.targets[ri].h >= 56 && s.targets[ri].x + s.targets[ri].w <= 1584 + 1,
+            T + ': «Проверить снова» (bt:retry) right of the chips', ri >= 0 ? JSON.stringify(s.targets[ri]) : s.keys.join(' '));
+        const t18 = s.texts.filter((t) => !t.frame && t.x >= 290 && t.size === 18);
+        ok(t18.length >= 12 && t18.every((t) => t.y <= s.bottom - 8 && t.y >= 170) && !(s.cuts > 0), T + ': the lines at 18 px, under the note, above the bottom, none cut',
+            t18.length + ' lines, ' + (t18.length ? Math.round(t18[0].y) + '..' + Math.round(t18[t18.length - 1].y) : '-') + ' (bottom ' + s.bottom + '), cuts ' + s.cuts);
+        // «Проверить снова»: the helper asked
+        s = await pressKey(w, s, 'bt:retry');
+        await realWait(120);
+        s = await frame(w);
+        ok(asked.length === 1 && asked[0] && asked[0].op === 'bt', T + ': «Проверить снова» asks the helper {"op":"bt"} on its socket', JSON.stringify(asked));
+        // the log: every line of the result once, nothing shaped like an address
+        const logged = w.logLines.filter((l) => / bt probe: /.test(l));
+        ok(logged.length >= 12 && logged.some((l) => /bt probe: Verdict: stack bluez/.test(l)) && new Set(logged).size === logged.length, T + ': every line of a result into the app\'s log, once',
+            logged.length + ' | ' + clip(logged.slice(0, 2).join(' / '), 200));
+        ok(!s.all.some((x) => addr.test(x)) && !w.logLines.some((x) => addr.test(x)), T + ': nothing shaped like an address drawn or logged');
+        // running: «Проверяю Bluetooth…» on the button, no target
+        put({ bt: btResult(clock.now() - 30000), btBusy: { since: clock.now(), trigger: 'app' } });
+        await clock.tick(1100);
+        s = await frame(w);
+        checkFrame(s, { view: 'details', state: 'bluetooth running', dev: true });
+        ok(s.keys.indexOf('bt:retry') < 0 && s.has('Проверяю Bluetooth…') && s.has(/ · running again…$/), T + ': running: «Проверяю Bluetooth…», the button off', s.keys.join(' '));
+        // an old result (10 min): opening the tab asks by itself
+        put({ bt: btResult(clock.now() - 600000) });
+        await clock.tick(1100);
+        s = await pressKey(w, await frame(w), 'details:tab:gen');
+        s = await pressKey(w, s, 'details:tab:bt');
+        await realWait(120);
+        ok(asked.length === 2 && asked[1].op === 'bt', T + ': a result 10 min old: opening the tab asks the helper by itself', JSON.stringify(asked));
+        // an earlier start's result: asked too
+        put({ bt: Object.assign(btResult(clock.now() - 5000), { old: true }) });
+        await clock.tick(1100);
+        s = await pressKey(w, await frame(w), 'details:tab:gen');
+        s = await pressKey(w, s, 'details:tab:bt');
+        await realWait(120);
+        s = await frame(w);
+        ok(asked.length === 3 && s.has(/^BT probe \d+ s ago \(an earlier start of the helper\)/), T + ': a result of an earlier start of the helper: said, and asked again', asked.length + ' | ' + clip(linesOf(s)[0] || '', 120));
+        // no result yet
+        put({ bt: null });
+        await clock.tick(1100);
+        s = await frame(w);
+        checkFrame(s, { view: 'details', state: 'bluetooth no result', dev: true });
+        ok(note(s) === 'Результата пока нет: помощник проверяет через 2,5 минуты после запуска ГУ' && s.keys.indexOf('bt:retry') >= 0 && !s.texts.some((t) => !t.frame && t.size === 18 && t.x >= 290),
+            T + ': no result yet: said, «Проверить снова» there, no lines', note(s));
+        // the helper refuses (its probe did not load): its words
+        answer = false;
+        s = await pressKey(w, s, 'bt:retry');
+        await realWait(120);
+        s = await frame(w);
+        checkFrame(s, { view: 'details', state: 'bluetooth helper error', dev: true });
+        ok(note(s) === 'Ошибка помощника: bt probe did not load: x', T + ': the helper refuses: «Ошибка помощника: …» with its words', note(s));
+        answer = true;
+        // helper 0.2.0 (no bt in its status)
+        fs.writeFileSync(ST, JSON.stringify({ version: '0.2.0', at: clock.now(), socket: true }));
+        w.page.btMsg = null;
+        await clock.tick(1100);
+        s = await frame(w);
+        checkFrame(s, { view: 'details', state: 'bluetooth helper 0.2.0', dev: true });
+        ok(note(s) === 'Для этой проверки нужен помощник 0.3.0: обновите Cat Clusters в Store' && s.keys.indexOf('bt:retry') < 0, T + ': helper 0.2.0: «нужен помощник 0.3.0», no button', note(s) + ' | ' + s.keys.join(' '));
+        // not installed
+        gone();
+        await clock.tick(1100);
+        s = await frame(w);
+        checkFrame(s, { view: 'details', state: 'bluetooth no helper', dev: true });
+        ok(/^Помощник не установлен/.test(note(s)) && s.keys.indexOf('bt:retry') < 0, T + ': no helper: «Помощник не установлен…», no button', note(s));
+        // the helper's socket gone: the error
+        put({ bt: btResult(clock.now() - 30000) });
+        await new Promise((res) => srv.close(res));
+        await clock.tick(1100);
+        s = await pressKey(w, await frame(w), 'bt:retry');
+        await realWait(120);
+        s = await frame(w);
+        ok(/^Ошибка помощника: (ENOENT|ECONNREFUSED)$/.test(note(s)), T + ': the helper\'s socket gone: «Ошибка помощника: ENOENT»', note(s));
+        // English
+        w = await makeWorld({ name: T + ' en', lang: 'en', hud: '800x480' });
+        await clock.tick(1100);
+        s = await open(w, 'details');
+        s = await pressKey(w, s, 'details:tab:bt');
+        await realWait(80);
+        s = await frame(w);
+        checkFrame(s, { view: 'details', state: 'bluetooth en', dev: true });
+        ok(note(s) === 'Read only: no pairing, scanning or connecting. Photograph this screen.' && s.has(/^Verdict: stack bluez/), T + ' (en): the note and the lines', note(s));
+    } catch (e) { fail(T, e.stack.split('\n').slice(0, 3).join(' | ')); } finally {
+        try { srv.close(); } catch (e) { /* closed */ }
+        gone();
+    }
+}
+
 async function settingsRestored() {
     const T = 'I2 settings restored (the kit\'s store)';
     const dir = fs.mkdtempSync(path.join(TMP, 'data', 'i2'));
@@ -4079,14 +4253,14 @@ async function newsChecks() {
         i18n.forceLanguage(lang);
         try { return NW.NEWS.map((n) => ({ v: n.v, head: n.head(), items: n.items(), todo: n.todo() })); } finally { i18n.forceLanguage('en'); }
     };
-    // N9a the notes: newest first, the newest is app.json's version, KEEP 4 (0.34, 0.33, 0.32, 0.31), each 1-5 lines and at most 2 to do
-    await sub('the notes newest first, the newest of app.json\'s version, KEEP 4 (0.34, 0.33, 0.32, 0.31; no 0.30), 1-5 lines and 0-2 to do each, in en and ru', (name) => {
+    // N9a the notes: newest first, the newest is app.json's version, KEEP 4 (0.35, 0.34, 0.33, 0.32), each 1-5 lines and at most 2 to do
+    await sub('the notes newest first, the newest of app.json\'s version, KEEP 4 (0.35, 0.34, 0.33, 0.32; no 0.31), 1-5 lines and 0-2 to do each, in en and ru', (name) => {
         const bad = [];
         NW.NEWS.forEach((n, i) => { if (i && NW.cmp(NW.NEWS[i - 1].v, n.v) <= 0) bad.push('order ' + NW.NEWS[i - 1].v + ' ' + n.v); });
         const mm = (v) => String(v).split('.').slice(0, 2).join('.');
         if (mm(latest) !== mm(APP_JSON.version)) bad.push('newest ' + latest + ' for app.json ' + APP_JSON.version);
         if (NW.KEEP !== 4 || NW.NEWS.length > NW.KEEP) bad.push(NW.NEWS.length + ' versions, KEEP ' + NW.KEEP + ' (4: this one and the 3 before it)');
-        if (J(NW.NEWS.map((n) => n.v)) !== J(['0.34', '0.33', '0.32', '0.31'])) bad.push('the versions ' + NW.NEWS.map((n) => n.v).join(' ') + ' (0.34 0.33 0.32 0.31)');
+        if (J(NW.NEWS.map((n) => n.v)) !== J(['0.35', '0.34', '0.33', '0.32'])) bad.push('the versions ' + NW.NEWS.map((n) => n.v).join(' ') + ' (0.35 0.34 0.33 0.32)');
         ['ru', 'en'].forEach((lang) => {
             notesIn(lang).forEach((n) => {
                 if (!(n.items.length >= 1 && n.items.length <= 5)) bad.push(lang + ' ' + n.v + ' ' + n.items.length + ' lines');
@@ -4430,6 +4604,7 @@ async function main() {
         try { await mapViews(lang); } catch (e) { fail('0.32 «Карта» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
     }
     try { await sigDetails(); } catch (e) { fail('0.31.0 developer details', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await btViews(); } catch (e) { fail('0.35 Bluetooth', e.stack.split('\n').slice(0, 3).join(' | ')); }
     for (const lang of ['ru', 'en']) {
         try { await camsViews(lang); } catch (e) { fail('0.33.0 «Камеры» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
     }

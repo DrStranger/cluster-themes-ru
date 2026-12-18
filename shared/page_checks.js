@@ -15,8 +15,8 @@
  *   Calibration: the test pictures (grid, map window; grid, HUD window) on either display. Turning one on keeps the
  *      display's own theme keys in checks.json; "Remove calibration" puts them back, and so does leaving it on the page
  *      another way (the arrows, the gallery, the switch, page.js uncal()).
- *   Developer details: two tabs (0.31.0; chips at y 64, keys details:tab:gen and details:tab:sig, «Общее» first each
- *      time the view opens).
+ *   Developer details: three tabs (0.31.0; chips at y 64, keys details:tab:gen, details:tab:sig and, 0.35,
+ *      details:tab:bt; «Общее» first each time the view opens).
  *      General: the engines' status lines, the drive mode check, the warnings' and media checks, the map, the HUD's
  *      pixels and hello, the car's clock (car_clock.js diag), the trip recorder's line (page_recorder.js devLine), the
  *      signal probe's line (sig_probe.js diag: rows seen, Light and VSM), the 0-100 timer's (hud.runs.diag(), when the
@@ -29,6 +29,12 @@
  *      waits, and «Проверить снова» (key sig:retry) removes the breaker for the next start. Drawn again every second
  *      while the tab is open (a timer, as the mirror test's), and when the probe says so (onChange).
  *      18 px, Latin is fine here; never the recorder's key or a position (the probe's rows carry neither).
+ *      Bluetooth (0.35): the helper's Bluetooth probe (helper 0.3.0, read only; mirror_probe.js btState / btLines): a
+ *      note in the page's words (read only, take a photo; or what is missing: the helper, its update, a result), then
+ *      the probe's lines at 18 px (Latin, as the helper's), cut at the bottom; «Проверить снова» (key bt:retry, right
+ *      of the chips) asks the helper for a fresh probe, and so does opening the tab when the result is missing, from
+ *      an earlier start or over 2 minutes old. Drawn again every second while the tab is open. Every result goes into
+ *      the app's log once (btLog), here and on Checks, whose helper lines carry its one-line verdict («BT: …»).
  * Plain Node 8 (the car's 8.16.2).
  */
 const PT = require('./page_text');
@@ -38,6 +44,7 @@ const L = PT.L;
 const X = 292, X1 = 1584, BW = X1 - X;
 const C = { text: '#eef2f8', dim: '#8a96a8', label: '#7d899c', blueHi: '#5aa2ff', amber: '#f0a830', live: '#7fd3a0', dev: '#9aa6b8' };
 const MIRROR_MS = 180000;
+const BT_STALE_MS = 120000;
 
 /** The HUD probe, made once (it listens on the HUD engine's connection). */
 function probeOf(p) {
@@ -109,8 +116,12 @@ function mirrorBlock(p, cv, x, w) {
     y = by + 92;
     const out = [];
     (there ? mp.lines() : []).forEach((s) => p.wrap(cv, s, 18, w).forEach((t, k) => out.push(k ? '  ' + t : t)));
-    out.slice(0, 6).forEach((s, i) => p.tx(cv, s, x, y + i * 22, 18, C.label, { maxW: w, min: 18 }));
-    if (!p.status.get('mirrorDone') && !p.status.get('mirrorNoRemind') && m.s) {
+    // six lines over "Do not remind me"; without it (0.35: the Bluetooth line came in) as many as fit over the bottom row
+    const remind = !p.status.get('mirrorDone') && !p.status.get('mirrorNoRemind') && m.s;
+    const rows = remind ? 6 : Math.max(6, Math.min(8, Math.floor((484 - 8 - 18 - y) / 22) + 1));
+    out.slice(0, rows).forEach((s, i) => p.tx(cv, s, x, y + i * 22, 18, C.label, { maxW: w, min: 18 }));
+    if (there && mp.btLog) mp.btLog(p.ctx.log);
+    if (remind) {
         p.button(cv, x, 420, 260, 56, L('Do not remind me'), () => p.status.mark('mirrorNoRemind'), 'mirror:noremind', { size: 22 });
     }
     if (m.busy && !p._mirrorTimer) p._mirrorTimer = setTimeout(() => { p._mirrorTimer = null; p.kick(); }, 1000);
@@ -283,13 +294,15 @@ const details = {
         }
     },
     draw(p, cv, v, bottom) {
-        // the two tabs (0.31.0): «Общее», these lines from y 136 down; «Сигналы», signalsTab
-        const tab = v.tab === 'sig' ? 'sig' : 'gen';
+        // the tabs (0.31.0): «Общее», these lines from y 136 down; «Сигналы», signalsTab; 0.35 «Bluetooth», btTab
+        const tab = v.tab === 'sig' ? 'sig' : v.tab === 'bt' ? 'bt' : 'gen';
         p.chips(cv, X, 64, [
             { text: L('General'), on: tab === 'gen', run: () => { v.tab = 'gen'; p.kick(); }, key: 'details:tab:gen' },
             { text: L('Signals'), on: tab === 'sig', run: () => { v.tab = 'sig'; p.kick(); }, key: 'details:tab:sig' },
+            { text: L('Bluetooth'), on: tab === 'bt', run: () => { v.tab = 'bt'; btOpened(p); p.kick(); }, key: 'details:tab:bt' },
         ]);
         if (tab === 'sig') { signalsTab(p, cv, bottom); return; }
+        if (tab === 'bt') { btTab(p, cv, bottom); return; }
         const lines = [];
         let i18n = null;
         try { i18n = require('./kit/i18n'); } catch (e) { i18n = null; }
@@ -452,6 +465,53 @@ function signalsTab(p, cv, bottom) {
     }
     // drawn again every second while the tab is open
     if (!p._sigTimer) p._sigTimer = setTimeout(() => { p._sigTimer = null; p.kick(); }, 1000);
+}
+
+/* ---------------- Developer details, «Bluetooth» (the helper's Bluetooth probe, read only) ---------------- */
+
+/** The helper asked for a fresh probe; its answer kept a minute (p.btMsg: asking, sent, error). */
+function btAsk(p) {
+    const mp = mirrorMod();
+    if (!mp) return;
+    p.btMsg = { key: 'asking', at: Date.now() };
+    mp.request({ op: 'bt' }, (err) => {
+        p.btMsg = err ? { key: 'error', arg: err.message, at: Date.now() } : { key: 'sent', at: Date.now() };
+        p.kick();
+    });
+}
+/** The tab opened: a fresh probe when there is none, it is from an earlier start of the helper, or it is old. */
+function btOpened(p) {
+    const mp = mirrorMod();
+    const st = mp && mp.btState ? mp.btState() : null;
+    if (!st || st.helper !== 'ok' || st.busy) return;
+    if (!st.r || st.old || Date.now() - st.r.at > BT_STALE_MS) btAsk(p);
+}
+function btTab(p, cv, bottom) {
+    const mp = mirrorMod();
+    let st = { helper: 'missing', busy: false, r: null };
+    try { if (mp && mp.btState) st = mp.btState(); } catch (e) { st = { helper: 'unreadable', err: e.message, busy: false, r: null }; }
+    if (mp && mp.btLog) mp.btLog(p.ctx.log);
+    const msg = p.btMsg && Date.now() - p.btMsg.at < 60000 ? p.btMsg : null;
+    const asking = !!(msg && msg.key === 'asking');
+    p.button(cv, X1 - 320, 64, 320, 56, st.busy || asking ? L('Checking Bluetooth…') : L('Try again'), () => { btAsk(p); p.kick(); }, 'bt:retry',
+        { size: 22, disabled: st.helper !== 'ok' || st.busy || asking });
+    // the note: what is missing first, else read only and the photo
+    let note, col = C.amber;
+    if (st.helper === 'missing') note = L('Helper not installed: Store › Cat Clusters CarPlay mirror, then restart');
+    else if (st.helper === 'old') note = L('This check needs the helper {0}: update Cat Clusters in the Store', mp.BT_HELPER);
+    else if (st.helper === 'unreadable') note = L('Helper error: {0}', 'status ' + (st.err || '?'));
+    else if (msg && msg.key === 'error') note = L('Helper error: {0}', msg.arg);
+    else if (!st.r) { note = st.busy || asking ? L('Checking Bluetooth…') : L('No result yet: the helper checks 2.5 minutes after the head unit starts'); col = C.text; }
+    else { note = L('Read only: no pairing, scanning or connecting. Photograph this screen.'); col = C.dim; }
+    p.tx(cv, note, X, 150, 20, col, { maxW: BW });
+    // the probe's lines, 18 px, as many as fit (the order is the one that matters: btLines)
+    const out = [];
+    let lines = [];
+    try { lines = mp && mp.btLines ? mp.btLines(st) : []; } catch (e) { lines = ['BT lines: ' + e.message]; }
+    lines.forEach((s) => p.wrap(cv, s, 18, BW).forEach((t, k) => out.push(k ? '    ' + t : t)));
+    let y = 182;
+    out.forEach((s) => { if (y > bottom - 8) return; p.tx(cv, s, X, y, 18, C.dev, { maxW: BW, min: 18 }); y += 23; });
+    if (!p._btTimer) p._btTimer = setTimeout(() => { p._btTimer = null; p.kick(); }, 1000);
 }
 
 /* ---------------- More's tiles 10-11 ---------------- */

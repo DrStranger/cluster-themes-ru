@@ -450,6 +450,19 @@ const RU = {
     'Signals': 'Сигналы',
     'Try again': 'Проверить снова',
     'Tried again at the next start': 'Проверю при следующем запуске',
+    // the developer details' third tab (0.35): the helper's Bluetooth probe, read only (mirror_probe.js btLines); its
+    // lines stay Latin, as the helper's are
+    'Bluetooth': 'Bluetooth',
+    'Read only: no pairing, scanning or connecting. Photograph this screen.': 'Только чтение: без сопряжения, поиска и подключения. Сфотографируйте этот экран.',
+    'This check needs the helper {0}: update Cat Clusters in the Store': 'Для этой проверки нужен помощник {0}: обновите Cat Clusters в Store',
+    'Checking Bluetooth…': 'Проверяю Bluetooth…',
+    'No result yet: the helper checks 2.5 minutes after the head unit starts': 'Результата пока нет: помощник проверяет через 2,5 минуты после запуска ГУ',
+    // «Что нового» 0.35 (page_news.js)
+    'a Bluetooth check for a live RaceBox': 'проверка Bluetooth для RaceBox вживую',
+    'A Bluetooth check: could a RaceBox be shown live on the cluster one day': 'Проверка Bluetooth: можно ли будет показывать RaceBox на приборах вживую',
+    'Read only: it pairs, searches and connects nothing, CarPlay is not touched': 'Только чтение: ничего не сопрягает, не ищет и не подключает, CarPlay не трогает',
+    'By itself: 2.5 minutes after the start and when the tab opens': 'Сама: через 2,5 минуты после запуска и при открытии вкладки',
+    'Parked, with CarPlay connected, take a photo of:': 'На стоянке, с подключённым CarPlay, сфотографируйте:',
     'The signal probe did not start (see the log)': 'Проба сигналов не запустилась (см. журнал)',
     'Hung: engine values, navigation and warnings wait for a restart': 'Зависло: блоки мотора, навигация и предупреждения ждут перезапуска',
     'not in the car': 'нет в машине',

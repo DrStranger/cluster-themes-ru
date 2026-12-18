@@ -2,10 +2,10 @@
   "id": "cat_clusters",
   "title": "Cat Clusters",
   "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track (a G-ball in SPORT), Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Auto, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Speed cameras on the cluster and the HUD from a database of camera places, off where the law bans them: the Balkans built in (not Bosnia or North Macedonia), Europe from your own server. Maps on cluster's map set from here: where it shows, the HUD map (or only with a route), a lost map brought back. After each update the page says in plain words what changed and what to do. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "requires": {
     "cluster-render": "0.8.2",
-    "cat-clusters-mirror": "0.2.0"
+    "cat-clusters-mirror": "0.3.0"
   },
   "vendor": "custom",
   "loggingId": "OACC",

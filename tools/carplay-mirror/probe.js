@@ -9,10 +9,15 @@
  *  - grab: BMW's winston-grabber under this unit (a JPEG, a raw frame, does --geometry scale), and on request from the
  *    theme a 60 s + 30 s raw stream: frames/s, CPU of the grabber, node and winston, temperature (grab.js);
  *  - carplay: CarPlayManager's screen state (PROJECTED / NATIVE) and route guidance over SOME/IP, and HMIContext's
- *    graphical context where a description of it is on the unit (someip_child.js, a child process).
+ *    graphical context where a description of it is on the unit (someip_child.js, a child process);
+ *  - bt (0.3.0): the Bluetooth probe, read only (bt_probe.js): the stack, the controller and its links, who holds it,
+ *    whether a BLE central could live here beside CarPlay. Once 150 s after the head unit starts, and on request; the
+ *    result in the status (bt), in /var/opt/<id>/bt-last.json and as one line in the journal. Shown under
+ *    More › Checks › Developer details › Bluetooth.
  * Status: /run/<id>/status.json (0644), written atomically; the last full probe also in /var/opt/<id>/probe-last.json.
  * Requests from the theme: one JSON line on /run/<id>/ctl.sock (0660, the theme's group): {"op":"status"},
- * {"op":"probe"} (the grabber checks with the streams, about 3 minutes, one at a time), {"op":"grab"} (without).
+ * {"op":"probe"} (the grabber checks with the streams, about 3 minutes, one at a time), {"op":"grab"} (without),
+ * {"op":"bt"} (the Bluetooth probe again: a few seconds; a result under 10 s old is kept).
  * The process never exits by itself (a stopped service off the head unit's list restarts the head unit): failures go
  * into the status. Node 8.16.2: no ?. ?? or catch without a binding.
  */
@@ -23,7 +28,7 @@ const cp = require('child_process');
 const grab = require('./grab');
 
 const ID = 'cat-clusters-mirror';
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const RUN = process.env.MIRROR_RUN || '/run/' + ID;
 const VAR = process.env.MIRROR_VAR || '/var/opt/' + ID;
 const STATUS = path.join(RUN, 'status.json');
@@ -31,6 +36,11 @@ const CTL = path.join(RUN, 'ctl.sock');
 const SCRATCH = path.join(RUN, 'scratch');
 const OAP = process.env.MIRROR_OAP_DIR || '/var/opt/public/oap';
 const QUICK_AFTER_UPTIME_S = +(process.env.MIRROR_QUICK_AFTER || 120);   // the quick grabber check, once, this long after boot
+const BT_AFTER_UPTIME_S = +(process.env.MIRROR_BT_AFTER || 150);         // the Bluetooth probe, once, this long after boot (CarPlay up by then)
+const BT_FRESH_MS = 10000;
+// the Bluetooth probe, loaded with care: the helper runs on without it
+let btProbe = null, btLoadErr = null;
+try { btProbe = require('./bt_probe'); } catch (e) { btProbe = null; btLoadErr = String((e && e.message) || e).slice(0, 120); }
 
 const mono = () => { const t = process.hrtime(); return Math.round(t[0] + t[1] / 1e9); };
 const cut = (s, n) => String(s === undefined || s === null ? '' : s).slice(0, n);
@@ -54,7 +64,7 @@ const S = {
     schema: 1, tool: ID, version: VERSION, pid: process.pid, startedAt: Date.now(), at: 0, seq: 0,
     busy: null, grab: null, carplay: { lib: null, desc: {}, avail: {}, screen: null, screenN: {}, screenRaw: null, guidance: null,
         guidanceSeq: '', ctx: null, ctxSeen: [], log: [], errors: [], childRestarts: 0, step: null },
-    errors: [], last: null, socket: null,
+    errors: [], last: null, socket: null, bt: null, btBusy: null,
 };
 const err = (where, e) => { S.errors.push(cut(new Date().toTimeString().slice(0, 8) + ' ' + where + ': ' + ((e && e.message) || e), 200)); if (S.errors.length > 8) S.errors.shift(); log('error ' + where + ': ' + ((e && e.stack) || e)); dirty(); };
 
@@ -67,6 +77,7 @@ function writeStatus() {
     try {
         let json = JSON.stringify(S);
         if (json.length > 64000) { const c = JSON.parse(json); if (c.grab) { delete c.grab.strings; delete c.grab.help; } json = JSON.stringify(c); }
+        if (json.length > 64000) { const c = JSON.parse(json); if (c.bt) { delete c.bt.procs; if (c.bt.dbus) delete c.bt.dbus.wellKnown; c.bt.cut = true; } json = JSON.stringify(c); }
         fs.writeFileSync(STATUS + '.tmp', json, { mode: 0o644 });
         fs.renameSync(STATUS + '.tmp', STATUS);
     } catch (e) { log('status write: ' + e.message); }
@@ -90,6 +101,23 @@ function runGrab(streams, why) {
             try { fs.writeFileSync(path.join(VAR, 'probe-last.json'), JSON.stringify(S.last), { mode: 0o644 }); } catch (e) { log('probe-last: ' + e.message); }
         }
         log('grabber check done: ' + r.state);
+        dirty();
+    });
+    return true;
+}
+
+/* ---------------- the Bluetooth probe (read only, bt_probe.js) ---------------- */
+
+/** One Bluetooth probe (trigger 'start' or 'app'): false when one runs, or the module did not load. */
+function runBt(trigger) {
+    if (S.btBusy || !btProbe) return false;
+    S.btBusy = { since: Date.now(), trigger };
+    dirty();
+    btProbe.run({}, (r) => {
+        r.trigger = trigger;
+        S.bt = r; S.btBusy = null;
+        try { fs.writeFileSync(path.join(VAR, 'bt-last.json'), JSON.stringify(r), { mode: 0o644 }); } catch (e) { log('bt-last: ' + e.message); }
+        log(btProbe.summary(r));
         dirty();
     });
     return true;
@@ -216,6 +244,13 @@ function listen() {
 function answer(q) {
     if (!q || typeof q.op !== 'string') return { type: 'error', error: 'bad request' };
     if (q.op === 'status') return { type: 'ok', op: 'status', busy: S.busy, version: VERSION };
+    if (q.op === 'bt') {
+        if (!btProbe) return { type: 'error', op: 'bt', error: 'bt probe did not load: ' + (btLoadErr || '?') };
+        if (S.btBusy) return { type: 'ok', op: 'bt', started: false, why: 'running' };
+        if (S.bt && Date.now() - S.bt.at < BT_FRESH_MS) return { type: 'ok', op: 'bt', started: false, why: 'fresh' };
+        runBt('app');
+        return { type: 'ok', op: 'bt', started: true };
+    }
     if (q.op === 'probe' || q.op === 'grab') {
         if (S.busy) return { type: 'error', op: q.op, error: 'busy: ' + S.busy.op + ' ' + (S.busy.step || '') };
         runGrab(q.op === 'probe', 'asked by the theme');
@@ -246,6 +281,9 @@ function main() {
     try { fs.mkdirSync(SCRATCH, 0o700); } catch (e) { /* there */ }
     try { fs.mkdirSync(VAR, 0o755); } catch (e) { /* there */ }
     try { S.last = JSON.parse(readText(path.join(VAR, 'probe-last.json'), 262144)); } catch (e) { S.last = null; }
+    // the last Bluetooth probe (of an earlier start) until this start's own
+    try { const b = JSON.parse(readText(path.join(VAR, 'bt-last.json'), 262144)); S.bt = b && typeof b === 'object' && b.v ? Object.assign(b, { old: true }) : null; } catch (e) { S.bt = null; }
+    if (!btProbe) err('bt probe', 'did not load: ' + btLoadErr);
     writeStatus();
     listen();
     // the first 10 s quiet (an update watches the service that long); SOME/IP after that, the quick grabber check once
@@ -253,6 +291,8 @@ function main() {
     setTimeout(startChild, 10000);
     const quick = () => { if (uptime() >= QUICK_AFTER_UPTIME_S) runGrab(false, 'at start'); else setTimeout(quick, 10000); };
     setTimeout(quick, 12000);
+    const bt = () => { if (uptime() >= BT_AFTER_UPTIME_S) runBt('start'); else setTimeout(bt, 10000); };
+    setTimeout(bt, 15000);
     log(ID + ' ' + VERSION + ' started');
 }
 main();

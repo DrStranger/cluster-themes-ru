@@ -8,7 +8,8 @@
  * What it reads (unless files are given): every file app.json "shared" lists (shared/), every kit/runtime/*.js, and
  * apps/cat_clusters/main.js; then the car-side checks that are meant to run under node:8.16.2 too (tools/rec_check.js,
  * tools/upload_check.js, tools/rec_e2e_check.js, tools/lib/test_pki.js; 0.31.0: tools/runs_check.js, tools/sig_check.js,
- * kit/tools/test_settings.js; 0.32: tools/map_check.js; 0.33: tools/cams_car_check.js, tools/cams_show_check.js; 0.34: tools/gball_check.js, tools/hud_auto_check.js). The receiver (server/) is Node 24 and not read, but for shared/rec_format.js, which both
+ * kit/tools/test_settings.js; 0.32: tools/map_check.js; 0.33: tools/cams_car_check.js, tools/cams_show_check.js; 0.34: tools/gball_check.js, tools/hud_auto_check.js;
+ * 0.35: tools/bt_probe_check.js), and the root helper's files (tools/carplay-mirror, its component.json list). The receiver (server/) is Node 24 and not read, but for shared/rec_format.js, which both
  * run.
  *
  * Per file:
@@ -476,7 +477,14 @@ function carFiles() {
 }
 const TESTS = ['tools/rec_check.js', 'tools/upload_check.js', 'tools/rec_e2e_check.js', 'tools/lib/test_pki.js', 'tools/es2017_check.js',
     'tools/runs_check.js', 'tools/sig_check.js', 'kit/tools/test_settings.js', 'tools/map_check.js', 'tools/cams_car_check.js', 'tools/cams_show_check.js',
-    'tools/gball_check.js', 'tools/hud_auto_check.js'].map((f) => path.join(ROOT, f));
+    'tools/gball_check.js', 'tools/hud_auto_check.js', 'tools/bt_probe_check.js'].map((f) => path.join(ROOT, f));
+/** 0.35: the root helper's files (Store tool cat-clusters-mirror, run by the car's /usr/bin/node): its component.json list. */
+function helperFiles() {
+    const dir = path.join(ROOT, 'tools', 'carplay-mirror');
+    let c = null;
+    try { c = JSON.parse(fs.readFileSync(path.join(dir, 'component.json'), 'utf8')); } catch (e) { return []; }
+    return (c.files || []).map((f) => f.from).filter((f) => /\.js$/.test(f)).map((f) => path.join(dir, f));
+}
 
 let acorn = null;
 if (process.env.ACORN) {
@@ -554,6 +562,9 @@ function main() {
         checkFiles('the car\'s files', car, true);
         requiresShipped();
         checkFiles('the car-side checks (meant for node:8.16.2 too)', TESTS.filter((f) => fs.existsSync(f)), false);
+        const helper = helperFiles();
+        ok(helper.length >= 6, 'the root helper\'s files (tools/carplay-mirror/component.json): ' + helper.length);
+        checkFiles('the root helper\'s files', helper, true);
     }
     console.log('\n' + passed + ' ok, ' + failed + ' failed');
     process.exit(failed ? 1 : 0);

@@ -3,7 +3,7 @@
  * page_news.js - «Что нового» (What's new, 0.34): after an update the page says in plain words what changed, where it
  * is, and what to do. page.js loads this file with care (a broken file never stops the page: then no line, no button).
  *
- *   NEWS                 the notes, newest first: { v: '0.34', head(), items() -> [[what, where]], todo() -> [line] };
+ *   NEWS                 the notes, newest first: { v: '0.35', head(), items() -> [[what, where]], todo() -> [line] };
  *                        every text through page_text.js L() (English keys, Russian in page_text.js RU), worked out when
  *                        drawn (the page language can change on the fly). where: a place, or a menu path(...) of the
  *                        page's own keys, so a name in the notes is the name on the screen. KEEP of them shown.
@@ -48,6 +48,18 @@ function menu() {
 
 const NEWS = [
     {
+        v: '0.35',
+        head: () => L('a Bluetooth check for a live RaceBox'),
+        items: () => [
+            [L('A Bluetooth check: could a RaceBox be shown live on the cluster one day'), menu('More', 'Checks', 'Developer details', 'Bluetooth')],
+            [L('Read only: it pairs, searches and connects nothing, CarPlay is not touched'), L('By itself: 2.5 minutes after the start and when the tab opens')],
+        ],
+        todo: () => [
+            L('Parked, with CarPlay connected, take a photo of:'),
+            menu('More', 'Checks', 'Developer details', 'Bluetooth'),
+        ],
+    },
+    {
         v: '0.34',
         head: () => L('G-ball in SPORT, the {0} HUD layout', PT.themeName('hud', 'auto')),
         items: () => [
@@ -91,17 +103,6 @@ const NEWS = [
             L('The HUD map is gone: parked, in P, {0}', menu('Map', 'Restore the HUD map', 'Restart')),
             L('Did not come back: switch the car off and on.'),
         ],
-    },
-    {
-        v: '0.31',
-        head: () => L('0-100 and 80-120 by themselves'),
-        items: () => [
-            [L('0-100 and 80-120 are timed by themselves on every drive, no buttons'), L('On the cluster: a card for 6 seconds after the run')],
-            [L('The card has the time and the best for the mode: SPORT, COMFORT, ECO PRO'), L('Shown while this is on: {0}', menu('More', 'Cluster look', 'BMW warnings inside the theme'))],
-            [L('A signal probe: what the car really sends (for the developer)'), menu('More', 'Checks', 'Developer details', 'Signals')],
-            [L('The settings are not lost when a write is cut short'), L('By itself: a spare copy is kept')],
-        ],
-        todo: () => [L('Nothing to do: the runs are timed by themselves.')],
     },
 ];
 

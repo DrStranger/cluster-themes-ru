@@ -13,10 +13,26 @@ it checks on the car what the mirror needs and shows the results on the **Map** 
   `projectedGuidanceActive` over SOME/IP, read only; HMIContext's graphical context where a description of it is on
   the unit. Switch between CarPlay and BMW's menu a few times, then photograph the Map tab.
 
+- **Bluetooth probe** (`bt_probe.js`, 0.3.0, **read only**): which Bluetooth stack the head unit runs and whether a
+  BLE central (for a RaceBox) could live beside CarPlay. It reads `/proc` and `/sys` only (processes and the libraries
+  they map, e.g. `/usr/lib/wicome/libpal_bt.so`; who holds a UART, `/dev/rfkill` or a Bluetooth socket;
+  `/sys/class/bluetooth/hci*` and its links; rfkill; the serial ports' traffic; the Wi-Fi chip; debugfs `manufacturer`,
+  `hci_version`, `features` when mounted), lists `/lib/firmware/bcm/4359`, `/usr/lib/wicome` and counts
+  `/var/lib/bluetooth`, and asks the system D-Bus through `dbus_lite.js`: `ListNames`, `ListActivatableNames`,
+  `GetNameOwner`, `GetConnectionUnixProcessID` and, only when BlueZ already runs, `GetManagedObjects` on BlueZ's unique
+  name (counts and flags kept: powered, discovering, roles, devices known / paired / connected, their profiles). Every
+  call carries NO_AUTO_START and `dbus_lite.js` refuses any other member, so nothing is started, paired, scanned,
+  connected or written. No address, device name, device path or key is kept. It runs once 150 s after the head unit
+  starts and on request (**Проверить снова**); the result is in the status (`bt`), in
+  `/var/opt/cat-clusters-mirror/bt-last.json` and one line in the journal. In the app: **Ещё › Проверки ›
+  Подробности для разработчика › Bluetooth** (a photo of it), its one-line verdict under the helper's lines on
+  **Проверки**, every line in the app's log.
+
 Status: `/run/cat-clusters-mirror/status.json`; the last full test also in
 `/var/opt/cat-clusters-mirror/probe-last.json`. Requests: one JSON line on
 `/run/cat-clusters-mirror/ctl.sock` (the group of the app whose package is named `cat_clusters`, else `tm_oap_app`):
-`{"op":"status"}`, `{"op":"grab"}`, `{"op":"probe"}`.
+`{"op":"status"}`, `{"op":"grab"}`, `{"op":"probe"}`, `{"op":"bt"}` (0.3.0: the Bluetooth probe again; a result
+under 10 s old is kept). Checks: `node tools/bt_probe_check.js` (also under `node:8.16.2`).
 
 Cat Clusters requires it (app.json `requires`), so the Store installs it together with the app, from the same source
 (DrStranger/idrive7-apps), first; if it fails to install, the app's install stops with the reason. It starts

@@ -1,14 +1,14 @@
 {
   "id": "cat-clusters-mirror",
   "kind": "tool",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "title": "Cat Clusters CarPlay mirror",
-  "description": "Root helper of Cat Clusters, probe build: checks the centre-screen grabber (frames, CPU, temperature) and CarPlay's screen state, for the coming CarPlay map mirror in the cluster theme's map window. Results on the Map tab of the app's Cluster section. Mirrors nothing yet. Installed with Cat Clusters, which requires it.",
+  "description": "Root helper of Cat Clusters, probe build: checks the centre-screen grabber (frames, CPU, temperature) and CarPlay's screen state, for the coming CarPlay map mirror in the cluster theme's map window. Results on the Map tab of the app's Cluster section. Also a read-only Bluetooth probe (the stack, the controller, its links; no pairing, scanning or connecting): More › Checks › Developer details › Bluetooth. Mirrors nothing yet. Installed with Cat Clusters, which requires it.",
   "texts": {
     "ru": {
       "title": "Зеркало CarPlay для Cat Clusters",
-      "description": "Root-помощник Cat Clusters, пробная версия: проверяет захват центрального экрана (кадры, процессор, температура) и состояние экрана CarPlay для будущего зеркала карты CarPlay в окне темы приборки. Результаты на вкладке Map в разделе Cluster приложения. Пока ничего не зеркалит. Ставится вместе с Cat Clusters, которому он нужен."
+      "description": "Root-помощник Cat Clusters, пробная версия: проверяет захват центрального экрана (кадры, процессор, температура) и состояние экрана CarPlay для будущего зеркала карты CarPlay в окне темы приборки. Результаты на вкладке Map в разделе Cluster приложения. Ещё проверка Bluetooth только на чтение (стек, контроллер, его связи; без сопряжения, поиска и подключения): Ещё › Проверки › Подробности для разработчика › Bluetooth. Пока ничего не зеркалит. Ставится вместе с Cat Clusters, которому он нужен."
     }
   },
   "mguHmi": ["ID7"],
@@ -20,6 +20,8 @@
     { "path": "grab.js", "from": "grab.js", "mode": "0644" },
     { "path": "someip_child.js", "from": "someip_child.js", "mode": "0644" },
     { "path": "someip_desc.js", "from": "someip_desc.js", "mode": "0644" },
+    { "path": "bt_probe.js", "from": "bt_probe.js", "mode": "0644" },
+    { "path": "dbus_lite.js", "from": "dbus_lite.js", "mode": "0644" },
     { "path": "LICENSE", "from": "LICENSE", "mode": "0644" }
   ],
   "units": [
