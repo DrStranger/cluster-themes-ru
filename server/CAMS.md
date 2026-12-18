@@ -23,7 +23,8 @@ data/cams/
   in/paid/<source>/*    O  camera files the owner licensed (written by hand: scp), read by the builder only ("File sources")
   tmp-r/                R  the receiver's tmp
   out/status.json       C  pulse (at, every 5 min, during a job too), job (the one running: key, since, try), jobs per source x country (last_try, last_ok,
-                           count, fails, err, held, unfinished), country_held, warnings, seed (the night window's minute)
+                           count, fails, err, held, unfinished), country_held, warnings, seed (the night window's minute),
+                           files (the file sources), big (europe near the car's cap), pack_over (the sets publish refused)
   out/summary.json      C  counts per country / type / source, freshness, the hidden cameras (for /cams)
   out/marks_view.json   C  per pending mark: the country and the nearest camera of the base
   out/cc_grid.json      C  0.05-degree cells -> the country whose cameras are there ('*' when two): the page's country guess near borders
@@ -113,11 +114,20 @@ reads them (the page shows what the builder reports).
   200 000-line set peaks at a few MB of heap while it is parsed.
 - **The budget** (`files.js` `BUDGET`, review P-car-1 of 18.12.2026): the line caps bound the parse, not the builder.
   Merging, the bases and the packs hold every row a file source keeps after the country rule, so the rows kept by all
-  file sources in use together (SCDB, POIbase later) are capped: 80 000 in all, 25 000 in one country. Over it the run
-  stops before a record is built (`too_big`, `stats.over`): nothing taken, the old caches stay, /cams names the count and
-  the cap. Measured on synthetic sets in a 256 MiB container with a 160 MB heap and a synthetic full OpenStreetMap: at
-  the budget about 207 MiB; 100 000 (30 000 a country) about 250 MiB; 75 000 in one country got the builder killed. §15
-  B8 runs a full builder pass at the budget under `--max-old-space-size=160`, and one row more is refused.
+  file sources in use together (SCDB, POIbase later) are capped: 150 000 in all, 60 000 in one country (raised on
+  18.12.2026 from 80 000 and 25 000, the owner's decision: POIbase joins under the same budget). Over it the run stops
+  before a record is built (`too_big`, `stats.over`): nothing taken, the old caches stay, /cams names the count and the
+  cap. The container is sized for it: compose gives `cams` 640 MiB and `--max-old-space-size=384`. Measured on
+  synthetic sets with a synthetic full OpenStreetMap (node:22, the same limits): at the budget (spread over ten
+  countries, 60 000 in two, the B8 grid) a pass peaks at about 300-385 MiB, under 60 % of the limit; one row more,
+  twice the budget or twice a country's cap: refused at about 100-145 MiB, the builder alive. §15 B8 runs a full
+  builder pass at the budget under `--max-old-space-size=384`, and one row more is refused. The budget bounds rows, not
+  the europe pack's bytes (the car's cap is 2 MiB, `shared/cams.js` `PACK_MAX`, the publish cap too): at the budget
+  synthetic points alone made it about 1.4 MB (three countries) to 1.9 MB (thirty, beside a synthetic full
+  OpenStreetMap); a section takes two to three times a point's bytes, so a set with more sections goes over (a third of
+  150 000: 2.2 MB). Past 1.5 MiB /cams warns «близко к пределу машины»; over 2 MiB publish keeps the old europe pack
+  (the car gets none of the new cameras) and /cams says «Пакет europe не обновлён: новый — N КБ, … больше предела
+  машины» (status.json `pack_over`; §15 B14 at the budget). Then switch off far countries in «Страны».
 - **Errors that never empty a set** (review P-car-2): a folder the builder may not enter or list, or a file of the
   format it may not read (README step 3 skipped: `chown 1000`, `chmod 700/600`): `dir_err: 'unreadable'`; a folder that
   is a link: `'unsafe_dir'`. Then the last listing stays (an unreadable set is not an empty one: no SCDB dropped, no
@@ -314,7 +324,8 @@ Memory (review O-1): the bases stay on disk (`out/db`); a rebuild reads one coun
 its pack rows, the views and a hash per country. On a synthetic Europe of 56 900 cameras (Russia 9 600) under
 `--max-old-space-size=160`: heap after the pass 10 MB (40 MB before), its peak 50 MB (94 MB). An answer is parsed only
 when `net.parseCost` (the text twice, 64 B per object or array, 16 B per further value: real answers come out at
-2.5-4 times their bytes, dense junk like `[{},{},...]` at up to 29 times) fits 60 % of the heap limit (about 100 MB);
+2.5-4 times their bytes, dense junk like `[{},{},...]` at up to 29 times) fits 60 % of the heap limit (about 240 MB
+under the container's 384 MB; 100 MB under the 160 MB of the measure above);
 the chunks of an answer are dropped before its parse. A feed's job takes at most 24 MiB over all its pages.
 
 `net.js`: https from core only (http://127.0.0.1 only in the tests), at most 3 redirects and only to https, strictly
@@ -341,7 +352,8 @@ put in two countries would come twice). The row of the best rank (own, official,
 then id stays and takes the other's limit or direction when it has none (red_light when either is). The builder's
 self-check (`publish.nearPairs`) then counts the pairs left: logged in `publish` (`removed`, `n`; `pack_check` when not
 0) and on /cams under «Пакеты» («сведено N, осталось 0»). A country's own pack has no pair across a border. /cams warns
-when `europe` grows past 1.5 MiB of gzip or 200 000 rows (the car's cap is 2 MiB: publish keeps the old pack over it).
+when `europe` grows past 1.5 MiB of gzip or 200 000 rows (the car's cap is 2 MiB: publish keeps the old pack over it,
+and /cams then says that the set was not updated: status.json `pack_over`, the set's bytes and rows).
 Attribution: OpenStreetMap first, then the file sources, then the rest.
 
 Format v1, one JSON object, gzip level 9:
@@ -383,7 +395,7 @@ plaza missing from OSM -> its pairs skipped, a warning on /cams.
 ## Tests
 
 `node tools/cams_check.js` (offline: a network fuse refuses any host but 127.0.0.1; fake Overpass and feeds; virtual
-clocks; about a minute: §14 runs the builder in child processes under `--max-old-space-size=160`, kills it in a
+clocks; about a minute: §14 runs the builder in child processes under `--max-old-space-size=384` (compose), kills it in a
 request, feeds it 60 MiB and dense answers and a synthetic Europe; §11 the receiver under a 128 MB heap against dense
 files at its caps; §15 the file sources on invented ASC rows only: parser, kinds, sections, the country rule, the
 merge, the last pass over a set, the builder end to end with the page, a 200 000-line set's heap, the pack with SCDB

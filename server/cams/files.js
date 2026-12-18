@@ -38,10 +38,17 @@ const TYPES = ['fixed', 'red_light', 'mobile_zone', 'zone'];
 const ID_RE = /^[A-Za-z0-9._-]{1,48}$/;
 const NAMES_MAX = 5;
 // what the builder may hold of all file sources together (their rows after the country rule; merge, bases and packs
-// hold exactly these): in all and in one country. The line caps of a format bound the parse only. Measured on synthetic
-// sets on 18.12.2026 (review P-car-1) in a 256 MiB container, 160 MB heap, with a synthetic full OpenStreetMap: 80 000
-// (25 000 a country) peak at about 207 MiB, 100 000 (30 000) at about 250 MiB; 75 000 in one country got it killed.
-const BUDGET = Object.freeze({ keptMax: 80000, ccMax: 25000 });
+// hold exactly these): in all and in one country. The line caps of a format bound the parse only. The container is
+// sized for it (compose.yaml: 640 MiB, --max-old-space-size=384). Measured on 18.12.2026 on synthetic sets with a
+// synthetic full OpenStreetMap, node:22 with the same limits: at the budget (spread over ten countries, 60 000 in two,
+// the B8 grid) a pass peaks at about 300-385 MiB, under 60 % of the limit; one row more, twice the budget or twice
+// a country's cap: refused (too_big) at about 100-145 MiB. The budget bounds rows, not the europe pack's bytes (the
+// car's cap: 2 MiB, shared/cams.js PACK_MAX): at the budget points alone made it about 1.4 MB (three countries) to
+// 1.9 MB (thirty, beside a synthetic full OpenStreetMap); a section takes two to three times a point's bytes, so a set
+// with more sections goes over (a third of 150 000: 2.2 MB). Then publish keeps the old europe pack, without the new
+// cameras, and /cams says so (status pack_over; §15 B14). The first budget (80 000, 25 000 a country) had 256 MiB and
+// a 160 MB heap: about 207 MiB.
+const BUDGET = Object.freeze({ keptMax: 150000, ccMax: 60000 });
 const DENIED = new Set(['EACCES', 'EPERM']);
 
 /** The file sources of sources.json that have a format here. */

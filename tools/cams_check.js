@@ -31,14 +31,15 @@
  *      against dense JSON at its caps.
  *  12. End to end: fixtures -> packs -> the receiver -> decode; France off; an accepted mark either way.
  *  13. Privacy: no coordinate, key or OSM user in any log line; no user / uid in out/.
- *  14. Crashes, restarts, the pulse, memory: the builder (a child, --max-old-space-size=160) killed in a request and
+ *  14. Crashes, restarts, the pulse, memory: the builder (a child, compose's --max-old-space-size=384) killed in a request and
  *      started again; 60 MiB and dense answers; close() in a request; the pulse and the owner's changes during a long
  *      job; Serbia's window during a long pass; the window's seed across restarts; a synthetic Europe's heap.
  *  15. File sources (the owner's camera files, SCDB ASC; invented rows only): the parser (P), the kinds (K), the sections
  *      and the car over them (S), the country of a point (C), the merge with OSM and the official feeds, the hidden ones,
  *      one source twice and the last pass over a set (M), the builder end to end with the page (B, R), the budget of the
  *      file sources and a full builder pass at it, errors that never empty a set, a link for a folder, a crash on a set
- *      (P10, B8, B10-B13, R3), the pack under node:8.16.2-alpine (G), the docs and README's install command (D).
+ *      (P10, B8, B10-B13, R3), the europe pack over the car's cap at the budget (B14), the pack under node:8.16.2-alpine
+ *      (G), the docs and README's install command (D).
  * Node 20 or later. Data in temporary folders, removed at the end. About a minute.
  */
 const fs = require('fs');
@@ -1471,9 +1472,11 @@ async function until(cond, ms) {
     return !!(await cond());
 }
 
-/** The builder in a child process (heapMb old space, as in compose): one pass, then close; its log lines on stdout. */
+// the builder's heap in compose.yaml (cams: --max-old-space-size, 640 MiB): the children run with it (§14, §15 B8)
+const HEAP_MB = 384;
+/** The builder in a child process (heapMb old space, compose's by default): one pass, then close; its log lines on stdout. */
 function spawnBuilder(o, heapMb, nodeArgs) {
-    const args = ['--max-old-space-size=' + (heapMb || 160)].concat(nodeArgs || [], [__filename, '--child-builder', JSON.stringify(o)]);
+    const args = ['--max-old-space-size=' + (heapMb || HEAP_MB)].concat(nodeArgs || [], [__filename, '--child-builder', JSON.stringify(o)]);
     const r = { out: '', err: '', code: undefined, signal: undefined };
     r.ch = cp.spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     r.ch.stdout.on('data', (d) => { r.out += d; });
@@ -1565,7 +1568,7 @@ async function checkLife() {
         ok(q3.code === 0 && q3.asked === 'HR,RS' && job().unfinished === 0 && job().count === 2, '14 ... at its term it runs; done: unfinished 0', JSON.stringify(q3) + ' ' + JSON.stringify(job()));
         await ovp.close();
     }
-    // ---- answers the 160 MB heap cannot take: over the 24 MiB cap, or dense enough to swell past the heap (review S-1)
+    // ---- answers the container's heap cannot take: over the 24 MiB cap, or dense enough to swell past the heap (review S-1)
     {
         const dir = tmpDir();
         const big = '{"elements":[{"type":"area","id":1},' + Array(400000).fill(JSON.stringify(camNodes(1)[0])).join(',') + ']}';     // about 60 MiB unpacked, gzip on the wire
@@ -1578,29 +1581,29 @@ async function checkLife() {
         await c.done;
         const codes = c.lines().filter((l) => /"status":"retry"/.test(l)).map((l) => JSON.parse(l).code);
         const res = c.result();
-        info('14 a ' + (big.length / 1048576).toFixed(0) + ' MiB answer and a ' + (dense.length / 1048576).toFixed(0) + ' MiB dense one under --max-old-space-size=160: ' + codes.join(', ') + '; exit ' + c.code);
+        info('14 a ' + (big.length / 1048576).toFixed(0) + ' MiB answer and a ' + (dense.length / 1048576).toFixed(0) + ' MiB dense one under --max-old-space-size=' + HEAP_MB + ': ' + codes.join(', ') + '; exit ' + c.code);
         ok(c.code === 0 && codes.join(',') === 'too_big,too_dense' && res && res.jobs['osm:RS'].count === 5,
-            '14 under the container\'s heap (160 MB): a 60 MiB answer refused by the cap (too_big), a dense 20 MiB one before its parse (too_dense); the third mirror\'s taken; the process lives',
+            '14 under the container\'s heap (' + HEAP_MB + ' MB): a 60 MiB answer refused by the cap (too_big), a dense 20 MiB one before its parse (too_dense); the third mirror\'s taken; the process lives',
             'exit ' + c.code + ' ' + c.signal + ' ' + codes.join(',') + ' ' + c.err.slice(-200));
         await A.close(); await Bd.close(); await Cg.close();
         // a feed's job: a dense page, or pages over 24 MiB together (NVDB follows up to 20 pages)
         const page9 = JSON.stringify({ objekter: Array.from({ length: 30000 }, (x, i) => ({ id: 70000000 + i, geometri: { wkt: 'POINT (61.5506 5.6873)' }, egenskaper: [{ navn: 'Merknad', verdi: 'x'.repeat(200) }] })) });
         let nv = null;
         const NV = await fakeServer((req) => {
-            if (/dense/.test(req.url)) return { body: '{"objekter":[' + '{},'.repeat(2500000) + '{}]}' };
+            if (/dense/.test(req.url)) return { body: '{"objekter":[' + '{},'.repeat(5000000) + '{}]}' };      // about 14 MiB: under the 16 MiB cap, past 60 % of the heap
             const n = Number((/p(\d+)/.exec(req.url) || [0, 1])[1]);
             const j = JSON.parse(page9);
             j.metadata = { returnert: 30000, 'sidestørrelse': 30000, neste: { href: nv.base + '/big/p' + (n + 1) } };
             return { body: j };
         });
         nv = NV;
-        for (const [name, pts, want] of [['a dense page of 7 MiB', '/dense', 'too_dense'], ['pages of ' + (page9.length / 1048576).toFixed(0) + ' MiB, over 24 MiB together', '/big/p1', 'too_big']]) {
+        for (const [name, pts, want] of [['a dense page of 14 MiB', '/dense', 'too_dense'], ['pages of ' + (page9.length / 1048576).toFixed(0) + ' MiB, over 24 MiB together', '/big/p1', 'too_big']]) {
             const d2 = tmpDir();
             writeIn(d2, 'settings.json', settingsFor(['NO'], { sources: { osm: false } }));
             const cn = spawnBuilder({ dir: d2, endpoints: [], now: NOW0, urls: { no_nvdb: { points: NV.base + pts, sections: NV.base + '/none' } } });
             await cn.done;
             const rn = cn.result(), jn = rn && rn.jobs['no_nvdb:NO'];
-            ok(cn.code === 0 && jn && jn.err === want && !jn.count, '14 a feed under the 160 MB heap: ' + name + ' -> the job refused (' + want + ') before it can swell the heap; the process lives',
+            ok(cn.code === 0 && jn && jn.err === want && !jn.count, '14 a feed under the container\'s heap (' + HEAP_MB + ' MB): ' + name + ' -> the job refused (' + want + ') before it can swell the heap; the process lives',
                 'exit ' + cn.code + ' ' + JSON.stringify(jn) + ' ' + cn.err.slice(-200));
         }
         await NV.close();
@@ -1712,7 +1715,7 @@ async function checkLife() {
         const ovp = await fakeServer(overpassHandler(OVM));
         writeIn(dir, 'settings.json', settingsFor(fetchCc, { sources: { rs_toll: false, pl_canard: false, fr_radars: false, no_nvdb: false, lu_radar: false, be_bxl: false, it_bz: false, fi_vayla: false } }));
         const t0 = Date.now();
-        const c = spawnBuilder({ dir, endpoints: [ovp.base + '/api/interpreter'], now: NOW0, mem: true }, 160, ['--expose-gc']);
+        const c = spawnBuilder({ dir, endpoints: [ovp.base + '/api/interpreter'], now: NOW0, mem: true }, HEAP_MB, ['--expose-gc']);
         await c.done;
         const res = c.result(), m = res && res.mem;
         const total = Object.keys(N).reduce((a, k) => a + N[k], 0);
@@ -1722,7 +1725,7 @@ async function checkLife() {
             ' MB, peak heap ' + (m.peak / 1048576).toFixed(0) + ' MB, peak RSS ' + (m.maxRss / 1048576).toFixed(0) + ' MB (heap limit ' + (m.limit / 1048576).toFixed(0) + ' MB); europe ' + (eu ? eu.e.bytes : 0) + ' B; cc_grid ' + grid + ' B');
         const effAll = S.effective({});
         const warnTotal = fetchCc.filter((cc) => effAll.countries[cc].mode === 'warn').reduce((a, cc) => a + N[cc], 0);
-        ok(c.code === 0 && m && eu && eu.d.n >= warnTotal, '14 a full pass over ' + total + ' cameras under --max-old-space-size=160 (no crash), every camera of a warn country in the europe pack',
+        ok(c.code === 0 && m && eu && eu.d.n >= warnTotal, '14 a full pass over ' + total + ' cameras under --max-old-space-size=' + HEAP_MB + ' (no crash), every camera of a warn country in the europe pack',
             'exit ' + c.code + ' rows ' + (eu && eu.d.n) + ' of ' + warnTotal + ' ' + c.err.slice(-200));
         ok(m && m.heap < 24 * 1048576 && m.peak < 85 * 1048576, '14 ... the bases stay on disk: heap after the pass under 24 MB, its peak under 85 MB (one country\'s records at a time; it was 40-44 and 94-100 MB)',
             m && (m.heap / 1048576).toFixed(1) + ' / ' + (m.peak / 1048576).toFixed(1));
@@ -1809,8 +1812,8 @@ async function checkFiles() {
     const othOff = FD.othersOf('x', { 'scdb:RS': { source: 'scdb', cc: 'RS', count: 7 } }, () => false), othSelf = FD.othersOf('scdb', { 'scdb:RS': { source: 'scdb', cc: 'RS', count: 7 } }, () => true);
     ok(b1.err === 'too_big' && b1.stats.over.rows === 5 && b1.stats.over.max === 4 && !b1.ccs.length && b2.err === 'too_big' && b2.stats.over.cc === 'RS' && b2.stats.over.cc_rows === 5 &&
         b3.err === 'too_big' && b3.stats.over.rows === 11 && b4.err === 'too_big' && b4.stats.over.cc === 'RS' && !b5.err && b5.all.length === 5 &&
-        oth.n === 9 && oth.byCc.RS === 7 && oth.byCc.HU === 2 && othOff.n === 0 && othSelf.n === 0 && FD.BUDGET.keptMax === 80000 && FD.BUDGET.ccMax === 25000,
-        '15 P10 the budget of the file sources: 5 rows over 4 in all, or over 4 in one country; 5 + 6 of another file source in use over 10 (in all, and in Serbia): too_big, nothing built (stats.over); 5 + 5 at 10: taken; the builder\'s budget 80 000 / 25 000 a country',
+        oth.n === 9 && oth.byCc.RS === 7 && oth.byCc.HU === 2 && othOff.n === 0 && othSelf.n === 0 && FD.BUDGET.keptMax === 150000 && FD.BUDGET.ccMax === 60000,
+        '15 P10 the budget of the file sources: 5 rows over 4 in all, or over 4 in one country; 5 + 6 of another file source in use over 10 (in all, and in Serbia): too_big, nothing built (stats.over); 5 + 5 at 10: taken; the builder\'s budget 150 000 / 60 000 a country',
         JSON.stringify([b1.err, b2.stats && b2.stats.over, b3.err, b4.err, b5.err, oth, FD.BUDGET]));
     const na = await runAsc({ 'SCDB_Speed_50.asc': 'junk\njunk\n' + asc(at(0, 0), 1), 'SCDB_Speed_60.asc': 'x' });
     const gone = await runAsc({ 'SCDB_Speed_50.asc': asc(at(0, 0), 1), 'SCDB_Speed_60.asc': asc(at(0, 300), 2) }, [], 'scdb', null, (dir) => fs.unlinkSync(path.join(dir, 'SCDB_Speed_60.asc')));
@@ -2072,6 +2075,7 @@ async function checkFiles() {
     // ---- B: the builder end to end over in/paid/scdb
     await checkFilesBuilder();
     await checkFilesHeap();
+    await checkFilesBytes();
     await checkFilesErrors();
     await checkFilesShared();
     // ---- D: the docs
@@ -2090,6 +2094,11 @@ async function checkFiles() {
         '15 D4 README step 4: «через минуту-две», or after a pass that collects countries; SCDB-only cameras on the driver\'s side: left in the 7 left-hand countries (as the car: shared/cams_countries.js), in README and CAMS.md', step(4).slice(0, 300));
     ok(/open\s+sources below \(1, 3-9\), uses a seed in the repository \(2\), reads camera files the owner supplies under the owner's own\s+licence \(10\)/.test(nt),
         '15 D5 NOTICE: its intro says what is downloaded (1, 3-9), what is a seed (2) and what the owner supplies (10)', nt.slice(0, 400));
+    const fj = fs.readFileSync(path.join(ROOT, 'server', 'cams', 'files.js'), 'utf8');
+    ok(!/pack stays under the car/.test(md) && /The budget bounds rows, not\s+the europe pack's bytes/.test(md) && /keeps the old europe pack/.test(md) && /«Пакет europe не обновлён/.test(md) && /`pack_over`/.test(md) &&
+        !/europe pack at the budget stays under/.test(fj) && /The budget bounds rows, not the europe pack's bytes/.test(fj) && /publish keeps the old europe pack/.test(fj) && /pack_over/.test(fj) &&
+        /«Пакет europe не обновлён» — новый пакет больше\s+2 МБ, столько машина не берёт: она получает прежний, без новых камер\. Выключите дальние страны в «Страны»\./.test(rd),
+        '15 D6 CAMS.md and files.js: the budget bounds rows, not the europe pack\'s bytes (no claim that it always fits the car\'s 2 MiB); over it the old pack stays and /cams says so (pack_over); README says what to do');
 }
 
 /**
@@ -2297,15 +2306,15 @@ async function checkFilesErrors() {
     };
     const pW = await craft({ state: 'wait', file_at: null, done: null, err: null }, true), pN = await craft({ state: 'none', files: 0 }, true), pW0 = await craft({ state: 'wait', file_at: null, done: null, err: null });
     const pL = await craft({ stats: Object.assign({}, sj.files.scdb.stats, { outside: 3, far: 2, bad: 4 }) });
-    const pO = await craft({ err: 'too_big', stats: Object.assign({}, sj.files.scdb.stats, { over: { rows: 80001, max: 80000, cc: null, cc_rows: 0, cc_max: 25000 } }) });
-    const pC = await craft({ err: 'too_big', stats: Object.assign({}, sj.files.scdb.stats, { over: { rows: 30000, max: 80000, cc: 'PL', cc_rows: 25001, cc_max: 25000 } }) });
+    const pO = await craft({ err: 'too_big', stats: Object.assign({}, sj.files.scdb.stats, { over: { rows: 150001, max: 150000, cc: null, cc_rows: 0, cc_max: 60000 } }) });
+    const pC = await craft({ err: 'too_big', stats: Object.assign({}, sj.files.scdb.stats, { over: { rows: 70000, max: 150000, cc: 'PL', cc_rows: 60001, cc_max: 60000 } }) });
     const pA = await craft({ err: 'not_asc' }), pU = await craft({ err: 'unreadable' });
     const out = [
         pW.indexOf('SCDB: файлы найдены, сборщик прочитает их при следующем проходе, после текущего сбора стран.') >= 0 && pW0.indexOf('SCDB: файлы найдены, сборщик прочитает их при следующем проходе.') >= 0 && !/до минуты/.test(pW + pW0),
         pN.indexOf('SCDB: файлов нет. Как положить — README, «Купленная база». Сейчас сборщик собирает страны: только что положенные файлы он увидит после сбора.') >= 0,
         pL.indexOf('Не взяты: вне 56 стран — 3, страна не определена (ни одной камеры других источников ближе 60 км) — 2; плохих строк — 4.') >= 0 && pL.indexOf('далеко от своих стран') < 0,
-        pO.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (80\u00a0001 при пределе 80\u00a0000): набор не взят, работает прежняя база.') >= 0,
-        pC.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (Польша — 25\u00a0001 при пределе 25\u00a0000): набор не взят, работает прежняя база.') >= 0,
+        pO.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (150\u00a0001 при пределе 150\u00a0000): набор не взят, работает прежняя база.') >= 0,
+        pC.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (Польша — 60\u00a0001 при пределе 60\u00a0000): набор не взят, работает прежняя база.') >= 0,
         pA.indexOf('SCDB: ни один файл не похож на ASC: набор не взят, работает прежняя база.') >= 0 && pU.indexOf('SCDB: файлы не прочитаны (нет прав на чтение): работает прежняя база. На сервере дайте права — README, «Купленная база», шаг 3.') >= 0
     ];
     ok(out.every(Boolean), '15 R3 /cams: files found while a pass collects countries (read after it; never «до минуты»), no files then; the dropped rows named (outside the 56, no country); over the budget (in all, in one country); none like ASC; no read rights',
@@ -2519,12 +2528,14 @@ async function checkFilesNode8(gz) {
 }
 
 /**
- * B8 (review P-car-1): a synthetic 200 000-line set, 80 000 of its rows in four countries (the budget: 25 000, 25 000,
- * 25 000, 5 000), the rest in the open Atlantic. The file pass alone in a child under --max-old-space-size=160 (the
- * heap's peak while parsing), then the whole builder over it in a child with the container's heap: two passes, the set
- * taken, merged, the bases and the packs written, no crash. One row more, in all or in one country: refused.
+ * B8 (review P-car-1; the budget raised 18.12.2026): a synthetic 200 000-line set, 150 000 of its rows in three
+ * countries (the budget: 60 000, 60 000 - a country's cap -, 30 000), the rest in the open Atlantic. The file pass alone
+ * in a child with the container's heap (its peak while parsing), then the whole builder over it in a child with the
+ * container's heap: two passes, the set taken, merged, the bases and the packs written, no crash. One row more, in all
+ * or in one country: refused.
  */
 const B8_AT = { PL: [51.92, 19.13], HU: [47.17, 19.5], ES: [39.87, -2.49], LV: [56.88, 24.6] };
+const B8_HEAP_MB = 230;     // the whole builder's heap peak at the budget stays under this: about half of the heap limit compose's flag gives (400-430 MB)
 function b8Lines(per) {
     const out = [];
     let id = 0;
@@ -2535,13 +2546,18 @@ function b8Lines(per) {
     return { lines: out, next: id };
 }
 async function checkFilesHeap() {
+    // the children run as compose runs the builder (its heap; the container's memory is sized for this budget)
+    const cy = fs.readFileSync(path.join(ROOT, 'server', 'compose.yaml'), 'utf8');
+    const camsPart = (/\n {2}cams:\n([\s\S]*?)\n {2}tg:/.exec(cy) || [])[1] || '';
+    ok(camsPart.indexOf('"--max-old-space-size=' + HEAP_MB + '"') >= 0 && /\n {4}mem_limit: 640m\n/.test(camsPart),
+        '15 B8 compose runs the builder with the heap these children get (--max-old-space-size=' + HEAP_MB + ') in 640 MiB', (/--max-old-space-size=\d+/.exec(camsPart) || ['-'])[0] + ' ' + (/mem_limit: \S+/.exec(camsPart) || ['-'])[0]);
     const d = tmpDir();
     const dir = path.join(d, 'in', 'paid', 'scdb');
     fs.mkdirSync(dir, { recursive: true });
-    const inside = b8Lines({ PL: 25000, HU: 25000, ES: 25000, LV: 5000 });
-    const placed = Object.keys(B8_AT).every((cc) => S.candidates(B8_AT[cc][0], B8_AT[cc][1]).join() === cc && S.candidates(B8_AT[cc][0] + 0.12, B8_AT[cc][1] + 0.33).join() === cc);
+    const inside = b8Lines({ PL: 60000, HU: 60000, ES: 30000 });
+    const placed = Object.keys(B8_AT).every((cc) => S.candidates(B8_AT[cc][0], B8_AT[cc][1]).join() === cc && S.candidates(B8_AT[cc][0] + 0.28, B8_AT[cc][1] + 0.33).join() === cc);
     const lines = inside.lines.slice();
-    for (let n = 0; n < 120000; n++) lines.push((-30 + (n % 400) * 0.001).toFixed(6) + ', ' + (0.01 + Math.floor(n / 400) * 0.001).toFixed(6) + ', "[' + (inside.next + n + 1) + ']"');
+    for (let n = 0; n < 50000; n++) lines.push((-30 + (n % 400) * 0.001).toFixed(6) + ', ' + (0.01 + Math.floor(n / 400) * 0.001).toFixed(6) + ', "[' + (inside.next + n + 1) + ']"');
     for (let k = lines.length - 1; k > 0; k--) { const j = (k * 7919) % (k + 1); const t = lines[k]; lines[k] = lines[j]; lines[j] = t; }      // the countries in every file
     const day = new Date(NOW0 - 86400000);
     for (let f = 0; f < 50; f++) {
@@ -2551,42 +2567,137 @@ async function checkFilesHeap() {
     }
     // the parse: the heap in use when each collection starts (--trace-gc: "<used before> (<size>) -> <after> ..."), the
     // whole pass runs between two of them only in a sampler's blind spot
-    const r = cp.spawnSync(process.execPath, ['--max-old-space-size=160', '--expose-gc', '--trace-gc', __filename, '--child-files', d], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1048576 });
+    const r = cp.spawnSync(process.execPath, ['--max-old-space-size=' + HEAP_MB, '--expose-gc', '--trace-gc', __filename, '--child-files', d], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1048576 });
     let o = null;
     try { o = JSON.parse(String(r.stdout).split('\n').filter((l) => /^\{"rows"/.test(l)).pop()); } catch (e) { o = null; }
     let gcPeak = 0, gcs = 0;
     String(r.stdout).split('\n').forEach((l) => { const m = /(\d+(?:\.\d+)?) \(\d+(?:\.\d+)?\) -> \d+(?:\.\d+)? \(/.exec(l); if (m) { gcs++; gcPeak = Math.max(gcPeak, Number(m[1]) * 1048576); } });
     if (o) o.peak = Math.max(o.peak, gcPeak);
     if (o) info('15 B8 200 000 lines, 50 files: ' + o.rows + ' records kept (' + o.outside + ' outside) in ' + o.ms + ' ms, heap before ' + (o.base / 1048576).toFixed(1) + ' MB, peak +' + ((o.peak - o.base) / 1048576).toFixed(1) + ' MB (' + gcs + ' collections)');
-    ok(placed && r.status === 0 && o && o.rows === 80000 && o.outside === 120000 && !o.err && gcs > 0 && o.peak - o.base < 40 * 1048576,
-        '15 B8 a 200 000-line set under --max-old-space-size=160 (80 000 rows kept: the budget): the file pass peaks under 40 MB of heap', (r.stdout || '').slice(-200) + (r.stderr || '').slice(-200));
-    // the whole builder at the budget, as in compose (160 MB of heap): two passes (list, then read, take, merge, publish)
+    ok(placed && r.status === 0 && o && o.rows === 150000 && o.outside === 50000 && !o.err && gcs > 0 && o.peak - o.base < 40 * 1048576,
+        '15 B8 a 200 000-line set under --max-old-space-size=' + HEAP_MB + ' (150 000 rows kept: the budget): the file pass peaks under 40 MB of heap', (r.stdout || '').slice(-200) + (r.stderr || '').slice(-200));
+    // the whole builder at the budget, as in compose (384 MB of heap): two passes (list, then read, take, merge, publish)
     writeIn(d, 'settings.json', settingsFor([]));
     const t0 = Date.now();
-    const c = spawnBuilder({ dir: d, endpoints: ['http://127.0.0.1:9/api/interpreter'], now: NOW0, mem: true, passes: 2 }, 160, ['--expose-gc']);
+    const c = spawnBuilder({ dir: d, endpoints: ['http://127.0.0.1:9/api/interpreter'], now: NOW0, mem: true, passes: 2 }, HEAP_MB, ['--expose-gc']);
     await c.done;
     const res = c.result(), m = res && res.mem;
     const sj = outJ(d, 'status.json');
     const f = sj && sj.files && sj.files.scdb;
     const eu = packOf(d, 'europe');
-    if (m) info('15 B8 the builder at the budget (80 000 file rows, 4 countries) in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s: peak heap ' + (m.peak / 1048576).toFixed(0) + ' MB, peak RSS ' +
+    if (m) info('15 B8 the builder at the budget (150 000 file rows, 3 countries) in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s: peak heap ' + (m.peak / 1048576).toFixed(0) + ' MB, peak RSS ' +
         (m.maxRss / 1048576).toFixed(0) + ' MB (heap limit ' + (m.limit / 1048576).toFixed(0) + ' MB); europe ' + (eu ? eu.d.n + ' rows, ' + eu.e.bytes + ' B' : '-'));
-    ok(c.code === 0 && m && f && f.state === 'ok' && f.used === true && !f.err && !f.running && f.stats.rows === 80000 && eu && eu.d.n === 80000 && m.peak < 120 * 1048576 &&
+    ok(c.code === 0 && m && f && f.state === 'ok' && f.used === true && !f.err && !f.running && f.stats.rows === 150000 && eu && eu.d.n === 150000 && m.peak < B8_HEAP_MB * 1048576 &&
         !c.lines().some((l) => /"lvl":"error"/.test(l)),
-        '15 B8 the whole builder at the budget under --max-old-space-size=160: the set taken, merged, published (europe 80 000 rows), no crash, heap peak under 120 MB',
+        '15 B8 the whole builder at the budget under --max-old-space-size=' + HEAP_MB + ': the set taken, merged, published (europe 150 000 rows), no crash, heap peak under ' + B8_HEAP_MB + ' MB',
         'exit ' + c.code + ' ' + JSON.stringify(f && { state: f.state, err: f.err, rows: f.stats && f.stats.rows }) + ' ' + (eu && eu.d.n) + ' ' + c.err.slice(-300));
-    // one row more: in all (80 001), or in one country (25 001 in Poland): refused before a record is built
-    fs.appendFileSync(path.join(dir, 'SCDB_Speed_10.asc'), '\r\n' + b8Lines({ LV: 5001 }).lines[5000].replace(/"\[\d+/, '"[' + 300001));
+    // one row more: in all (150 001: one in Latvia), or in one country (60 001 in Poland): refused before a record is built
+    fs.appendFileSync(path.join(dir, 'SCDB_Speed_10.asc'), '\r\n' + b8Lines({ LV: 1 }).lines[0].replace(/"\[\d+/, '"[' + 300001));
     const l1 = await FD.listing(path.join(d, 'in'), 'scdb');
     const x1 = await FD.run('scdb', l1, { L: CO.labels().done(), now: NOW0 });
     const d2 = tmpDir();
     fs.mkdirSync(path.join(d2, 'in', 'paid', 'scdb'), { recursive: true });
-    fs.writeFileSync(path.join(d2, 'in', 'paid', 'scdb', 'SCDB_Speed_50.asc'), b8Lines({ PL: 25001 }).lines.join('\n'));
+    fs.writeFileSync(path.join(d2, 'in', 'paid', 'scdb', 'SCDB_Speed_50.asc'), b8Lines({ PL: 60001 }).lines.join('\n'));
     const x2 = await FD.run('scdb', await FD.listing(path.join(d2, 'in'), 'scdb'), { L: CO.labels().done(), now: NOW0 });
-    fs.writeFileSync(path.join(d2, 'in', 'paid', 'scdb', 'SCDB_Speed_50.asc'), b8Lines({ PL: 25000 }).lines.join('\n'));
+    fs.writeFileSync(path.join(d2, 'in', 'paid', 'scdb', 'SCDB_Speed_50.asc'), b8Lines({ PL: 60000 }).lines.join('\n'));
     const x3 = await FD.run('scdb', await FD.listing(path.join(d2, 'in'), 'scdb'), { L: CO.labels().done(), now: NOW0 });
-    ok(x1.err === 'too_big' && x1.stats.over && x1.stats.over.rows === 80001 && !x1.ccs.length && x2.err === 'too_big' && x2.stats.over.cc === 'PL' && x2.stats.over.cc_rows === 25001 && !x3.err && x3.ccs.join() === 'PL',
-        '15 B8 one row over the budget: 80 001 in all, or 25 001 in Poland: too_big before a record is built; 25 000 in Poland: taken', JSON.stringify([x1.err, x1.stats && x1.stats.over, x2.err, x2.stats && x2.stats.over, x3.err]));
+    ok(x1.err === 'too_big' && x1.stats.over && x1.stats.over.rows === 150001 && !x1.ccs.length && x2.err === 'too_big' && x2.stats.over.cc === 'PL' && x2.stats.over.cc_rows === 60001 && !x3.err && x3.ccs.join() === 'PL',
+        '15 B8 one row over the budget: 150 001 in all, or 60 001 in Poland: too_big before a record is built; 60 000 in Poland: taken', JSON.stringify([x1.err, x1.stats && x1.stats.over, x2.err, x2.stats && x2.stats.over, x3.err]));
+}
+
+/**
+ * B14 (review C150-1 of 18.12.2026): the budget bounds rows, not bytes. Synthetic sets of sections only (invented, 1-5 km;
+ * a section takes two to three times a point's bytes): 75 000 (45 000 in Poland, 30 000 in Hungary) make europe near the
+ * car's 2 MiB: published, «близко к пределу машины». 150 000, the budget (60 000 in Poland and in Spain too), make it
+ * over: publish keeps the old europe pack, status.json pack_over has the refused set's bytes and rows, no «близко к
+ * пределу» of the old pack, and /cams says europe was not updated and what the car gets. Poland and Spain off, as the
+ * line says: published, the line gone.
+ */
+function b14Set(dir, keep) {
+    let seed = 1401;
+    const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const one = (cc, p) => S.candidates(p[0], p[1]).join() === cc;
+    const files = {};
+    const add = (n, p, id) => (files[n] || (files[n] = [])).push(p[1].toFixed(6) + ', ' + p[0].toFixed(6) + ', "[' + id + ']"');
+    let id = 0, n = 0;
+    [['PL', 60000], ['ES', 60000], ['HU', 30000]].forEach(([cc, per]) => {
+        const o = B8_AT[cc];
+        for (let i = 0; i < per; i++) {
+            let a, e;
+            do { a = [o[0] + (rnd() - 0.5) * 1.6, o[1] + (rnd() - 0.5) * 2.4]; } while (!one(cc, a));
+            do { e = G.dest(a[0], a[1], rnd() * 360, 1000 + rnd() * 4000); } while (!one(cc, e));
+            const lim = 50 + 10 * Math.floor(rnd() * 8);
+            id++;
+            if (!keep(cc, i)) continue;
+            add('SCDB_Section_' + lim + '.asc', a, id);
+            add('SCDB_Section_End.asc', e, secId(id, 1));
+            n++;
+        }
+    });
+    writeAscSet(dir, files);
+    return n;
+}
+function writeAscSet(dir, files) {
+    fs.readdirSync(dir).forEach((n) => fs.unlinkSync(path.join(dir, n)));
+    const day = new Date(NOW0 - 86400000);
+    Object.keys(files).forEach((n) => { const f = path.join(dir, n); fs.writeFileSync(f, files[n].join('\r\n')); fs.utimesSync(f, day, day); });
+}
+async function checkFilesBytes() {
+    const data = tmpDir(), cams = path.join(data, 'cams'), dir = path.join(cams, 'in', 'paid', 'scdb');
+    fs.mkdirSync(dir, { recursive: true });
+    writeIn(cams, 'settings.json', settingsFor([]));
+    const run = async () => { const c = spawnBuilder({ dir: cams, endpoints: ['http://127.0.0.1:9/api/interpreter'], now: NOW0, passes: 2 }); await c.done; return c; };
+    const nf = (x) => String(x).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    const carMax = Number((/\nconst PACK_MAX = (\d+);/.exec(fs.readFileSync(path.join(ROOT, 'shared', 'cams.js'), 'utf8')) || [])[1]);
+    const CP = require(path.join(ROOT, 'server', 'lib', 'cams_page.js'));
+    const srv = await receiver(data);
+    const line = (pg) => (pg.match(/<li>Пакет europe[^<]*/g) || []).join(' | ');
+    // 75 000 sections: europe near the car's cap, published, «близко к пределу машины»
+    const n0 = b14Set(dir, (cc, i) => cc === 'HU' || (cc === 'PL' && i < 45000));
+    const c0 = await run();
+    const sj0 = outJ(cams, 'status.json') || {}, eu0 = packOf(cams, 'europe');
+    const pg0 = (await page(srv)).text;
+    ok(n0 === 75000 && c0.code === 0 && eu0 && eu0.d.n === 75000 && eu0.e.bytes > PUB.BIG_PACK && eu0.e.bytes <= PUB.MAX_PACK && sj0.pack_over === null && sj0.big && sj0.big.bytes === eu0.e.bytes &&
+        /<li>Пакет europe: [^<]*75 000 камер — близко к пределу машины \(2 МБ\)/.test(pg0) && line(pg0).indexOf('не обновлён') < 0,
+        '15 B14 75 000 sections: europe between 1.5 and 2 MiB, published, «близко к пределу машины» on /cams', JSON.stringify([n0, c0.code, eu0 && eu0.d.n, eu0 && eu0.e.bytes, sj0.pack_over, sj0.big]) + ' ' + line(pg0));
+    // the budget, 150 000 sections: europe over the car's 2 MiB
+    const n1 = b14Set(dir, () => true);
+    const t0 = Date.now();
+    const c1 = await run();
+    const sj = outJ(cams, 'status.json') || {}, f = sj.files && sj.files.scdb, ov = sj.pack_over && sj.pack_over.europe;
+    const eu1 = packOf(cams, 'europe'), pl1 = packOf(cams, 'pl');
+    const refused = c1.lines().map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter((l) => l && l.ev === 'publish' && l.status === 'too_big');
+    info('15 B14 150 000 sections at the budget in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s: europe ' + (ov ? ov.bytes + ' B, ' + ov.count + ' rows' : '-') + ' refused (75 000: ' +
+        (eu0 ? eu0.e.bytes : '-') + ' B); pl ' + (pl1 ? pl1.e.bytes + ' B' : '-'));
+    ok(n1 === 150000 && c1.code === 0 && f && f.state === 'ok' && f.used === true && f.stats.rows === 150000 &&
+        ov && ov.bytes > PUB.MAX_PACK && ov.count === 150000 && refused.length === 1 && refused[0].set === 'europe' && refused[0].bytes === ov.bytes &&
+        eu1 && eu0 && eu1.e.serial === eu0.e.serial && eu1.d.n === 75000 && sj.big === null && pl1 && pl1.d.n === 60000 && PUB.MAX_PACK === carMax && CP.CAR_PACK_MAX === carMax,
+        '15 B14 150 000 sections, the budget: europe over the car\'s 2 MiB refused (status pack_over, its bytes and rows), the old europe pack kept, no «near the cap» of it; the country packs published',
+        JSON.stringify([n1, c1.code, f && f.state, f && f.stats && f.stats.rows, ov, refused.length, eu1 && eu1.e.serial, eu0 && eu0.e.serial, sj.big, carMax]));
+    // the page: what the car gets
+    const pg1 = (await page(srv)).text;
+    const want1 = '<li>Пакет europe не обновлён: новый — ' + nf(Math.ceil((ov ? ov.bytes : 0) / 1024)) + ' КБ, 150 000 камер, больше предела машины (2 048 КБ). Машина получает прежний пакет №' +
+        (eu0 ? eu0.e.serial : '-') + ' (75 000 камер) — без новых камер. Выключите дальние страны в «Страны».</li>';
+    const curFile = path.join(cams, 'out', 'packs', 'current.json'), cur = fs.readFileSync(curFile, 'utf8');
+    const without = (drop) => { const c = JSON.parse(cur); drop.forEach((x) => delete c.sets[x]); fs.writeFileSync(curFile, JSON.stringify(c)); };
+    without(['europe']);
+    const pg2 = (await page(srv)).text;
+    without(['europe', 'balkans']);
+    const pg3 = (await page(srv)).text;
+    fs.writeFileSync(curFile, cur);
+    ok(pg1.indexOf(want1) >= 0 && pg1.indexOf('близко к пределу машины') < 0 &&
+        /<li>Пакет europe не собран: новый — [^<]*, больше предела машины \(2 048 КБ\)\. Машина берёт пакет balkans \(30 000 камер\)\. Выключите/.test(pg2) &&
+        /<li>Пакет europe не собран: [^<]*\. Машине нечего загрузить\. Выключите/.test(pg3),
+        '15 B14 /cams: «Пакет europe не обновлён», its size, the car\'s cap and the old pack the car keeps (never «близко к пределу» of it); without an old one: balkans, else nothing to load',
+        line(pg1) + ' || ' + line(pg2) + ' || ' + line(pg3));
+    // what the line says to do: Poland and Spain off in «Страны» -> europe (Hungary's 30 000) published, the line gone
+    writeIn(cams, 'settings.json', settingsFor([], { countries: { PL: { fetch: false, mode: 'off' }, ES: { fetch: false, mode: 'off' } } }));
+    const c2 = await run();
+    const sj2 = outJ(cams, 'status.json') || {}, eu2 = packOf(cams, 'europe');
+    const pg4 = (await page(srv)).text;
+    ok(c2.code === 0 && sj2.pack_over === null && sj2.big === null && eu2 && eu0 && eu2.d.n === 30000 && eu2.e.serial > eu0.e.serial && eu2.e.bytes <= PUB.MAX_PACK && line(pg4) === '',
+        '15 B14 ... Poland and Spain off in «Страны»: europe (30 000) published, pack_over empty, no line on /cams', JSON.stringify([c2.code, sj2.pack_over, eu2 && eu2.d.n, eu2 && eu2.e.bytes, line(pg4)]));
+    await srv.close();
 }
 
 async function childFiles(d) {

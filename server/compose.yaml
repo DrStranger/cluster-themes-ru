@@ -46,7 +46,7 @@ services:
     build:
       context: ..
       dockerfile: server/Dockerfile
-    command: ["node", "--max-old-space-size=160", "server/cams/main.js"]
+    command: ["node", "--max-old-space-size=384", "server/cams/main.js"]
     restart: unless-stopped
     depends_on:
       - receiver
@@ -67,7 +67,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    mem_limit: 256m
+    # 640 MiB with a 384 MB heap: a pass at the budget of the camera files (cams/files.js BUDGET) peaks under 60 % of it
+    mem_limit: 640m
     # the image's HEALTHCHECK asks the receiver's :8080, which this one does not run
     healthcheck:
       disable: true

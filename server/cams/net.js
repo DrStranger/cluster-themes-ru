@@ -4,7 +4,7 @@
  *  - https from core only (http://127.0.0.1 only when the tests allow it), at most 3 redirects and only to https;
  *  - strictly one request at a time, at least 10 s after the previous one ended, at least 60 s between two requests to
  *    the same host;
- *  - gzip accepted, the answer capped after unpacking (Overpass 24 MiB, the rest 16 MiB: the builder's heap is 160 MB and
+ *  - gzip accepted, the answer capped after unpacking (Overpass 24 MiB, the rest 16 MiB: the builder's heap is 384 MB and
  *    a parsed answer takes several times its bytes, review S-1 of 17.12.2026), time-outs (connect 20 s, the whole answer
  *    330 s for Overpass, 90 s for the rest);
  *  - User-Agent catrec-cams/<version>, nothing about the owner in any request;
@@ -148,7 +148,7 @@ function parseCost(buf) {
     return buf.length * 2 + objs * 64 + vals * 16;
 }
 
-/** How much parsing one job may take: 60 % of this process's heap limit (160 MB in the container -> about 100 MB). */
+/** How much parsing one job may take: 60 % of this process's heap limit (384 MB in the container -> about 240 MB). */
 function parseBudget() {
     return Math.floor(v8.getHeapStatistics().heap_size_limit * 0.6);
 }

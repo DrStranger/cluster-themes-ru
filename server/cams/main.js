@@ -5,7 +5,7 @@
  * the last good answer of each source per country, merges them with the owner's own records into one base per country
  * and builds the packs the receiver hands to the car (data/cams/out/packs, shared/cams_pack.js).
  *
- *   node --max-old-space-size=160 server/cams/main.js      settings from the environment:
+ *   node --max-old-space-size=384 server/cams/main.js      settings from the environment:
  *       CAMS_DATA (/data/cams), RECV_TZ (UTC), RECV_CAMS (on | off), RECV_CAMS_OVERPASS (own mirrors, https, comma-separated)
  *   const C = require('./server/cams/main');               tests: const c = await C.start({ env, over, sink }); await c.pass(); await c.close();
  *       over: now, sleep, random, endpoints (Overpass mirrors), allowHttpLocal, urls ({ source: { key: url } }), dataDir,
@@ -111,7 +111,7 @@ async function start(opts) {
     const net = NET.make({ now: cfg.now, sleep: cfg.sleep, version: VERSION, allowHttpLocal: cfg.allowHttpLocal, timeouts: cfg.timeouts, caps: cfg.caps });
     const st = {
         on: cfg.on, why: cfg.on ? null : 'off', started: cfg.now(), at: 0, pass_at: 0, version: VERSION, jobs: {}, endpoint: null,
-        applied: { refresh_n: null }, warnings: [], country_held: {}, pub: {}, errors_dir: null, next_expiry: null, job: null, files: {}, big: null,
+        applied: { refresh_n: null }, warnings: [], country_held: {}, pub: {}, errors_dir: null, next_expiry: null, job: null, files: {}, big: null, pack_over: null,
         seed: crypto.randomBytes(8).toString('hex')        // the night window's minute per day (kept: review O-5)
     };
     const ovpState = { last: null };
@@ -686,6 +686,7 @@ async function start(opts) {
         let changed = false;
         const built = new Date(nowMs).toISOString();
         const keep = {};
+        const over = {};        // the sets built over the car's cap: not published, the old pack (if any) stays
         const dups = {};
         for (const set of Object.keys(sets).sort()) {
             const all = [];
@@ -706,7 +707,8 @@ async function start(opts) {
             const p = PUB.pack(set, rows, eff, srcIds, serial, built);
             const gz = await gzip(Buffer.from(JSON.stringify(p.obj)), { level: 9 });
             if (gz.length > PUB.MAX_PACK) {
-                log.warn('publish', { set, status: 'too_big', bytes: gz.length });
+                log.warn('publish', { set, status: 'too_big', bytes: gz.length, count: rows.length });
+                over[set] = { bytes: gz.length, count: rows.length };
                 if (cur) keep[set] = cur;
                 continue;
             }
@@ -719,7 +721,10 @@ async function start(opts) {
         }
         if (Object.keys(current.sets).some((x) => !keep[x])) changed = true;
         current.sets = keep;
-        const eu = keep.europe;
+        // /cams: a refused set says so (the car keeps the old europe pack, without the new cameras); «near the cap» is of
+        // the europe pack this pass published or kept unchanged, never of an old one kept because the new one is too big
+        st.pack_over = Object.keys(over).length ? over : null;
+        const eu = over.europe ? null : keep.europe;
         st.big = eu && (eu.bytes > PUB.BIG_PACK || eu.count > PUB.BIG_ROWS) ? { bytes: eu.bytes, count: eu.count } : null;
         if (changed) {
             await writeView('current', S.OUT_MAX.current, current, F('packs', 'current.json'));

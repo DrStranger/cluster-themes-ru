@@ -44,6 +44,7 @@ const MSG = {
     e_bad: 'Запрос не понят.'
 };
 const STALE_MS = 15 * 60000;
+const CAR_PACK_MAX = 2097152;      // the car's cap on a pack (shared/cams.js PACK_MAX), the builder's publish cap too
 
 function nf(n) {
     if (typeof n !== 'number' || !isFinite(n)) return '—';
@@ -190,6 +191,22 @@ function render(d, m) {
         (Array.isArray(x.not_asc) ? x.not_asc : []).slice(0, 5).forEach((n) => { if (NAME_OK.test(String(n))) att.push('<li>' + nm + ': файл ' + esc(n) + ' не похож на ASC — пропущен.</li>'); });
         (Array.isArray(x.too_big) ? x.too_big : []).slice(0, 5).forEach((n) => { if (NAME_OK.test(String(n))) att.push('<li>' + nm + ': файл ' + esc(n) + ' слишком большой — пропущен.</li>'); });
     });
+    // a set the builder refused (over the car's 2 MiB): the old pack stays; europe first, the one the car loads
+    const over = st && st.pack_over && typeof st.pack_over === 'object' ? st.pack_over : {};
+    const kib = (n) => (num(n) > 0 ? nf(Math.ceil(n / 1024)) + ' КБ' : '—');
+    const cams = (n) => nf(num(n)) + ' ' + PG.plural(num(n) || 0, 'камера', 'камеры', 'камер');
+    Object.keys(over).filter((x) => S.SET_RE.test(x) && over[x] && typeof over[x] === 'object').sort((a, b) => (a === 'europe' ? -1 : b === 'europe' ? 1 : a < b ? -1 : 1)).slice(0, 5).forEach((set) => {
+        const o = over[set], old = sets[set] && typeof sets[set] === 'object' ? sets[set] : null;
+        const what = 'новый — ' + kib(o.bytes) + ', ' + cams(o.count);
+        if (set !== 'europe') {
+            att.push('<li>Пакет ' + esc(set) + (old ? ' не обновлён' : ' не собран') + ': ' + what + ', больше предела (' + kib(CAR_PACK_MAX) + ')' + (old ? '; остаётся прежний.' : '.') + '</li>');
+            return;
+        }
+        const bk = sets.balkans && typeof sets.balkans === 'object' ? sets.balkans : null;
+        const car = old ? 'Машина получает прежний пакет №' + esc(old.serial) + ' (' + cams(old.count) + ') — без новых камер.' :
+            bk ? 'Машина берёт пакет balkans (' + cams(bk.count) + ').' : 'Машине нечего загрузить.';
+        att.push('<li>Пакет europe ' + (old ? 'не обновлён' : 'не собран') + ': ' + what + ', больше предела машины (' + kib(CAR_PACK_MAX) + '). ' + car + ' Выключите дальние страны в «Страны».</li>');
+    });
     if (st && st.big && typeof st.big === 'object') {
         att.push('<li>Пакет europe: ' + kb(num(st.big.bytes)) + ', ' + nf(num(st.big.count)) + ' ' + PG.plural(num(st.big.count) || 0, 'камера', 'камеры', 'камер') +
             ' — близко к пределу машины (2 МБ). Если вырастет ещё — выключите дальние страны в «Страны».</li>');
@@ -321,4 +338,4 @@ function render(d, m) {
     return b;
 }
 
-module.exports = { render, MSG, TYPE_RU };
+module.exports = { render, MSG, TYPE_RU, CAR_PACK_MAX };

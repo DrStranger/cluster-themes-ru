@@ -1311,7 +1311,7 @@ function composeOf(text) {
 /** What contract §6.1 asks of a helper service (cams, tg): its own command, settings, folder and memory, nothing else. */
 const HELPERS = {
     cams: {
-        command: '["node", "--max-old-space-size=160", "server/cams/main.js"]', mem: '256m', volume: ['- ./data/cams:/data/cams', '- ./data/cams/in:/data/cams/in:ro'],
+        command: '["node", "--max-old-space-size=384", "server/cams/main.js"]', mem: '640m', volume: ['- ./data/cams:/data/cams', '- ./data/cams/in:/data/cams/in:ro'],
         env: ['CAMS_DATA: /data/cams', 'RECV_TZ: ${RECV_TZ:-UTC}', 'RECV_CAMS: ${RECV_CAMS:-on}', 'RECV_CAMS_OVERPASS: ${RECV_CAMS_OVERPASS:-}'],
     },
     tg: {

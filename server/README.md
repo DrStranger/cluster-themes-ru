@@ -32,7 +32,8 @@ records.
 ## Быстрый старт
 
 Нужны: VPS с Linux и Docker, 1 ядро и 1 ГБ памяти, свой домен. На VPS с 512 МБ — только со swap-файлом на 1 ГБ:
-четыре контейнера вместе с Docker в 512 МБ без swap не помещаются (раз в неделю сборщик камер берёт до 256 МБ).
+четыре контейнера вместе с Docker в 512 МБ без swap не помещаются (раз в неделю сборщик камер берёт до 256 МБ, с
+купленными файлами камер у их предела — до 400 МБ; compose даёт ему 640 МБ).
 Swap-файл (один раз):
 ```sh
 sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
@@ -148,7 +149,8 @@ docker compose up -d --build
   «Предупреждать», для Словакии и Кипра ещё «Собирать». Машина с Cat Clusters 0.33 и новее возьмёт новую базу при
   проверке раз в сутки или по кнопке «Обновить базу сейчас» (Cat Clusters › «Камеры»); 0.32 базу камер ещё не берёт.
 - «Внимание» — если источник вдруг прислал намного меньше камер, чем раньше, сервер не берёт новое и оставляет старую
-  базу. Если уверены, что камеры правда убрали, — «Принять новое».
+  базу. Если уверены, что камеры правда убрали, — «Принять новое». «Пакет europe не обновлён» — новый пакет больше
+  2 МБ, столько машина не берёт: она получает прежний, без новых камер. Выключите дальние страны в «Страны».
 - «Отметки из машины» — то, что водитель отметил кнопкой: «здесь камера», «камеры нет», «мобильный пост». «Принять»
   добавляет камеру в базу (место уже сдвинуто назад на 2 секунды хода — водитель жмёт, когда проехал) или скрывает
   камеру, которой нет. «Отклонить» — ничего не меняет. Скрытую камеру можно «Вернуть».
@@ -303,8 +305,9 @@ Never a TLS-1.3-only ("modern") profile: the car's Node 8 has OpenSSL 1.0.2.
 - The container runs as uid 1000, read-only, without capabilities, with 256 MB of memory; a 3-hour trip's page and
   downloads need about 20 MB.
 - Three processes, one image, each in its own container (uid 1000, read-only, no capabilities, `no-new-privileges`):
-  `receiver` takes requests only (through Caddy) and makes no outbound connection; `cams` (256 MB) only fetches from
-  Overpass and the official open-data portals over https and sees only `data/cams`; `tg` (128 MB) is below. Neither
+  `receiver` takes requests only (through Caddy) and makes no outbound connection; `cams` (640 MB: room for the camera
+  files' budget, server/CAMS.md) only fetches from Overpass and the official open-data portals over https and sees only
+  `data/cams`; `tg` (128 MB) is below. Neither
   helper gets `.env` (no password, no car keys), sees a trip or listens on a port. They talk to the receiver through
   files only, each file with one writer: the receiver writes `data/cams/in` (mounted read-only into `cams`), the builder
   `data/cams/out`. The receiver treats the builder's files as untrusted too: folders must be real folders, files are
