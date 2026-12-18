@@ -40,7 +40,7 @@ const PUB = require('./publish');
 const P = require('../../shared/cams_pack');
 const RST = require('./adapters/rs_toll');
 
-const VERSION = '0.31.1';
+const VERSION = '0.31.2';
 const gzip = util.promisify(zlib.gzip);
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const ADAPTERS = {};

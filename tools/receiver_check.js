@@ -41,12 +41,16 @@
  *      command, only their own settings (no env_file), only their own data folder, read-only, no port, no healthcheck;
  *      .env.example (RECV_TG_TOKEN empty), RECV_TG_TOKEN read by server/tg/ only, the helpers' VERSION; every module
  *      loads from the image's files alone (shared/runs.js for the trip reports, 0.31.1); API.md names
- *      every error code (the cameras' too) and route, README names every setting, the folders (mkdir, chown -R) and
- *      Telegram's steps; `docker compose config` and builds FROM scratch with BuildKit and the classic builder when
- *      docker is here (no image is pulled): no .env, no data/ and no docs in the image either way.
+ *      every error code (the cameras' too) and route, README names every setting, the folders (mkdir, chown -R),
+ *      Telegram's steps, the countries off by default and the car's version for the camera base (0.31.2);
+ *      `docker compose config` and builds FROM scratch with BuildKit and the classic builder when docker is here (no
+ *      image is pulled): no .env, no data/ and no docs in the image either way.
  *  16. (0.31.0) The runs in the meta (rec_format meta.runs, the car's run timer): a segment with runs is 201 and its
  *      stored file parses to the same runs; bad runs (a bad run, not a list) are 201 with the meta/runs warning, never
  *      422 (format 1 stays 1).
+ *  17. (0.31.2) The camera page's forms: «Страны» lists all 56 countries (S-2); «Сохранить» in «Страны» and in
+ *      «Источники», with nothing changed, writes nothing, and a change writes only that country or source, whole (S-3,
+ *      S-3b); South Tyrol's mobile checks of the day unchecked by default (S-4); back to the default -> removed.
  * Node 20 or later (the receiver runs on Node 24). Data in temporary folders, removed at the end.
  */
 const fs = require('fs');
@@ -1466,6 +1470,32 @@ function checkDeployFiles() {
         '15 README: Telegram step by step (BotFather, the token in .env, «Получить код», /start with the code, «Отвязать»), step 10 of «Быстрый старт»');
     ok(/## Камеры/.test(rd) && /«Обновить сейчас»/.test(rd) && /не публикуйте/.test(rd) && /RECV_CAMS=off/.test(rd) && /docker compose logs cams/.test(rd),
         '15 README: the cameras (sources, «Камеры», do not publish the base, RECV_CAMS=off, the builder\'s log)');
+    // the countries off by default as countries.json has them (S-7; review R-2 of 18.12.2026): only those banned by law
+    // before «запрещено» (Liechtenstein's law is unclear), all 14 named; only BA MK SK CY offered, «Собирать» for those not
+    // fetched; the car takes the base from Cat Clusters 0.33 on, 0.32 has no such button (review R-1)
+    {
+        const CS = require(path.join(SRV, 'cams', 'settings.js'));
+        const NAME = { DE: 'Германия', CH: 'Швейцария', TR: 'Турция', LI: 'Лихтенштейн', BA: 'Босния', MK: 'Северная Македония', SK: 'Словакия', CY: 'Кипр',
+            KZ: 'Казахстан', FO: 'Фарерские острова', GI: 'Гибралтар', IM: 'остров Мэн', JE: 'Джерси', GG: 'Гернси' };
+        const GEN = { BA: 'Боснии', MK: 'Северной Македонии', SK: 'Словакии', CY: 'Кипра' };
+        const off = CS.COUNTRIES.filter((c) => c.mode === 'off');
+        const i0 = rd.indexOf('По умолчанию выключены');
+        const para = i0 < 0 ? '' : rd.slice(i0, rd.indexOf('\n- ', i0)).replace(/\s+/g, ' ');
+        const sentences = para.split(/\.\s+/);
+        const banned = para.slice(0, Math.max(0, para.indexOf('запрещено')));
+        const misnamed = off.filter((c) => !NAME[c.cc] || para.indexOf(NAME[c.cc]) < 0 || (banned.indexOf(NAME[c.cc]) >= 0) !== (c.legal === 'banned')).map((c) => c.cc);
+        const onS = sentences.filter((s) => /можно включить/.test(s)).join('. ');
+        const offer = ['BA', 'MK', 'SK', 'CY'];
+        const fetchFor = onS.slice(onS.indexOf('«Предупреждать»'));
+        const onBad = off.filter((c) => (onS.indexOf(NAME[c.cc]) >= 0) !== (offer.indexOf(c.cc) >= 0) ||
+            (offer.indexOf(c.cc) >= 0 && (fetchFor.indexOf(GEN[c.cc]) >= 0) !== !c.fetch)).map((c) => c.cc);
+        const car = sentences.filter((s) => /«Обновить базу сейчас»/.test(s)).join('. ');
+        ok(off.length === 14 && para.indexOf(off.length + ' стран') >= 0 && !misnamed.length && /«Собирать»/.test(fetchFor) && !onBad.length,
+            '15 README «Страны»: the 14 countries off by default named as countries.json has them (banned by law: only DE CH TR; Liechtenstein unclear); only BA MK SK CY offered, «Собирать» for SK CY (S-7, R-2)',
+            off.length + ' off; misnamed: ' + misnamed.join(',') + '; offered wrongly: ' + onBad.join(','));
+        ok(rd.split('«Обновить базу сейчас»').length === 2 && /Cat Clusters 0\.33 и новее/.test(car) && /0\.32 базу камер ещё не берёт/.test(car),
+            '15 README: «Обновить базу сейчас» is a button of Cat Clusters 0.33 and later; 0.32 takes no base (R-1)', car.slice(0, 160));
+    }
     const envNames = (ex.match(/^#? ?RECV_[A-Z_]+(?==)/gm) || []).map((x) => x.replace(/^# ?/, ''));
     const settings = rd.slice(rd.indexOf('## Settings (.env)'), rd.indexOf('## Behind your own proxy'));
     const unnamed = envNames.filter((n) => settings.indexOf('`' + n + '`') < 0);
@@ -1655,6 +1685,86 @@ async function checkRuns() {
     await srv.close();
 }
 
+/* ---------------- 17. the camera page's forms keep only what differs from the defaults (0.31.2) ---------------- */
+
+/** The fields a form of /cams sends when the owner presses its button without a change: hidden lists, the selected options, the checked boxes. */
+function formOf(html, action) {
+    const i = html.indexOf('<form method="post" action="' + action + '">');
+    const f = i < 0 ? '' : html.slice(i, html.indexOf('</form>', i));
+    const out = {};
+    let m;
+    const hidden = /<input type="hidden" name="([a-z]+)" value="([^"]*)">/g;
+    while ((m = hidden.exec(f))) out[m[1]] = m[2];
+    const sel = /<select name="([A-Za-z_]+)">([^]*?)<\/select>/g;
+    while ((m = sel.exec(f))) { const o = /<option value="([a-z]+)" selected>/.exec(m[2]); if (o) out[m[1]] = o[1]; }
+    const box = /<input type="checkbox" name="([A-Za-z_]+)" value="1" checked>/g;
+    while ((m = box.exec(f))) out[m[1]] = '1';
+    return out;
+}
+
+async function checkCamsForms() {
+    const CS = require(path.join(ROOT, 'server', 'cams', 'settings.js'));
+    const dir = tmpDir();
+    const srv = await startServer(dir);
+    const file = path.join(dir, 'cams', 'in', 'settings.json');
+    const saved = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; } };
+    const msg = (r) => (/[?&]m=([a-z_]+)/.exec(String(r.headers.location || '')) || [])[1];
+    const json = (o) => JSON.stringify(o && typeof o === 'object' ? o : null);
+    // S-2: every country of the table on the page, not only those with data
+    let r = await get(srv, '/cams');
+    const modes = formOf(r.text, '/cams/modes');
+    const cs = String(modes.cs || '').split(',');
+    ok(r.status === 200 && ['SK', 'CY', 'DE'].every((cc) => r.text.indexOf('name="m_' + cc + '"') >= 0) && cs.join(',') === CS.COUNTRIES.map((c) => c.cc).join(',') && cs.length === 56,
+        '17 /cams «Страны»: all 56 countries of the table (SK, CY, DE among them), not only those with data, in the form\'s list too (S-2)', r.status + ' ' + cs.length);
+    const asDefault = CS.COUNTRIES.filter((c) => !(modes['m_' + c.cc] === c.mode && (modes['b_' + c.cc] === '1') === c.mobile && (modes['f_' + c.cc] === '1') === c.fetch)).map((c) => c.cc);
+    ok(!asDefault.length, '17 ... each country shows its defaults (mode, «Мобильные», «Собирать») when settings.json has none', asDefault.join(','));
+    // S-3: «Сохранить» writes only what differs from the defaults
+    r = await formPost(srv, '/cams/modes', modes);
+    let s = saved();
+    ok(msg(r) === 'saved' && s && json(s.countries) === '{}', '17 «Сохранить» the countries with nothing changed: settings.json keeps no country (S-3)', msg(r) + ' ' + json(s && s.countries).slice(0, 200));
+    r = await formPost(srv, '/cams/modes', Object.assign({}, modes, { m_BA: 'warn' }));
+    s = saved();
+    ok(msg(r) === 'saved' && s && json(s.countries) === json({ BA: { mode: 'warn', mobile: true, fetch: true } }), '17 Bosnia «Предупреждать»: only BA written, { mode: warn, mobile: true, fetch: true }', json(s && s.countries));
+    r = await get(srv, '/cams');
+    const back = formOf(r.text, '/cams/modes');
+    ok(back.m_BA === 'warn' && back.m_RS === 'warn' && back.m_SK === 'off', '17 ... the page shows Bosnia «Предупреждать», the rest as before', [back.m_BA, back.m_RS, back.m_SK].join(' '));
+    r = await formPost(srv, '/cams/modes', Object.assign({}, back, { m_BA: 'off' }));
+    s = saved();
+    ok(msg(r) === 'saved' && s && json(s.countries) === '{}', '17 Bosnia back to «Выключено» (its default): BA removed', json(s && s.countries));
+    const sk = Object.assign({}, modes, { f_SK: '1' });
+    delete sk.b_RS;
+    r = await formPost(srv, '/cams/modes', sk);
+    s = saved();
+    ok(msg(r) === 'saved' && s && json(s.countries) === json({ RS: { mode: 'warn', mobile: false, fetch: true }, SK: { mode: 'off', mobile: true, fetch: true } }),
+        '17 a box alone counts: Slovakia «Собирать» (still off) and Serbia without «Мобильные» are written whole, nothing else', json(s && s.countries));
+    r = await formPost(srv, '/cams/modes', modes);
+    s = saved();
+    ok(msg(r) === 'saved' && s && json(s.countries) === '{}', '17 ... and both back to their defaults: removed', json(s && s.countries));
+    // S-3b and S-4: the sources the same way; South Tyrol's mobile checks of the day off by default
+    r = await get(srv, '/cams');
+    const src = formOf(r.text, '/cams/sources');
+    const ids = String(src.ss || '').split(',');
+    const shownOn = CS.SOURCES.filter((x) => (src['s_' + x.id] === '1') !== (x.id !== 'it_bz')).map((x) => x.id);
+    ok(ids.join(',') === CS.SOURCES.map((x) => x.id).join(',') && ids.indexOf('it_bz') >= 0 && src.s_it_bz === undefined && !shownOn.length,
+        '17 /cams «Источники»: every source; South Tyrol («мобильные проверки дня») unchecked by default, the rest checked (S-4)', shownOn.join(',') + ' | ' + ids.join(','));
+    r = await formPost(srv, '/cams/sources', src);
+    s = saved();
+    ok(msg(r) === 'saved' && s && json(s.sources) === '{}' && !Object.prototype.hasOwnProperty.call(s.sources, 'it_bz'),
+        '17 «Сохранить» the sources with nothing changed: no source written; South Tyrol, off by its default, not written as false (S-3b)', json(s && s.sources));
+    const flip = Object.assign({}, src, { s_it_bz: '1' });
+    delete flip.s_osm;
+    r = await formPost(srv, '/cams/sources', flip);
+    s = saved();
+    const m1 = msg(r), s1 = json(s && s.sources);
+    const src2 = formOf((await get(srv, '/cams')).text, '/cams/sources');
+    ok(m1 === 'saved' && s1 === json({ osm: false, it_bz: true }) && src2.s_it_bz === '1' && src2.s_osm === undefined,
+        '17 South Tyrol on and OSM off: both written, and the page shows them so', m1 + ' ' + s1);
+    r = await formPost(srv, '/cams/sources', src);
+    s = saved();
+    ok(msg(r) === 'saved' && s && json(s.sources) === '{}', '17 ... both back to their defaults: removed', json(s && s.sources));
+    await srv.close();
+}
+
 async function main() {
     if (process.argv[2] === '--heap-child') return heapChild(process.argv[3], process.argv[4], process.argv[5], process.argv[6]);
     const t0 = Date.now();
@@ -1678,6 +1788,7 @@ async function main() {
         checkDeployFiles();
         checkDocker();
         await checkRuns();
+        await checkCamsForms();
     } finally {
         rmAll();
     }

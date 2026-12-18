@@ -2,8 +2,8 @@
 
 Speed-camera places for the owner's car, collected on the owner's own server from open sources only (never Waze,
 Google, SCDB, Radarbot or any other closed database: their terms forbid it), merged into one base per country and
-packed for the car (Cat Clusters 0.35 reads the packs; 0.36 sends the driver's marks back). Russian help for the owner
-is in README.md («Камеры»); the car's routes are in API.md.
+packed for the car (Cat Clusters 0.33 reads the packs; a later release sends the driver's marks back). Russian help for
+the owner is in README.md («Камеры»); the car's routes are in API.md.
 
 ## Shape
 
@@ -54,7 +54,7 @@ every string from out/ is escaped on the page.
 | `no_nvdb` | NO | NVDB 162 "ATK, punkt", 823 "Streknings-ATK" (LINESTRING and MULTILINESTRING; the pieces of one section, same "Id nummer" or "Navn", chained into one: review D-3) | REST JSON (pages by `neste`), header `X-Client: catrec-cams` | NLOD 2.0 | Statens vegvesen, NVDB (NLOD) | official, 60 m |
 | `lu_radar` | LU | fixed radars, 6 sections | GeoJSON | CC0 1.0 | Administration des ponts et chaussées, geoportail.lu (CC0) | official, 75 m |
 | `be_bxl` | BE (Brussels) | speedcameras, controletrajet | WFS GeoJSON | CC0 | Bruxelles Mobilité (CC0) | official, 40 m |
-| `it_bz` | IT (South Tyrol) | the day's mobile checks, expiring after 24 h | WFS GeoJSON | CC0 1.0 | Provincia autonoma di Bolzano, civis.bz.it (CC0) | official, mobile_zone |
+| `it_bz` | IT (South Tyrol) | the day's mobile checks, expiring after 24 h; off by default (`default: false`): the owner switches it on in «Источники» | WFS GeoJSON | CC0 1.0 | Provincia autonoma di Bolzano, civis.bz.it (CC0) | official, mobile_zone |
 | `fi_vayla` | FI | "Kameravalvonta" signs -> zones of 2 km, confidence 0.5 | OGC API Features | CC BY 4.0 | Väylävirasto (CC BY 4.0) | official, zone |
 
 Addresses and schedules: `server/cams/sources.json`; files with a date in their name (PL, FR) are found through the
@@ -160,11 +160,11 @@ independent source, at most 1.0. A camera gone from every source is gone from th
 
 A pass every 30 s. Serbia once a day at a random minute (stable per day, across restarts too: its seed is in
 `status.json`, review O-5) between 03:00 and 05:00 `RECV_TZ`; tier 2 (HR BA ME MK AL XK SI BG RO GR HU) every 3 days;
-the rest every 7 days; the official feeds every 7 days, South Tyrol every 6 h. A job that failed waits for its next
-term. The first pass after a start takes what is older than its term or never fetched (unless tried within the hour).
-When Serbia's window opens during a long pass, its job goes next. A change of `in/` rebuilds from the cache without
-the network, also between the tries (and pages) of a running job. «Обновить сейчас» (`refresh_n`) fetches tier 1 and 2
-at once. `RECV_CAMS=off`: no request at all, status says so.
+the rest every 7 days; the official feeds every 7 days, South Tyrol (`it_bz`, off by default) every 6 h once switched
+on. A job that failed waits for its next term. The first pass after a start takes what is older than its term or never
+fetched (unless tried within the hour). When Serbia's window opens during a long pass, its job goes next. A change of
+`in/` rebuilds from the cache without the network, also between the tries (and pages) of a running job.
+«Обновить сейчас» (`refresh_n`) fetches tier 1 and 2 at once. `RECV_CAMS=off`: no request at all, status says so.
 
 Crashes and stops (review S-1, O-2 of 17.12.2026): a job's try (`last_try`, `unfinished` + 1, `job`) is written to
 `status.json` before its first request, so a job that kills the process (memory, docker's SIGKILL, a reboot) counts
@@ -205,6 +205,11 @@ Format v1, one JSON object, gzip level 9:
   k (31-bit FNV-1a of the id: the car's «камеры нет» names the camera by it), len (m),
   sec: [[row, endLat1e5, endLon1e5, lenM, flags (bit 0 unofficial), corridorIdx | -1, ord | -1]], corr: ['A1-N:f', ...] }
 ```
+`zone` (t 4): brg ≥ 0 — a stretch of `len` m from (lat, lon) along brg; brg −1 — a circle of radius len/2 around
+(lat, lon). `mobile_zone` (t 3): a spot where mobile cameras are often set up; the car warns along its own road within
+len/2 of it (and in a circle of radius len/2 when it has no heading); a known brg limits the way of travel (bi: both).
+France and Monaco (mode zone) have only zones: never a camera's place.
+
 `decode(obj)` never throws and checks lengths, ranges and the version; `gunzipCapped(buf, max, cb)` streams (Node 8 has
 no maxOutputLength). Mode `zone` (France, Monaco): no exact place; each camera -> a stretch of 4000 m (fast road or
 110+), 300 m (limit 50 or less), else 2000 m, the camera at a share 0.25..0.75 from a hash of its id; without a
@@ -225,7 +230,7 @@ Belgrade-Čačak 6. Each pair of neighbours present in the fresh OSM answer -> t
 unofficial, 130 km/h, confidence 0.4, the straight line as the length (shorter than the road, so the car's average
 comes out low: the road's geometry from OSM is the next step), `ord` in driving order of each direction. That
 gives 29 + 12 + 5 + 5 = 51 sections per direction against the press's 31 points (27 sections): every mainline plaza is
-taken, so the car (0.35) can chain sections of one corridor by `ord` to whatever stretch the ticket really covers. A
+taken, so the car (0.33) can chain sections of one corridor by `ord` to whatever stretch the ticket really covers. A
 plaza missing from OSM -> its pairs skipped, a warning on /cams.
 
 ## Tests

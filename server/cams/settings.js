@@ -5,7 +5,8 @@
  * came from a file and keeps only well-formed fields, so a broken or hand-edited file never breaks a pass.
  *
  *   countries.json   the 56 countries and territories: default mode, mobile, legal note, tier, fetch, bbox
- *   sources.json     the sources: licence, attribution, role, merge radius, schedule, urls
+ *   sources.json     the sources: licence, attribution, role, merge radius, schedule, urls; default (false: off until
+ *                    the owner switches it on, South Tyrol's mobile checks of the day; else on)
  *   in/settings.json { v, countries: { RS: { mode, mobile, fetch } }, sources: { osm: true }, accept: [{source, cc, held}],
  *                      refresh_n, at }                                                              (owner's overrides)
  *   in/manual.json   { v, items: [{ id, type, lat, lon, end_lat?, end_lon?, maxspeed, bearing, bidir, cc, unofficial, note, at }] }
@@ -72,7 +73,7 @@ function effective(settings) {
     const countries = {};
     COUNTRIES.forEach((c) => { countries[c.cc] = Object.assign({}, c, s.countries[c.cc] || {}); });
     const sources = {};
-    SOURCES.forEach((x) => { sources[x.id] = s.sources[x.id] !== undefined ? s.sources[x.id] : true; });
+    SOURCES.forEach((x) => { sources[x.id] = s.sources[x.id] !== undefined ? s.sources[x.id] : x.default !== false; });
     return { countries, sources, accept: s.accept, refresh_n: s.refresh_n };
 }
 

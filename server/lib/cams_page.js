@@ -130,7 +130,7 @@ function render(d, m) {
 
     // 2. countries
     const eff = d.eff;
-    const shown = S.COUNTRIES.filter((c) => c.tier <= 2 || (sc[c.cc] && sc[c.cc].total > 0) || d.settings.countries[c.cc]);
+    const shown = S.COUNTRIES;      // all 56, with data or not (the form takes up to 60): Slovakia and Cyprus are switched on here
     b += '<h2 id="saved">Страны</h2><form method="post" action="/cams/modes"><input type="hidden" name="cs" value="' + shown.map((c) => c.cc).join(',') + '"><div class="wrap"><table>' +
         '<tr><th>Страна</th><th>Режим</th><th>Мобильные</th><th>Собирать</th><th>Всего</th><th>Фикс.</th><th>Красный</th><th>Участки</th><th>Моб.</th><th>Зоны</th><th>Источники</th><th>Свежесть</th><th>Закон</th></tr>';
     shown.forEach((c) => {

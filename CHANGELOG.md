@@ -2,6 +2,23 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 18 2026
+
+- **Receiver 0.31.2: every country on «Камеры», only the owner's changes saved, South Tyrol's daily mobile checks off by
+  default.** «Страны» on `/cams` lists all 56 countries and territories, with data or not, so Slovakia and Cyprus are
+  switched on there too (before, a country without data was hidden and only a hand-edited `data/cams/in/settings.json`
+  could switch it on). «Сохранить» in «Страны» and in «Источники» keeps only what differs from the defaults: a country
+  or source put back to its default is removed, and a default changed by a later server update still reaches everything
+  the owner left alone. South Tyrol's mobile checks of the day (`it_bz`) are off by default, unchecked in «Источники»:
+  they are mobile police, and the pack carries them with no end time; OSM's places where mobile cameras are often set up
+  stay. README «Камеры» says which countries are off by default (Germany, Switzerland, Turkey: banned there;
+  Liechtenstein: law unclear, taken as banned; Kazakhstan and 5 territories: not studied; Bosnia, North Macedonia,
+  Slovakia, Cyprus: law unclear), how to switch on the last four, and that the car takes the base from Cat Clusters 0.33
+  on. For the car: API.md gives the unpack cap (16 MiB, the format's 400 000 rows), CAMS.md and `shared/cams_pack.js`
+  (comments only) say what a zone and a mobile zone cover, CAMS.md that South Tyrol is off by default, and both docs
+  name Cat Clusters 0.33 as the app that reads the packs. Server side only (`server/`, `tools/`; `shared/cams_pack.js`
+  comments).
+
 ## Dec 17 2026
 
 - **Cat Clusters 0.32.0: «Карта», Maps on cluster's map set from Cat Clusters, and a lost HUD map brought back.**

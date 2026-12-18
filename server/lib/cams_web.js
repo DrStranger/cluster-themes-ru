@@ -340,7 +340,14 @@ async function make(ctx) {
             else if (list.some((cc) => S2.MODES.indexOf(form.get('m_' + cc)) < 0)) code = 'e_mode';
             else {
                 code = await change('settings.json', IN_MAX.settings, S2.cleanSettings, (s) => {
-                    list.forEach((cc) => { s.countries[cc] = { mode: form.get('m_' + cc), mobile: form.get('b_' + cc) === '1', fetch: form.get('f_' + cc) === '1' }; });
+                    // only what differs from the table's defaults is kept, so a later change of a default (a server update)
+                    // reaches every country the owner left alone
+                    list.forEach((cc) => {
+                        const row = S2.BY_CC[cc];
+                        const y = { mode: form.get('m_' + cc), mobile: form.get('b_' + cc) === '1', fetch: form.get('f_' + cc) === '1' };
+                        if (y.mode === row.mode && y.mobile === row.mobile && y.fetch === row.fetch) delete s.countries[cc];
+                        else s.countries[cc] = y;
+                    });
                     s.at = now;
                     return 'saved';
                 });
@@ -348,7 +355,18 @@ async function make(ctx) {
         } else if (name === 'sources') {
             const list = String(form.get('ss') || '').split(',').filter(Boolean);
             if (!list.length || list.some((id) => !S2.SRC[id])) code = 'e_bad';
-            else code = await change('settings.json', IN_MAX.settings, S2.cleanSettings, (s) => { list.forEach((id) => { s.sources[id] = form.get('s_' + id) === '1'; }); s.at = now; return 'saved'; });
+            else {
+                code = await change('settings.json', IN_MAX.settings, S2.cleanSettings, (s) => {
+                    // the same for the sources: one at its default (sources.json "default", else on) is not written
+                    list.forEach((id) => {
+                        const on = form.get('s_' + id) === '1';
+                        if (on === (S2.SRC[id].default !== false)) delete s.sources[id];
+                        else s.sources[id] = on;
+                    });
+                    s.at = now;
+                    return 'saved';
+                });
+            }
         } else if (name === 'refresh') {
             code = await change('settings.json', IN_MAX.settings, S2.cleanSettings, (s) => { s.refresh_n = (s.refresh_n || 0) + 1; s.at = now; return 'refresh'; });
         } else if (name === 'accept_held') {

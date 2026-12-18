@@ -3,7 +3,7 @@
 Cat Clusters 0.29.0 «Самописец» (trip recorder): what the car (`shared/rec_upload.js`) and the receiver
 (`server/receiver.js`) agree on. The segment format itself is `shared/rec_format.js`, the same file on both sides.
 Receiver 0.31.0 adds the camera packs (`/api/v1/cams*`, the pack format `shared/cams_pack.js`, server/CAMS.md); the car
-reads them from Cat Clusters 0.35 on.
+reads them from Cat Clusters 0.33 on.
 
 ## Common rules
 
@@ -169,8 +169,9 @@ One pack: `set` is a country in lower case (`rs`, `hr`, ...), `balkans` or `euro
 
 - 200: the body is the pack's gzip as stored (`Content-Type: application/gzip`), with `ETag: "<serial>-<sha8>"`,
   `X-Sha256` (hex SHA-256 of the body: check it before you keep the pack), `X-Cams-Serial`, `X-Cams-Count`,
-  `Content-Length`. Unpack with a cap (`shared/cams_pack.js` `gunzipCapped`, 2 MiB is enough for any set) and read it
-  with `decode()`. A country that is `off` is never in a pack; a `zone` country (France) has zones, never exact places.
+  `Content-Length`. Unpack with a cap (`shared/cams_pack.js` `gunzipCapped`; 16 MiB, the format's 400 000 rows:
+  `europe` of 12.2026 is about 0.5 MiB gzipped and 1.6 MiB unpacked) and read it with `decode()`. A country that is
+  `off` is never in a pack; a `zone` country (France) has zones, never exact places.
 - 304 with the same `ETag`: `If-None-Match` names the current ETag (`W/"..."` and lists are accepted).
 - 400 `bad_set` (never): `set` is not `^[a-z]{2}$`, `balkans` or `europe`; 400 `bad_request` (never): `f` is not a
   number.

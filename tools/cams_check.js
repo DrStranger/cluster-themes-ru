@@ -9,7 +9,9 @@
  * One line per check ("ok" with --verbose, "FAIL", "skip", "info"), exit 1 on any failure, an uncaught exception, an
  * unhandled rejection or the 120 s watchdog. A network fuse first: https / http requests and DNS lookups to any host but
  * 127.0.0.1 are refused and FAIL.
- *   1. countries.json: the 56 rows, the modes the contract fixes, bboxes, notes; the country guess.
+ *   1. countries.json: the 56 rows, the modes the contract fixes, bboxes, notes; the country guess; sources.json's
+ *      defaults (South Tyrol's mobile checks of the day off until the owner switches them on: S-4 of 18.12.2026), and
+ *      CAMS.md says so.
  *   2. The pack: encode / decode both ways, differences, the same bytes for the same input, decode's checks, sizes of
  *      synthetic sets, gunzipCapped, es2017_check, decode and gunzipCapped under node:8.16.2-alpine (skip without docker).
  *   3. OpenStreetMap: every rule of osm.js on osm/rules.json, the real samples, the query; user / uid never kept.
@@ -18,8 +20,8 @@
  *   5. Merging: distances, directions, families, priorities, folding into sections, hiding, ids, first/last seen.
  *   6. The shrink guard: a source down 30 %, a country down 20 %, zero after 5..19, small numbers, «Принять новое».
  *   7. Network and schedule: mirrors on every kind of failure, the doubling pause and 8 tries, one request at a time,
- *      the gaps, the night window, tiers, feeds, refresh_n, in/ changes without the network, RECV_CAMS=off, https only,
- *      the User-Agent, X-Client.
+ *      the gaps, the night window, tiers, feeds, refresh_n, in/ changes without the network, South Tyrol only when
+ *      switched on, RECV_CAMS=off, https only, the User-Agent, X-Client.
  *   8. Publishing: atomic, 5 kept, current.json, same content -> same serial and ETag, off countries, France's zones,
  *      Norway without mobile zones, expired mobile zones, the attribution.
  *   9. The receiver's API: index, 200 / 304 / 400 / 404 / 422 / 401 / 403 / 405 / 429, X-Sha256, marks and their errors.
@@ -322,6 +324,18 @@ function checkCountries() {
         S.candidates(45.7967, 15.9986).indexOf('HR') >= 0 && S.candidates(45.7967, 15.9986).indexOf('SI') >= 0 && S.candidates(44.8149, 20.4503).join() === 'RS,RO' &&
         S.countryByGrid({ cell: 0.05, cells: { '896:409': 'RS' } }, 44.8149, 20.4503, ['RS', 'RO']) === 'RS' && S.countryByGrid({ cell: 0.05, cells: {} }, 44.8149, 20.4503, ['RS', 'RO']) === null,
         '1 the country guess by the smallest bbox (Belgrade, Paris, Monaco, the sea); bboxes overlap at borders: Zagreb is a candidate of HR and SI, Belgrade of RS and RO; the builder\'s grid of cameras decides');
+    // S-4: South Tyrol's mobile checks of the day (it_bz) only when the owner switches them on; every other source on
+    const e0 = S.effective({}), e1 = S.effective({ sources: { it_bz: true } });
+    const notOn = S.SOURCES.filter((x) => x.id !== 'it_bz' && !(e0.sources[x.id] === true && x.default === undefined)).map((x) => x.id);
+    ok(S.SRC.it_bz.default === false && e0.sources.it_bz === false && e1.sources.it_bz === true && !notOn.length,
+        '1 sources.json: South Tyrol\'s mobile checks of the day (it_bz) off by default, on when the owner says so; every other source on by default (S-4)', JSON.stringify(e0.sources) + ' ' + notOn.join(','));
+    // ... and CAMS.md says so where it lists the sources and their schedule (review R-3 of 18.12.2026)
+    const md = fs.readFileSync(path.join(ROOT, 'server', 'CAMS.md'), 'utf8');
+    const sched = md.slice(md.indexOf('## Schedule and network'), md.indexOf('\n## ', md.indexOf('## Schedule and network') + 3)).replace(/\s+/g, ' ');
+    const offSrc = S.SOURCES.filter((x) => x.default === false).map((x) => x.id);
+    const undoc = offSrc.filter((id) => !/off by default/.test((new RegExp('^\\| `' + id + '` \\|.*$', 'm').exec(md) || [''])[0]) ||
+        !new RegExp('`' + id + '`, off by default\\) every [^.]* once switched on').test(sched));
+    ok(offSrc.join() === 'it_bz' && sched.length > 100 && !undoc.length, '1 CAMS.md: a source off by default says so in «Sources (v1)» and in «Schedule and network» (it_bz)', offSrc.join() + ' | ' + undoc.join());
     const catFile = process.env.CAMS_CATALOG;
     if (catFile && fs.existsSync(catFile)) {
         const cat = JSON.parse(fs.readFileSync(catFile, 'utf8')).filter((c) => c.iso2);
@@ -802,7 +816,7 @@ async function checkShrink() {
         return { type: 'Feature', id: 'TrafficReport-SpeedChecks.' + i, geometry: { type: 'Point', coordinates: [G.r6(p[1]), G.r6(p[0])] }, properties: { ID: itDay * 1000 + i, END_DATE: null } };
     }) });
     const itSrv = await fakeServer(() => ({ body: itFeat(itN) }));
-    writeIn(itDir, 'settings.json', settingsFor(['IT'], { sources: { osm: false } }));
+    writeIn(itDir, 'settings.json', settingsFor(['IT'], { sources: { osm: false, it_bz: true } }));      // off by default (S-4)
     const BI = await builder(itDir, { urls: { it_bz: { wfs: itSrv.base + '/it' } } });
     await BI.c.pass();
     const itMob = () => { const pk = packOf(itDir, 'it'); return pk ? pk.d.type.filter((t) => t === 'mobile_zone').length : 0; };
@@ -895,7 +909,7 @@ async function checkNetwork() {
         let clock = null;
         const ovp = await fakeServer(overpassHandler({ RS: camNodes(3), HR: camNodes(2, 970000000), AT: camNodes(2, 980000000) }), () => clock.now);
         const feeds = await feedServer(() => clock.now);
-        writeIn(dir, 'settings.json', settingsFor(['RS', 'HR', 'AT', 'PL', 'IT'], { sources: { fr_radars: false, no_nvdb: false, lu_radar: false, be_bxl: false, fi_vayla: false } }));
+        writeIn(dir, 'settings.json', settingsFor(['RS', 'HR', 'AT', 'PL', 'IT'], { sources: { fr_radars: false, no_nvdb: false, lu_radar: false, be_bxl: false, it_bz: true, fi_vayla: false } }));
         const B = await builder(dir, { endpoints: [ovp.base + '/api/interpreter'], urls: feeds.urls, now: Date.UTC(2026, 11, 14, 11, 7, 0) });
         clock = B.clock;
         const start = clock.now;
@@ -918,7 +932,7 @@ async function checkNetwork() {
         ok(maxIn === 1, '7 ... never two requests at once over 8 days of passes', maxIn);
         // refresh_n: tier 1 and 2 now, not the rest
         const n0 = { RS: at('RS').length, HR: at('HR').length, AT: at('AT').length };
-        const s = settingsFor(['RS', 'HR', 'AT', 'PL', 'IT'], { refresh_n: 1, sources: { fr_radars: false, no_nvdb: false, lu_radar: false, be_bxl: false, fi_vayla: false } });
+        const s = settingsFor(['RS', 'HR', 'AT', 'PL', 'IT'], { refresh_n: 1, sources: { fr_radars: false, no_nvdb: false, lu_radar: false, be_bxl: false, it_bz: true, fi_vayla: false } });
         writeIn(dir, 'settings.json', s);
         await B.c.pass();
         ok(at('RS').length === n0.RS + 1 && at('HR').length === n0.HR + 1 && at('AT').length === n0.AT, '7 «Обновить сейчас» (refresh_n): Serbia and the neighbours at once, the rest on their terms');
@@ -931,6 +945,23 @@ async function checkNetwork() {
         ok(ovp.hits.length + feeds.hits.length === hits && outJ(dir, 'packs', 'current.json').serial > serial && packOf(dir, 'rs').d.k.indexOf(P.key31('man:aaaaaaaaaaaa')) >= 0,
             '7 a change of in/ (an own record) -> new packs at the next pass, no request');
         await B.c.close(); await ovp.close(); await feeds.close();
+    }
+    // South Tyrol off by default (S-4): a pass with the defaults makes no it_bz job and asks nothing of its feed; switched on, it does
+    {
+        const runIt = async (sources) => {
+            const dir = tmpDir();
+            const feeds = await feedServer();
+            writeIn(dir, 'settings.json', settingsFor(['IT'], { sources }));
+            const B = await builder(dir, { urls: feeds.urls });
+            await B.c.pass();
+            const r = { job: B.c.state.jobs['it_bz:IT'], hits: feeds.hits.filter((h) => h.url === '/it').length, mob: (() => { const pk = packOf(dir, 'it'); return pk ? pk.d.type.filter((t) => t === 'mobile_zone').length : 0; })() };
+            await B.c.close(); await feeds.close();
+            return r;
+        };
+        const def = await runIt({ osm: false }), on = await runIt({ osm: false, it_bz: true });
+        ok(def.job === undefined && def.hits === 0 && def.mob === 0 && on.job && on.job.count > 0 && on.hits === 1 && on.mob === on.job.count,
+            '7 South Tyrol with the defaults: no it_bz:IT job, no request to its feed, no mobile zone in the pack; switched on in «Источники»: fetched and packed (S-4)',
+            JSON.stringify(def) + ' | ' + JSON.stringify(on).slice(0, 160));
     }
     // RECV_CAMS=off; wrong settings
     {
@@ -963,7 +994,7 @@ async function fullBuild(dir, extra) {
     const OV = { RS: els('osm/rs_belgrade.json').concat(els('osm/rs_tolls.json')), HR: els('osm/hr_zagreb.json'), CZ: els('osm/avg_section.json'), HU: els('osm/hu_toll.json') };
     const ovp = await fakeServer(overpassHandler(OV));
     const feeds = await feedServer();
-    writeIn(dir, 'settings.json', settingsFor(['RS', 'HR', 'CZ', 'HU', 'PL', 'FR', 'NO', 'LU', 'BE', 'IT', 'FI'], extra));
+    writeIn(dir, 'settings.json', settingsFor(['RS', 'HR', 'CZ', 'HU', 'PL', 'FR', 'NO', 'LU', 'BE', 'IT', 'FI'], Object.assign({ sources: { it_bz: true } }, extra || {})));     // South Tyrol: off by default (S-4)
     const B = await builder(dir, { endpoints: [ovp.base + '/api/interpreter'], urls: feeds.urls });
     await B.c.pass();
     return { B, ovp, feeds, OV };
@@ -991,7 +1022,7 @@ async function checkPublish() {
         '8 the attribution of every source of the set in the header', attr);
     // nothing changed -> same serial and ETag
     const s0 = cur.sets.rs;
-    writeIn(dir, 'settings.json', settingsFor(['RS', 'HR', 'CZ', 'HU', 'PL', 'FR', 'NO', 'LU', 'BE', 'IT', 'FI'], { refresh_n: 1 }));
+    writeIn(dir, 'settings.json', settingsFor(['RS', 'HR', 'CZ', 'HU', 'PL', 'FR', 'NO', 'LU', 'BE', 'IT', 'FI'], { refresh_n: 1, sources: { it_bz: true } }));
     await c.pass();
     const cur2 = outJ(dir, 'packs', 'current.json');
     ok(cur2.sets.rs.serial === s0.serial && cur2.sets.rs.etag === s0.etag && F.ovp.hits.filter((h) => ccOfQuery(h.body) === 'RS').length === 2,
@@ -1032,7 +1063,7 @@ async function checkPublish() {
     ok(zc.length === 2000 && rmin >= 0.249 && rmax <= 0.451, '8 zones without a direction: the centre 0.25..0.45 L from the camera (inside the circle of L/2, never at its centre)',
         'min ' + rmin.toFixed(3) + ' max ' + rmax.toFixed(3) + ' (L 300: at least 75 m)');
     // FR to warn -> exact places; HR off -> no HR anywhere
-    const s3 = settingsFor(['RS', 'HR', 'CZ', 'HU', 'PL', 'FR', 'NO', 'LU', 'BE', 'IT', 'FI'], { refresh_n: 1, countries: { FR: { mode: 'warn', fetch: true }, HR: { mode: 'off', fetch: true } } });
+    const s3 = settingsFor(['RS', 'HR', 'CZ', 'HU', 'PL', 'FR', 'NO', 'LU', 'BE', 'IT', 'FI'], { refresh_n: 1, sources: { it_bz: true }, countries: { FR: { mode: 'warn', fetch: true }, HR: { mode: 'off', fetch: true } } });
     writeIn(dir, 'settings.json', s3);
     F.B.clock.now += 30000;
     await c.pass();
@@ -1212,7 +1243,8 @@ async function checkPage() {
     ok(r.text.indexOf('Неизвестный режим.') >= 0 && (await page(srv, '/cams?m=<script>')).text.indexOf('<script>') < 0, '10 the message by its code, never the text of the URL');
     r = await form(srv, '/cams/sources', { ss: 'osm,fi_vayla', s_osm: '1' });
     s = JSON.parse(fs.readFileSync(IN('settings.json'), 'utf8'));
-    ok(msgOf(r) === 'saved' && s.sources.osm === true && s.sources.fi_vayla === false && (await refusedSame('/cams/sources', { ss: 'waze', s_waze: '1' }, 'e_bad')), '10 sources on and off; an unknown source refused');
+    ok(msgOf(r) === 'saved' && !('osm' in s.sources) && s.sources.fi_vayla === false && (await refusedSame('/cams/sources', { ss: 'waze', s_waze: '1' }, 'e_bad')),
+        '10 sources on and off (one left at its default is not written: S-3b); an unknown source refused', JSON.stringify(s.sources));
     r = await form(srv, '/cams/refresh', {});
     s = JSON.parse(fs.readFileSync(IN('settings.json'), 'utf8'));
     ok(msgOf(r) === 'refresh' && s.refresh_n === 1, '10 «Обновить сейчас»: refresh_n + 1');
@@ -1386,7 +1418,7 @@ async function checkE2E() {
     ok(r.status === 200 && eu.ok && has('osm:n7777750241') && has('osm:n7777750242') && has('pl:PDW.O.2.001-pt') && has('no:78774532') && has('lu:68') && has('be:214699') && nSec('A1-S:f') === 29 && nSec('A1-N:b') === 12,
         '12 the builder on the fixtures -> packs -> the receiver -> decode: the cameras of every source, the toll sections by corridor', sets.join(',') + ' ' + eu.n);
     ok(eu.cc.filter((x) => x === 'FR').length > 0 && eu.type.filter((t, i) => eu.cc[i] === 'FR').every((t) => t === 'zone'), '12 France in europe: zones only');
-    const s = settingsFor(['RS', 'HR', 'CZ', 'HU', 'PL', 'FR', 'NO', 'LU', 'BE', 'IT', 'FI']);
+    const s = settingsFor(['RS', 'HR', 'CZ', 'HU', 'PL', 'FR', 'NO', 'LU', 'BE', 'IT', 'FI'], { sources: { it_bz: true } });
     writeIn(cams, 'settings.json', s);
     r = await form(srv, '/cams/modes', { cs: 'FR', m_FR: 'off', f_FR: '1', b_FR: '1' });
     F.B.clock.now += 30000;

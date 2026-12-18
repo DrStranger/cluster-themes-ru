@@ -1,13 +1,14 @@
 'use strict';
 /**
  * cams_pack.js - the camera pack the owner's server builds for the car (server/cams/, server/CAMS.md) and the car
- * reads (Cat Clusters 0.35): one JSON object, columnar, gzip level 9 on the wire. ES2017 and Node 8 core modules only:
+ * reads (Cat Clusters 0.33): one JSON object, columnar, gzip level 9 on the wire. ES2017 and Node 8 core modules only:
  * this very file runs on the car (Node 8.16.2) and on the server (Node 24).
  *
  *   const P = require('./cams_pack');
  *   const obj = P.encode(records, header);      // server: the object to JSON.stringify and gzip
  *   const d = P.decode(obj);                    // car: { ok, error, meta, n, lat[], lon[], type[], ... }, never throws
- *   P.gunzipCapped(buf, maxBytes, (err, out) => {});   // car: gunzip with a cap (Node 8 has no maxOutputLength)
+ *   P.gunzipCapped(buf, maxBytes, (err, out) => {});   // car: gunzip with a cap (Node 8 has no maxOutputLength):
+ *                                                      // 16 MiB, the format's 400 000 rows (europe of 12.2026: 1.6 MiB)
  *
  * Format v1 (server/CAMS.md "Pack"):
  *   { v: 1, set, serial, built (ISO UTC), attr, lic: [[source, licence, attribution]], cc: { RS: ['warn', flags] },
@@ -17,6 +18,10 @@
  *     k (31-bit FNV-1a of the record id), len (m: zone or section length, 0 for points),
  *     sec: [[row, endLat1e5, endLon1e5, lenM, flags (bit 0 unofficial), corridorIdx | -1, ord | -1]], corr: ['A1-N', ...] }
  * cc flags: bit 0 = mobile zones may not be warned about in that country.
+ * zone (t 4): brg >= 0 - a stretch of len m from (lat, lon) along brg; brg -1 - a circle of radius len/2 around
+ * (lat, lon). mobile_zone (t 3): a spot where mobile cameras are often set up; the car warns along its own road within
+ * len/2 of it (and in a circle of radius len/2 when it has no heading); a known brg limits the way of travel (bi: both).
+ * France and Monaco (mode zone) have only zones: never a camera's place.
  */
 const zlib = require('zlib');
 
