@@ -23,6 +23,12 @@
  * after that try, and after a second unfinished start only at its next term (shown on /cams). The pulse (status.json
  * every 5 min) goes on during a job, with the job and its try (review O-3). close() cuts the request on the wire.
  * Memory (review O-1): the bases stay on disk (out/db); a rebuild reads one country at a time.
+ *
+ * Camera files the owner supplies (files.js, server/CAMS.md "File sources"): in/paid/<dir>/ is listed every pass; a
+ * set is parsed when its listing (names, sizes, mtimes) is the same as at the previous pass (a copy in progress is
+ * never half-read), again once a day or when the labels of the country rule changed by a tenth; its records go
+ * through take() per country like a feed's (the shrink guard included), its date is the newest file's. It is used
+ * while on, there and at most maxDays old; never fetched, never in freshness.
  */
 const path = require('path');
 const crypto = require('crypto');
@@ -39,6 +45,7 @@ const M = require('./merge');
 const PUB = require('./publish');
 const P = require('../../shared/cams_pack');
 const RST = require('./adapters/rs_toll');
+const FD = require('./files');
 
 const VERSION = '0.31.2';
 const gzip = util.promisify(zlib.gzip);
@@ -54,6 +61,7 @@ const JOB_MAX_BYTES = 24 * 1048576;     // a feed's job: all its answers togethe
 const KEEP_PACKS = 5;
 const MARKS_VIEW_MAX = 2000;
 const REFUSED = Log.allow(['source', 'cc', 'endpoint', 'count', 'prev', 'set', 'serial', 'tries', 'jobs']);
+const FILE_FIELDS = { seen: 's', sig: 's', tried: 's', done: 's', running: 's', file_at: 'n', run_at: 'n', files: 'n', skipped: 'n', labels: 'n', err: 's', dir_err: 's', state: 's', used: 'b', stats: 'o', hashes: 'o' };
 
 function tzOk(tz) {
     try { new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(0); return true; } catch (e) { return false; }
@@ -86,6 +94,7 @@ function config(env, over) {
         timeouts: o.timeouts || null,
         caps: o.caps || null,
         parseBudget: o.parseBudget || null,
+        fileBudget: o.fileBudget || null,         // checks only: files.js BUDGET otherwise
         noTimer: !!o.noTimer
     };
 }
@@ -102,7 +111,7 @@ async function start(opts) {
     const net = NET.make({ now: cfg.now, sleep: cfg.sleep, version: VERSION, allowHttpLocal: cfg.allowHttpLocal, timeouts: cfg.timeouts, caps: cfg.caps });
     const st = {
         on: cfg.on, why: cfg.on ? null : 'off', started: cfg.now(), at: 0, pass_at: 0, version: VERSION, jobs: {}, endpoint: null,
-        applied: { refresh_n: null }, warnings: [], country_held: {}, pub: {}, errors_dir: null, next_expiry: null, job: null,
+        applied: { refresh_n: null }, warnings: [], country_held: {}, pub: {}, errors_dir: null, next_expiry: null, job: null, files: {}, big: null,
         seed: crypto.randomBytes(8).toString('hex')        // the night window's minute per day (kept: review O-5)
     };
     const ovpState = { last: null };
@@ -112,6 +121,7 @@ async function start(opts) {
     let seen = {};
     let inp = null;                  // the owner's files as last read
     const acceptedNow = new Set();   // countries whose held drop the owner just accepted: no country guard on their next build
+    const crashedHere = new Set();   // file sources whose set this process found it had died on: not again until a restart
     let inSig = null, ready = false, closing = false, busy = null, timer = null, pulseTimer = null, lastDirLog = 0, lastStatusWrite = 0, first = true;
     let statusChain = Promise.resolve();
     const today = () => new Date(cfg.now()).toISOString().slice(0, 10);
@@ -170,6 +180,20 @@ async function start(opts) {
             if (typeof s.endpoint === 'string' && cfg.mirrors.indexOf(s.endpoint) >= 0) { st.endpoint = s.endpoint; ovpState.last = s.endpoint; }
             if (typeof s.seed === 'string' && /^[0-9a-f]{16}$/.test(s.seed)) st.seed = s.seed;
             if (s.job && typeof s.job === 'object' && typeof s.job.key === 'string') log.warn('cams_cut', { source: String(s.job.key).split(':')[0].slice(0, 12), cc: String(s.job.key).split(':')[1] || '', tries: Number(s.job.try) || 0 });
+            // the file sources' last listing and run: a restart does not parse an unchanged set again
+            if (s.files && typeof s.files === 'object') {
+                FD.ids().forEach((id) => {
+                    const x = s.files[id];
+                    if (!x || typeof x !== 'object') return;
+                    const f = {};
+                    Object.keys(FILE_FIELDS).forEach((k) => {
+                        const t = FILE_FIELDS[k], v = x[k];
+                        if ((t === 's' && typeof v === 'string' && v.length <= 64) || (t === 'n' && typeof v === 'number' && isFinite(v)) || (t === 'b' && typeof v === 'boolean') ||
+                            (t === 'o' && v && typeof v === 'object')) f[k] = v;
+                    });
+                    st.files[id] = f;
+                });
+            }
         }
         const c = await FS.readJson(F('packs', 'current.json'), S.OUT_MAX.current);
         if (c && Number.isInteger(c.serial) && c.sets && typeof c.sets === 'object') current = { v: 1, serial: c.serial, sets: c.sets };
@@ -431,9 +455,10 @@ async function start(opts) {
         const eff = inp.eff;
         const recs = [];
         const sig = [];
-        for (const id of ['osm', 'rs_toll'].concat(Object.keys(ADAPTERS))) {
+        for (const id of ['osm', 'rs_toll'].concat(Object.keys(ADAPTERS), FD.ids())) {
             const s = S.SRC[id];
             if (!eff.sources[id] || (s.countries[0] !== '*' && s.countries.indexOf(cc) < 0)) continue;
+            if (S.isFile(id) && !fileUse(id, eff)) continue;            // off, gone or too old: its caches stay on disk, unused
             const c = await cache(id, cc, true);
             if (c) { c.records.forEach((r) => recs.push(r)); sig.push(id); }
         }
@@ -441,7 +466,7 @@ async function start(opts) {
         const before = await metaOf(cc);
         if (!recs.length && !before) return false;
         const seenCc = Object.assign({}, seen[cc] || {});
-        const m = M.merge(recs, { today: today(), seen: seenCc, hides: own.hides });
+        const m = M.merge(recs, { today: today(), seen: seenCc, hides: own.hides, twins: true });
         // the country guard counts what stays: a day list's checks (expires) come and go every day (review D-8)
         const n = m.records.filter((r) => typeof r.expires !== 'number').length;
         const prevPub = st.pub[cc] ? st.pub[cc].n : 0;
@@ -473,8 +498,119 @@ async function start(opts) {
 
     function freshness(cc) {
         let t = 0;
-        Object.keys(st.jobs).forEach((k) => { const j = st.jobs[k]; if (j.cc === cc && j.last_ok > t) t = j.last_ok; });
+        Object.keys(st.jobs).forEach((k) => { const j = st.jobs[k]; if (j.cc === cc && j.last_ok > t && !S.isFile(j.source)) t = j.last_ok; });
         return t || null;
+    }
+
+    /* ---------------- the owner's camera files (in/paid/<dir>/: files.js) ---------------- */
+
+    /**
+     * A file source's records are used: on, its folder has files, its last good set at most maxDays old, and the builder
+     * did not die on its set (crashed: its caches may be half the new set's, and they killed it).
+     */
+    function fileUse(id, eff) {
+        const f = st.files[id];
+        const s = S.SRC[id];
+        return !!(eff.sources[id] && f && f.done && f.sig && f.sig !== 'none' && f.err !== 'crashed' && f.file_at && cfg.now() - f.file_at <= (s.maxDays || 365) * DAY);
+    }
+
+    /** The count of the country rule's labels as the jobs know it (a run again when it changed by a tenth). */
+    function labelSum() {
+        let n = 0;
+        Object.keys(st.jobs).forEach((k) => { const j = st.jobs[k]; if (!S.isFile(j.source) && j.source !== 'rs_toll') n += j.count || 0; });
+        return n;
+    }
+
+    /**
+     * One run of a file source: parse its files, take its records per country. -> the countries whose cache changed.
+     * `running` is on disk before the parse and cleared after the pass's rebuild (passBody): a builder killed in between
+     * (memory: docker's OOM kill) finds it at its start and skips that set (crashed) instead of dying on it again.
+     */
+    async function fileRun(id, list, f, changed, eff) {
+        const t0 = Date.now();
+        f.tried = list.sig;
+        f.run_at = cfg.now();
+        f.labels = labelSum();
+        f.running = list.sig;
+        await writeStatus();
+        let r;
+        try {
+            r = await FD.run(id, list, { L: await FD.labels(F('src')), now: cfg.now(), others: FD.othersOf(id, st.jobs, (o) => fileUse(o, eff)), budget: cfg.fileBudget || undefined });
+        } catch (e) {
+            r = { err: String(e && e.code || 'error').slice(0, 30), stats: null };
+        }
+        f.err = r.err || null;
+        if (r.stats) f.stats = r.stats;
+        if (r.err) {
+            log.warn('files', { source: id, status: 'error', code: f.err, n: list.files.length, bytes: list.bytes, ms: Date.now() - t0 });
+            return;
+        }
+        // every country with rows now or a cache before: one whose rows are all gone gets 0 (the shrink guard decides);
+        // the records of one country at a time (heap); the same records as last time: nothing to take (the daily run)
+        const ccs = new Set(r.ccs);
+        for (const c of S.COUNTRIES) if (!ccs.has(c.cc) && await cache(id, c.cc)) ccs.add(c.cc);
+        const hashes = f.hashes && typeof f.hashes === 'object' ? f.hashes : {};
+        f.hashes = {};
+        for (const cc of Array.from(ccs).sort()) {
+            const recs = r.records(cc);
+            const h = sha(JSON.stringify(recs)).slice(0, 16);
+            const j = st.jobs[id + ':' + cc];
+            if (hashes[cc] === h && j && (j.held ? j.held.hash === h : await cache(id, cc))) { f.hashes[cc] = h; continue; }
+            const t = await take(id, cc, { records: recs, errors: 0, dropped: 0, feedDate: r.feedDate }, 0, 0, null);
+            if (t === 'ok') { changed.add(cc); st.jobs[id + ':' + cc].last_ok = list.newest; }
+            if (t === 'held') st.jobs[id + ':' + cc].held.hash = h;
+            if (t !== 'error') f.hashes[cc] = h;
+        }
+        f.done = list.sig;
+        f.file_at = list.newest;
+        log.info('files', { source: id, status: 'ok', n: list.files.length, bytes: list.bytes, rows: r.stats.rows, ms: Date.now() - t0 });
+    }
+
+    /**
+     * The file sources at the start of a pass: list each folder; parse a set whose listing is the same as at the previous
+     * pass and new (or a day old, or the labels changed by a tenth). -> { changed: Set of countries, full: in use changed }
+     */
+    async function filePass(inp) {
+        const out = { changed: new Set(), full: false };
+        for (const id of FD.ids()) {
+            const s = S.SRC[id];
+            const f = st.files[id] || (st.files[id] = {});
+            const list = await FD.listing(D.in, id);
+            const errBefore = f.dir_err || null;
+            f.dir_err = list.err;
+            // the builder died during the last run of this very set (a pass sets running and clears it when done)
+            if (f.running) {
+                if (f.running === list.sig) {
+                    f.err = 'crashed';
+                    crashedHere.add(id);
+                    log.warn('files', { source: id, status: 'error', code: 'crashed', n: list.files.length, bytes: list.bytes });
+                }
+                delete f.running;
+            }
+            // a folder or file the builder may not read, or a link: the last listing stays (f.seen, f.sig, f.files; never
+            // an empty set: review 18.12.2026), nothing is parsed, nothing dropped. Else a listing changed since the last
+            // pass: one more pass first
+            if (list.err) {
+                if (list.err !== errBefore) log.warn('files', { source: id, status: 'error', code: list.err, n: list.files.length });
+            } else if (list.sig !== f.seen) f.seen = list.sig;
+            else {
+                f.sig = list.sig;
+                f.files = list.files.length;
+                f.skipped = list.skipped;
+                const ls = labelSum();
+                // a set it died on: not again in this process, only when its files change or the builder is started again
+                // (docker compose restart cams: one more try; the kill's own restart finds running and skips it)
+                const again = f.err === 'crashed' ? !crashedHere.has(id) : (cfg.now() - (f.run_at || 0) >= DAY || Math.abs(ls - (f.labels || 0)) > Math.max(100, 0.1 * (f.labels || 0)));
+                const due = list.sig !== 'none' && inp.eff.sources[id] && (list.sig !== f.tried || again);
+                if (due) await fileRun(id, list, f, out.changed, inp.eff);
+            }
+            const use = fileUse(id, inp.eff);
+            if (use !== !!f.used) { f.used = use; out.full = true; }
+            const age = f.file_at ? cfg.now() - f.file_at : 0;
+            f.state = !inp.eff.sources[id] ? 'off' : f.dir_err ? 'error' : !f.sig ? 'wait' : f.sig === 'none' ? 'none' : !f.done ? (f.err ? 'error' : 'wait') :
+                age > (s.maxDays || 365) * DAY ? 'expired' : f.err ? 'error' : age > (s.warnDays || 30) * DAY ? 'old' : 'ok';
+        }
+        return out;
     }
 
     /**
@@ -492,6 +628,8 @@ async function start(opts) {
         const cells = {};
         const pending = inp.marks.marks.filter((m) => m.state === 'pending').slice(0, MARKS_VIEW_MAX)
             .map((m) => ({ m, cands: S.candidates(m.lat, m.lon), keyAt: Infinity, keyHit: null, best: 300, near: null }));
+        // per source: its records in the bases, those merged with another source's, the cameras it alone brings
+        const bySrc = {};
         for (const c of S.COUNTRIES) {
             const recs = await loadRecs(c.cc);
             if (!recs) continue;
@@ -503,6 +641,14 @@ async function start(opts) {
                 x.total++;
                 x.types[r.type] = (x.types[r.type] || 0) + 1;
                 new Set(r.src.filter((s) => !s.folded).map((s) => s.source)).forEach((s) => { x.sources[s] = (x.sources[s] || 0) + 1; });
+                const all = new Set(r.src.map((s) => s.source));
+                r.src.forEach((s) => {
+                    const b = bySrc[s.source] || (bySrc[s.source] = { total: 0, merged: 0, added: 0, toll: 0 });
+                    b.total++;
+                    if (all.size > 1) b.merged++;
+                    if (s.toll) b.toll++;
+                });
+                if (all.size === 1) bySrc[r.src[0].source].added++;
                 if (r.hidden) {
                     x.hidden++;
                     if (hidden.length < 500) hidden.push({ id: r.id, cc: c.cc, type: r.type, maxspeed: r.maxspeed, lat: r.lat, lon: r.lon, mark: r.hidden.mark });
@@ -540,13 +686,19 @@ async function start(opts) {
         let changed = false;
         const built = new Date(nowMs).toISOString();
         const keep = {};
+        const dups = {};
         for (const set of Object.keys(sets).sort()) {
-            const rows = [];
+            const all = [];
             const srcIds = new Set();
             sets[set].forEach((cc) => {
-                (rowsBy[cc] || []).forEach((r) => rows.push(r));
+                (rowsBy[cc] || []).forEach((r) => all.push(r));
                 (srcBy[cc] || new Set()).forEach((x) => srcIds.add(x));
             });
+            // no camera twice in a pack (15 m; 30 m across a border), then the self-check counts what is left (0)
+            const dd = PUB.dedupe(all);
+            const rows = dd.rows;
+            dups[set] = { removed: dd.removed, xborder: dd.xborder, left: PUB.nearPairs(rows) };
+            if (dups[set].left) log.warn('pack_check', { set, n: dups[set].left, removed: dd.removed });
             const cur = current.sets[set];
             const trial = PUB.pack(set, rows, eff, srcIds, 0, '');
             if (cur && cur.content === trial.content) { keep[set] = cur; continue; }
@@ -562,11 +714,13 @@ async function start(opts) {
             await FS.writeAtomic(F('packs', file), gz, D.tmp);
             current.serial = serial;
             keep[set] = { serial, sha256: sha(gz), file, bytes: gz.length, count: rows.length, built, etag: PUB.etag(serial, gz), content: p.content };
-            log.info('publish', { set, serial, count: rows.length, bytes: gz.length });
+            log.info('publish', { set, serial, count: rows.length, bytes: gz.length, removed: dd.removed, n: dups[set].left });
             changed = true;
         }
         if (Object.keys(current.sets).some((x) => !keep[x])) changed = true;
         current.sets = keep;
+        const eu = keep.europe;
+        st.big = eu && (eu.bytes > PUB.BIG_PACK || eu.count > PUB.BIG_ROWS) ? { bytes: eu.bytes, count: eu.count } : null;
         if (changed) {
             await writeView('current', S.OUT_MAX.current, current, F('packs', 'current.json'));
             // the 5 newest files of each set stay; the others (and the sets that are gone) go
@@ -588,7 +742,15 @@ async function start(opts) {
             x.count += j.count || 0;
             x.fails = Math.max(x.fails, j.fails || 0);
         });
-        await writeView('summary', S.OUT_MAX.summary, { v: 1, at: cfg.now(), countries, sources, hidden, rs_toll: st.rs_toll || null });
+        // a file source's «Последний приход» is its file's date; «Записей» what is in use
+        FD.ids().forEach((id) => {
+            const f = st.files[id];
+            if (!sources[id] && !(f && f.file_at)) return;
+            const x = sources[id] || (sources[id] = { last_ok: 0, count: 0, fails: 0 });
+            x.last_ok = f && f.file_at ? f.file_at : 0;
+            if (!fileUse(id, eff)) x.count = 0;
+        });
+        await writeView('summary', S.OUT_MAX.summary, { v: 1, at: cfg.now(), countries, sources, merge: bySrc, dups, hidden, rs_toll: st.rs_toll || null });
         const view = {};
         pending.forEach((p) => {
             const near = p.keyHit || p.near;
@@ -646,14 +808,27 @@ async function start(opts) {
         let dirty = sig !== inSig;
         inSig = sig;
         if (await promoteAccepted(inp)) dirty = true;
+        const filesBefore = JSON.stringify(st.files);
+        let fp, filesMoved;
+        try {
+            fp = await filePass(inp);
+            if (fp.full) dirty = true;
+            filesMoved = JSON.stringify(st.files) !== filesBefore;
+            if (st.next_expiry && cfg.now() >= st.next_expiry) dirty = true;
+            if (dirty || !st.pass_at) await rebuild(inp);
+            else if (fp.changed.size) await rebuild(inp, Array.from(fp.changed).sort());
+        } finally {
+            // the file runs of this pass and the rebuild with them are over (or threw: no crash): running off the disk
+            let ran = false;
+            FD.ids().forEach((id) => { const f = st.files[id]; if (f && f.running) { delete f.running; ran = true; } });
+            if (ran) await writeStatus();
+        }
         const force = new Set();
         if (st.applied.refresh_n === null) st.applied.refresh_n = inp.settings.refresh_n;
         if (inp.settings.refresh_n > st.applied.refresh_n) {
             st.applied.refresh_n = inp.settings.refresh_n;
             jobsOf(inp.eff).forEach((j) => { if (S.BY_CC[j.cc].tier <= 2) force.add(j.key); });
         }
-        if (st.next_expiry && cfg.now() >= st.next_expiry) dirty = true;
-        if (dirty || !st.pass_at) await rebuild(inp);
         const due = jobsOf(inp.eff).filter((j) => force.has(j.key) || dueAt(j, st.jobs[j.key], first) <= cfg.now());
         first = false;
         due.sort((a, b) => (S.BY_CC[a.cc].tier - S.BY_CC[b.cc].tier) || (a.key < b.key ? -1 : 1));
@@ -674,7 +849,7 @@ async function start(opts) {
             if (sig !== inSig) { inSig = sig; inp = await readIn(); await rebuild(inp); } else if (changed) await rebuild(inp, [job.cc]);
         }
         st.pass_at = cfg.now();
-        if (due.length || dirty || cfg.now() - lastStatusWrite >= PULSE_MS) await writeStatus();
+        if (due.length || dirty || filesMoved || cfg.now() - lastStatusWrite >= PULSE_MS) await writeStatus();
         if (due.length) log.info('pass', { ms: Date.now() - t0, jobs: due.length });
     }
 

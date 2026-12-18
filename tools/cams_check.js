@@ -34,6 +34,11 @@
  *  14. Crashes, restarts, the pulse, memory: the builder (a child, --max-old-space-size=160) killed in a request and
  *      started again; 60 MiB and dense answers; close() in a request; the pulse and the owner's changes during a long
  *      job; Serbia's window during a long pass; the window's seed across restarts; a synthetic Europe's heap.
+ *  15. File sources (the owner's camera files, SCDB ASC; invented rows only): the parser (P), the kinds (K), the sections
+ *      and the car over them (S), the country of a point (C), the merge with OSM and the official feeds, the hidden ones,
+ *      one source twice and the last pass over a set (M), the builder end to end with the page (B, R), the budget of the
+ *      file sources and a full builder pass at it, errors that never empty a set, a link for a folder, a crash on a set
+ *      (P10, B8, B10-B13, R3), the pack under node:8.16.2-alpine (G), the docs and README's install command (D).
  * Node 20 or later. Data in temporary folders, removed at the end. About a minute.
  */
 const fs = require('fs');
@@ -109,6 +114,12 @@ const CM = require(path.join(ROOT, 'server', 'cams', 'main.js'));
 const R = require(path.join(ROOT, 'server', 'receiver.js'));
 const RC = require(path.join(ROOT, 'tools', 'receiver_check.js'));
 const CW = require(path.join(ROOT, 'server', 'lib', 'cams_web.js'));
+const FD = require(path.join(ROOT, 'server', 'cams', 'files.js'));
+const CO = require(path.join(ROOT, 'server', 'cams', 'country.js'));
+const SCDB = require(path.join(ROOT, 'server', 'cams', 'files', 'scdb.js'));
+const STORE = require(path.join(ROOT, 'shared', 'cams_store.js'));
+const MATCH = require(path.join(ROOT, 'shared', 'cams_match.js'));
+const CCS = require(path.join(ROOT, 'shared', 'cams_countries.js'));
 const AD = {};
 ['pl_canard', 'fr_radars', 'no_nvdb', 'lu_radar', 'be_bxl', 'it_bz', 'fi_vayla'].forEach((id) => { AD[id] = require(path.join(ROOT, 'server', 'cams', 'adapters', id + '.js')); });
 
@@ -695,7 +706,12 @@ function checkMerge() {
     ok(run([rec({ type: 'zone' }), rec(Object.assign({ id: 'fi:1', source: 'fi_vayla', type: 'zone' }, mv(rec({}), 0, 150)))]).length === 1 &&
         run([rec({ type: 'mobile_zone' }), rec(Object.assign({ id: 'it:1', source: 'it_bz', type: 'mobile_zone' }, mv(rec({}), 0, 150)))]).length === 1 &&
         run([rec({ type: 'zone' }), rec(Object.assign({ id: 'it:1', source: 'it_bz', type: 'mobile_zone' }, mv(rec({}), 0, 50)))]).length === 2, '5 zones with zones and mobile zones with mobile zones within 200 m; not with each other');
-    ok(run([rec({}), rec(Object.assign({ id: 'osm:n9' }, mv(rec({}), 0, 5)))]).length === 2, '5 two records of the same source are never merged with each other');
+    // one source that lists one camera twice: within 10 m, directions compatible, one camera (the owner, 18.12.2026)
+    const oneSrc = (d, b1, b2, t2, o) => run([rec({ bearing: b1 }), rec(Object.assign({ id: 'osm:n9', bearing: b2, type: t2 || 'fixed' }, mv(rec({}), 0, d)))], o || { twins: true }).length;
+    ok(oneSrc(5, null, null) === 1 && oneSrc(9, 80, 110) === 1 && oneSrc(5, null, null, 'red_light') === 1 && oneSrc(12, null, null) === 2 && oneSrc(5, 0, 180) === 2 && oneSrc(5, 0, 90) === 2 && oneSrc(5, null, null, 'mobile_zone') === 2 &&
+        oneSrc(5, null, null, 'fixed', {}) === 2,
+        '5 (the builder: twins) two points of one source within 10 m with compatible directions are one camera; 12 m apart, opposite or crossing ways, or another family: two; without twins (the car\'s built-in base of 0.33.0): two',
+        [oneSrc(5, null, null), oneSrc(9, 80, 110), oneSrc(5, null, null, 'red_light'), oneSrc(12, null, null), oneSrc(5, 0, 180), oneSrc(5, 0, 90), oneSrc(5, null, null, 'mobile_zone')].join(','));
     // hiding, ids, dates
     out = run([rec({}), rec(Object.assign({ id: 'pl:P', source: 'pl_canard' }, mv(rec({}), 0, 5)))], { hides: [{ target: 'osm:n1', mark: 'mark-0001', at: NOW0 }] });
     ok(out.length === 1 && out[0].hidden && out[0].hidden.why === 'own_no' && out[0].hidden.mark === 'mark-0001', '5 "no camera here" accepted: the record hidden (by any of its sources\' ids)');
@@ -738,10 +754,10 @@ function checkMerge() {
 /* ======================= 6. the shrink guard ======================= */
 
 /** n synthetic camera nodes along a Belgrade street (real start: node 7777750241), 150 m apart. */
-function camNodes(n, id0) {
+function camNodes(n, id0, dLat) {
     const out = [];
     for (let i = 0; i < n; i++) {
-        const p = G.dest(44.8149354, 20.4502801, 120, i * 150);
+        const p = G.dest(44.8149354 + (dLat || 0), 20.4502801, 120, i * 150);
         out.push({ type: 'node', id: (id0 || 960000000) + i, lat: G.r6(p[0]), lon: G.r6(p[1]), timestamp: '2026-10-01T00:00:00Z', tags: { highway: 'speed_camera', maxspeed: '50', direction: '120' } });
     }
     return out;
@@ -1478,7 +1494,7 @@ async function childBuilder(o) {
         over: { now: () => o.now + virt + (Date.now() - t0), sleep: async (ms) => { virt += ms; }, endpoints: o.endpoints, allowHttpLocal: true, urls: o.urls || {}, dataDir: o.dir, noTimer: true,
             timeouts: { connect: 3000, overpass: o.overpassMs || 20000, other: 5000 } }
     });
-    await c.pass();
+    for (let i = 0; i < (o.passes || 1); i++) { if (i) virt += 30000; await c.pass(); }
     let mem = null;
     if (o.mem) {
         clearInterval(sampler);
@@ -1689,7 +1705,7 @@ async function checkLife() {
         fetchCc.forEach((cc, i) => { if (!N[cc]) N[cc] = 1100; });
         const OVM = {};
         fetchCc.forEach((cc, i) => {
-            const nodes = camNodes(N[cc], 100000000 + i * 1000000);
+            const nodes = camNodes(N[cc], 100000000 + i * 1000000, i * 0.01);     // each country its own line, 1.1 km apart: one place in two countries is one camera
             const ways = nodes.map((n, k) => ({ type: 'way', id: 500000000 + i * 1000000 + k, nodes: [n.id - 1000000000, n.id, n.id + 1000000000], tags: { highway: k % 3 ? 'primary' : 'motorway', maxspeed: '90' } }));
             OVM[cc] = nodes.concat(ways);
         });
@@ -1713,6 +1729,879 @@ async function checkLife() {
         ok(grid > 0 && grid <= S.OUT_MAX.cc_grid && !c.lines().some((l) => /"too_big"/.test(l)), '14 ... the views stay under the receiver\'s caps', grid);
         await ovp.close();
     }
+}
+
+/* ======================= 15. file sources: the owner's camera files (SCDB ASC) ======================= */
+// Invented rows only: ids from 1, places on a made-up grid (never a row of a real file). SC: a corner of Serbia that no
+// other country's bbox covers (lat 43.27..43.62, lon 20.36..22.36); offsets in metres north and east of it.
+
+const SC = { lat: 43.45, lon: 20.6 };
+const at = (dn, de) => { const p = G.dest(SC.lat, SC.lon, 0, dn); const q = G.dest(p[0], p[1], 90, de); return [G.r6(q[0]), G.r6(q[1])]; };
+const asc = (p, id, flag) => p[1].toFixed(6) + ', ' + p[0].toFixed(6) + ', "[' + id + (flag ? '-' : '') + ']"';
+const secId = (start, k) => 1e9 + start * 1000 + k;
+function parseAsc(files) {
+    const p = SCDB.parse(Object.keys(files).map((name) => ({ name, buf: Buffer.from(files[name], 'latin1'), mtimeMs: NOW0 })), { inUnion: CO.inUnion });
+    p.list = Array.from({ length: p.points.n }, (x, i) => p.points.get(i));
+    return p;
+}
+function labelsOf(list) { const L = CO.labels(); (list || []).forEach((x) => L.add(x[0], x[1], x[2])); return L.done(); }
+/** The driver over invented files in a temp in/paid/scdb/ with invented labels [[lat, lon, cc]]. */
+async function runAsc(files, labelList, id, extra, before) {
+    const d = tmpDir();
+    const dir = path.join(d, 'in', 'paid', 'scdb');
+    fs.mkdirSync(dir, { recursive: true });
+    Object.keys(files).forEach((n) => fs.writeFileSync(path.join(dir, n), files[n]));
+    const list = await FD.listing(path.join(d, 'in'), id || 'scdb');
+    if (before) before(dir, list);
+    const r = await FD.run(id || 'scdb', list, Object.assign({ L: labelsOf(labelList), now: NOW0 }, extra || {}));
+    r.list = list;
+    r.all = [].concat(...r.ccs.map((cc) => r.records(cc)));
+    r.get = (rid) => r.all.find((x) => x.id === rid);
+    return r;
+}
+function scdbRec(o) {
+    return Object.assign({ id: 'scdb:1', source: 'scdb', ref: '1', lat: 43.45, lon: 20.6, type: 'fixed', maxspeed: 0, bearing: null, bidir: false, road: null, country: 'RS', edited: null, fetched: TODAY, conf: 0.7 }, o);
+}
+
+async function checkFiles() {
+    // ---- P: the parser
+    const L6 = [at(0, 0), at(0, 100), at(0, 200), at(0, 300), at(0, 400), at(0, 500)];
+    const p1 = parseAsc({ 'SCDB_Speed_50.asc': asc(L6[0], 1) + '\r\n  ' + asc(L6[1], 2) + '  \r' + asc(L6[2], 3) + '\n\n' + asc(L6[3], 4) + '\r\n\t' + asc(L6[4], 5) + '\n' + asc(L6[5], 6) });
+    ok(p1.list.length === 6 && p1.stats.lines === 6 && p1.stats.bad === 0, '15 P1 six lines with CRLF, a lone CR, spaces and tabs around, an empty line, no final newline: 6 rows', JSON.stringify(p1.stats));
+    const p2 = parseAsc({ 'SCDB_Speed_50.asc': '20.5, 44.8, "[7]"' });
+    ok(p2.list.length === 1 && p2.list[0].lat === 44.8 && p2.list[0].lon === 20.5, '15 P2 «20.5, 44.8, "[7]"»: longitude first (lat 44.8, lon 20.5)', JSON.stringify(p2.list[0]));
+    const p3 = await runAsc({ 'SCDB_Speed_50.asc': asc(at(0, 0), 7, true) });
+    const r3 = p3.get('scdb:7');
+    ok(r3 && r3.ref === '7-' && r3.bearing === null && r3.bidir === false && r3.maxspeed === 50, '15 P3 «"[7-]"»: the flag kept raw in ref (7-), no direction made of it', JSON.stringify(r3));
+    const p4 = parseAsc({ 'SCDB_Speed_50.asc': [asc(at(0, 0), 1), 'junk', asc(at(0, 100), 2), '20.1; 44.1; [3]', asc(at(0, 200), 4), '20.1, 44.1, "[x]"', asc(at(0, 300), 5)].join('\n') });
+    ok(p4.list.length === 4 && p4.stats.bad === 3 && p4.stats.bad_files['SCDB_Speed_50.asc'] === 3 && !p4.err, '15 P4 three bad lines among good ones: counted (bad 3, per file), the rest kept, never fatal', JSON.stringify(p4.stats));
+    const p5 = parseAsc({ 'SCDB_Speed_50.asc': ['20.5, 95.0, "[8]"', '0.0, 0.0, "[9]"', asc(at(0, 0), 10)].join('\n') });
+    ok(p5.stats.range === 2 && p5.list.length === 1, '15 P5 latitude 95 and (0, 0): out of range (2), not rows', JSON.stringify(p5.stats));
+    const p6 = parseAsc({ 'SCDB_Speed_30.asc': [asc(at(0, 0), 11), asc(at(0, 100), 12), 'x', 'y', 'z'].join('\n'), 'SCDB_Speed_50.asc': asc(at(0, 900), 13) });
+    ok(p6.stats.not_asc.join() === 'SCDB_Speed_30.asc' && p6.list.length === 1 && p6.list[0].id === '13', '15 P6 a file with more bad lines than good ones: skipped whole (not_asc), never half-loaded', JSON.stringify(p6.stats.not_asc) + ' ' + p6.list.length);
+    const p9 = parseAsc({ 'SCDB_Speed_50.asc': '\xEF\xBB\xBF' + [asc(at(0, 0), 14), asc(at(0, 100), 15), asc(at(0, 200), 16)].join('\r\n') });
+    ok(p9.list.length === 3 && p9.stats.bad === 0 && p9.list.some((x) => x.id === '14') && !Object.keys(p9.stats.bad_files).length,
+        '15 P9 a UTF-8 BOM before the first line (a file an editor saved again): 3 rows of 3, no bad line, the first camera kept', JSON.stringify([p9.list.length, p9.stats.bad]));
+    // P7 the driver's caps on a format with small ones: a file over its cap skipped, the others used; over the total or the rows: nothing
+    FD.FORMATS.tcap = Object.assign({}, SCDB, { id: 'tcap', caps: { fileMax: 200, totalMax: 900, rowsMax: 12, filesMax: 4 } });
+    const big = Array.from({ length: 8 }, (x, i) => asc(at(1000, i * 100), 100 + i)).join('\n');
+    const c1 = await runAsc({ 'SCDB_Speed_50.asc': asc(at(0, 0), 20), 'SCDB_Speed_60.asc': big }, [], 'tcap');
+    const c2 = await runAsc({ 'SCDB_Speed_50.asc': asc(at(0, 0), 20), 'SCDB_Speed_60.asc': big.split('\n').slice(0, 3).join('\n'), 'SCDB_Speed_70.asc': big.split('\n').slice(3, 6).join('\n'),
+        'SCDB_Speed_80.asc': big.split('\n').slice(6).join('\n'), 'SCDB_Speed_90.asc': asc(at(0, 900), 21) }, [], 'tcap');
+    const c3 = await runAsc({ 'SCDB_Speed_50.asc': big.split('\n').slice(0, 2).join('\n'), 'SCDB_Speed_60.asc': big.split('\n').slice(2, 4).join('\n'), 'SCDB_Speed_70.asc': big.split('\n').slice(4, 6).join('\n'),
+        'SCDB_Speed_80.asc': Array.from({ length: 2 }, (x, i) => asc(at(2000, i * 100), 200 + i)).join('\n') }, [], 'tcap');
+    const more = big.split('\n').concat(Array.from({ length: 5 }, (x, i) => asc(at(3000, i * 100), 300 + i)));
+    const c4 = await runAsc({ 'SCDB_Speed_50.asc': more.slice(0, 4).join('\n'), 'SCDB_Speed_60.asc': more.slice(4, 8).join('\n'), 'SCDB_Speed_70.asc': more.slice(8, 11).join('\n'), 'SCDB_Speed_80.asc': more.slice(11).join('\n') }, [], 'tcap');
+    const c1b = await runAsc({ 'SCDB_Speed_60.asc': big }, [], 'tcap');
+    delete FD.FORMATS.tcap;
+    ok(c1b.err === 'too_big' && !c1b.ccs.length, '15 P7 ... every file of the set over the per-file cap: too_big, nothing taken (never an empty set)', c1b.err);
+    ok(!c1.err && c1.stats.too_big.join() === 'SCDB_Speed_60.asc' && c1.all.length === 1 && c2.err === 'too_big' && !c2.ccs.length && !c3.err && c3.all.length === 8 &&
+        c4.err === 'too_big' && !c4.ccs.length,
+        '15 P7 caps: a file over the per-file cap skipped (too_big), the others used; more files than the cap, or more lines than the row cap: the run stops, nothing taken',
+        [c1.err, c1.stats.too_big, c1.all.length, c2.err, c3.err, c3.all.length, c4.err, c4.list.bytes].join(' | '));
+    // P10 the budget of all file sources (rows kept after the country rule; review P-car-1): over it, in all or in one
+    // country, with what the other file sources in use hold, the run stops before a record is built
+    const five = Array.from({ length: 5 }, (x, i) => asc(at(4000, i * 100), 400 + i)).join('\n');
+    const bud = (b, o) => runAsc({ 'SCDB_Speed_50.asc': five }, [], 'scdb', { budget: b, others: o });
+    const b1 = await bud({ keptMax: 4, ccMax: 10 }), b2 = await bud({ keptMax: 10, ccMax: 4 }), b3 = await bud({ keptMax: 10, ccMax: 10 }, { n: 6, byCc: {} });
+    const b4 = await bud({ keptMax: 10, ccMax: 10 }, { n: 6, byCc: { RS: 6 } }), b5 = await bud({ keptMax: 10, ccMax: 10 }, { n: 5, byCc: { RS: 5 } });
+    const oth = FD.othersOf('x', { 'scdb:RS': { source: 'scdb', cc: 'RS', count: 7 }, 'scdb:HU': { source: 'scdb', cc: 'HU', count: 2 }, 'osm:RS': { source: 'osm', cc: 'RS', count: 90 } }, (id) => id === 'scdb');
+    const othOff = FD.othersOf('x', { 'scdb:RS': { source: 'scdb', cc: 'RS', count: 7 } }, () => false), othSelf = FD.othersOf('scdb', { 'scdb:RS': { source: 'scdb', cc: 'RS', count: 7 } }, () => true);
+    ok(b1.err === 'too_big' && b1.stats.over.rows === 5 && b1.stats.over.max === 4 && !b1.ccs.length && b2.err === 'too_big' && b2.stats.over.cc === 'RS' && b2.stats.over.cc_rows === 5 &&
+        b3.err === 'too_big' && b3.stats.over.rows === 11 && b4.err === 'too_big' && b4.stats.over.cc === 'RS' && !b5.err && b5.all.length === 5 &&
+        oth.n === 9 && oth.byCc.RS === 7 && oth.byCc.HU === 2 && othOff.n === 0 && othSelf.n === 0 && FD.BUDGET.keptMax === 80000 && FD.BUDGET.ccMax === 25000,
+        '15 P10 the budget of the file sources: 5 rows over 4 in all, or over 4 in one country; 5 + 6 of another file source in use over 10 (in all, and in Serbia): too_big, nothing built (stats.over); 5 + 5 at 10: taken; the builder\'s budget 80 000 / 25 000 a country',
+        JSON.stringify([b1.err, b2.stats && b2.stats.over, b3.err, b4.err, b5.err, oth, FD.BUDGET]));
+    const na = await runAsc({ 'SCDB_Speed_50.asc': 'junk\njunk\n' + asc(at(0, 0), 1), 'SCDB_Speed_60.asc': 'x' });
+    const gone = await runAsc({ 'SCDB_Speed_50.asc': asc(at(0, 0), 1), 'SCDB_Speed_60.asc': asc(at(0, 300), 2) }, [], 'scdb', null, (dir) => fs.unlinkSync(path.join(dir, 'SCDB_Speed_60.asc')));
+    ok(na.err === 'not_asc' && !na.ccs.length && gone.err === 'unreadable' && !gone.ccs.length,
+        '15 P11 no file of the set like the format: not_asc, nothing taken; a file of the listing that cannot be read: unreadable, nothing taken (never the set without it)', JSON.stringify([na.err, gone.err]));
+    // ---- K: kinds
+    const k1 = await runAsc({ 'SCDB_Speed_50.asc': asc(at(0, 0), 1), 'SCDB_Speed_variable.asc': asc(at(0, 1000), 2), 'SCDB_Redlight.asc': asc(at(0, 2000), 3), 'SCDB_Redlight_60.asc': asc(at(0, 3000), 4) });
+    const kk = (id) => k1.get('scdb:' + id) || {};
+    ok(kk(1).type === 'fixed' && kk(1).maxspeed === 50 && kk(2).type === 'fixed' && kk(2).maxspeed === 0 && kk(2).maxspeed_raw === 'variable' && kk(3).type === 'red_light' && kk(3).maxspeed === 0 &&
+        kk(4).type === 'red_light' && kk(4).maxspeed === 60 && kk(1).country === 'RS' && kk(1).conf === 0.7 && kk(1).source === 'scdb',
+        '15 K1 Speed_50 -> fixed 50; Speed_variable -> fixed 0 + maxspeed_raw; Redlight -> red_light 0; Redlight_60 -> red_light 60', JSON.stringify(k1.all.map((x) => [x.id, x.type, x.maxspeed, x.maxspeed_raw])));
+    const tun = at(0, 5700);
+    const k2 = await runAsc({ 'SCDB_Speed_50.asc': asc(at(0, 5000), 10), 'SCDB_Tunnel.asc': asc(tun, 10) + '\n' + asc(at(5000, 5000), 11) });
+    const t10 = k2.get('scdb:10');
+    ok(k2.all.length === 1 && t10 && t10.lat === at(0, 5000)[0] && t10.lon === at(0, 5000)[1] && t10.ref === '10 T' && k2.stats.tunnel === 1,
+        '15 K2 a Tunnel row 700 m from the Speed row of its id: no row of its own, the camera at the Speed row\'s place, its ref marked " T"', JSON.stringify(k2.all.map((x) => [x.id, x.ref])));
+    ok(k2.stats.tunnel_alone === 1 && !k2.get('scdb:11'), '15 K3 a Tunnel row whose id no camera has: dropped, counted (tunnel_alone)', JSON.stringify(k2.stats));
+    const k4 = await runAsc({ 'SCDB_Speed_50.asc': asc(at(0, 0), 12), 'SCDB_Redlight.asc': asc(at(0, 0), 12) });
+    ok(k4.all.length === 1 && k4.stats.dup === 1 && k4.all[0].type === 'red_light', '15 K4 one id in two lists (Speed_50, Redlight): one row, the first by file name (Redlight), dup 1', JSON.stringify(k4.all.map((x) => x.type)) + ' ' + k4.stats.dup);
+    // ---- S: sections
+    const A = at(0, 0), M1 = at(300, 1000), M2 = at(300, 2000), E = at(0, 3000);
+    const s1 = await runAsc({ 'SCDB_Section_80.asc': asc(A, 5), 'SCDB_Section_End.asc': asc(E, secId(5, 1)), 'SCDB_Section_MID.asc': asc(M2, secId(5, 2)) + '\n' + asc(M1, secId(5, 1)) });
+    const sec = s1.get('scdb:5-1');
+    const along = G.lineLen([A, M1, M2, E]);
+    ok(sec && sec.type === 'average_section' && sec.maxspeed === 80 && sec.bearing === G.norm(G.bearing(A[0], A[1], E[0], E[1])) && Math.abs(sec.section.len_m - along) <= 1 && sec.section.line.length === 4 &&
+        sec.section.line[1][1] === M1[1] && s1.all.length === 1,
+        '15 S1 a start, its end and 2 MIDs: one section, the start\'s limit, bearing start -> end, the length along the MIDs (+-1 m), the line of 4 points in order', sec && JSON.stringify([sec.section.len_m, Math.round(along), sec.section.line.length]));
+    const B0 = at(10000, 0), Ee = at(10000, 3000), En = at(13000, 0);
+    const s2 = await runAsc({ 'SCDB_Section_60.asc': asc(B0, 6), 'SCDB_Section_End.asc': asc(Ee, secId(6, 1)) + '\n' + asc(En, secId(6, 2)), 'SCDB_Section_MID.asc': asc(at(10010, 1500), secId(6, 1)) + '\n' + asc(at(11500, 10), secId(6, 2)) });
+    const s21 = s2.get('scdb:6-1'), s22 = s2.get('scdb:6-2');
+    ok(s21 && s22 && s21.section.line.length === 3 && s22.section.line.length === 3 && s21.section.line[1][1] === at(10010, 1500)[1] && s22.section.line[1][0] === at(11500, 10)[0],
+        '15 S2 one start with two ends: scdb:6-1 and scdb:6-2, each MID on the pair it lies along', JSON.stringify(s2.all.map((x) => x.id)));
+    const s3 = await runAsc({ 'SCDB_Section_End.asc': asc(at(0, 0), secId(99, 1)), 'SCDB_Section_MID.asc': asc(at(0, 100), secId(99, 1)) });
+    ok(s3.stats.orphan === 2 && !s3.all.length, '15 S3 an End and a MID without their start: orphans, no row', JSON.stringify(s3.stats));
+    const s4 = await runAsc({ 'SCDB_Section_80.asc': asc(at(-5000, 0), 7), 'SCDB_Section_End.asc': asc(at(-5000, 150), secId(7, 1)) });
+    const p7 = s4.get('scdb:7');
+    ok(p7 && p7.type === 'fixed' && p7.maxspeed === 80 && p7.lat === at(-5000, 0)[0] && s4.stats.suspect.short === 1 && s4.all.length === 1,
+        '15 S4 a 150 m section: the camera at its start as a fixed point with the limit (short), never dropped', JSON.stringify(s4.all.map((x) => [x.id, x.type])));
+    const s5 = await runAsc({ 'SCDB_Section_110.asc': asc(at(-2000, 0), 8) + '\n' + asc(at(2000, 0), 9),
+        'SCDB_Section_End.asc': asc(at(-2000, 60000), secId(8, 1)) + '\n' + asc(at(2000, 49000), secId(9, 1)) });
+    ok(s5.get('scdb:8') && s5.get('scdb:8').type === 'fixed' && s5.stats.suspect.long === 1 && s5.get('scdb:9-1') && s5.get('scdb:9-1').type === 'average_section',
+        '15 S5 a 60 km section: a point (long); 49 km: a section', JSON.stringify(s5.all.map((x) => x.id)));
+    const sb = at(-10000, 0);
+    const s6 = await runAsc({ 'SCDB_Section_70.asc': asc(sb, 30) + '\n' + asc(at(-8000, 0), 31) + '\n' + asc(at(-6000, 0), 32),
+        'SCDB_Section_End.asc': asc(at(-10000, 2000), secId(30, 1)) + '\n' + asc(at(-8000, 5000), secId(31, 1)) + '\n' + asc(at(-6000, 3000), secId(32, 1)),
+        'SCDB_Section_MID.asc': asc(at(-10000, 1000), secId(30, 1)) + '\n' + asc(at(-10000 + 2500, 1500), secId(30, 2)) + '\n' + asc(G.dest(at(-8000, 0)[0], at(-8000, 0)[1], 150, 400).map(G.r6), secId(31, 1)) + '\n' + asc(at(-8000 - 200, 1500), secId(31, 2)) +
+        '\n' + asc(at(-6000 + 900, 1500), secId(32, 1)) });
+    const p30 = s6.get('scdb:30'), p31 = s6.get('scdb:31'), q32 = s6.get('scdb:32-1');
+    ok(p30 && p30.type === 'fixed' && p31 && p31.type === 'fixed' && p31.bearing === 150 && s6.stats.suspect.bent === 2 && q32 && q32.type === 'average_section',
+        '15 S6 bent: a detour 3 times the straight distance (its start straight on), or its first 300 m 60 degrees off: points (the latter facing its first 300 m); 1.2 times: a section',
+        JSON.stringify(s6.all.map((x) => [x.id, x.type, x.bearing])) + ' ' + JSON.stringify(s6.stats.suspect));
+    const sub = [46.10, 19.70];
+    const s7 = await runAsc({ 'SCDB_Section_90.asc': asc(sub, 40) + '\n' + asc(at(-12000, 0), 41), 'SCDB_Section_End.asc': asc([46.30, 19.70], secId(40, 1)) + '\n' + asc(at(-12000, 20000), secId(41, 1)) },
+        [[46.1004, 19.7001, 'RS'], [46.31, 19.71, 'HU']]);
+    ok(s7.get('scdb:40') && s7.get('scdb:40').type === 'fixed' && s7.get('scdb:40').country === 'RS' && s7.stats.suspect.border === 1 && s7.get('scdb:41-1'),
+        '15 S7 a section from Serbia whose end is in Hungary: a point at its start (border); one inside Serbia stays', JSON.stringify(s7.all.map((x) => [x.id, x.country])));
+    const s8 = await runAsc({ 'SCDB_Section_variable.asc': asc(at(-14000, 0), 42), 'SCDB_Section_End.asc': asc(at(-14000, 3000), secId(42, 1)) });
+    const v42 = s8.get('scdb:42-1');
+    ok(v42 && v42.type === 'average_section' && v42.maxspeed === 0 && v42.maxspeed_raw === 'variable', '15 S8 Section_variable: a section with limit 0 and maxspeed_raw, no limit invented', JSON.stringify(v42));
+    // S9: a paid section along a toll corridor (Serbia's tickets): folded into the corridor's section; the other way not
+    const ta = at(-20000, 0), tb = at(-20000, 30000);
+    const corr = (way, a, b) => Object.assign(rec({ id: 'rst:Z9-0-' + way, source: 'rs_toll', ref: 'Z9-0-' + way, lat: a[0], lon: a[1], type: 'average_section', maxspeed: 130, bearing: G.norm(G.bearing(a[0], a[1], b[0], b[1])), road: 'fast', conf: 0.4 }),
+        { section: { end_lat: b[0], end_lon: b[1], len_m: Math.round(G.dist(a[0], a[1], b[0], b[1])), line: [a, b], unofficial: true, corridor: 'Z9:' + way, ord: 0 } });
+    const paidSec = (id, a, b) => Object.assign(scdbRec({ id, ref: id, lat: a[0], lon: a[1], type: 'average_section', maxspeed: 130, bearing: G.norm(G.bearing(a[0], a[1], b[0], b[1])) }),
+        { section: { end_lat: b[0], end_lon: b[1], len_m: Math.round(G.dist(a[0], a[1], b[0], b[1])), line: [a, b], unofficial: false, corridor: null, ord: null } });
+    const sf = paidSec('scdb:50-1', at(-19400, 3000), at(-19300, 20000));
+    const sbk = paidSec('scdb:51-1', at(-18500, 20000), at(-18500, 3000));
+    const far = paidSec('scdb:52-1', at(-16500, 3000), at(-16500, 20000));
+    const tm = M.merge([corr('f', ta, tb), corr('b', tb, ta), sf, sbk, far], { today: TODAY, seen: {}, twins: true });
+    const cf = tm.records.find((x) => x.id === 'rst:Z9-0-f');
+    const cb = tm.records.find((x) => x.id === 'rst:Z9-0-b');
+    ok(tm.toll === 2 && !tm.records.some((x) => /^scdb:5[01]-1$/.test(x.id)) && cf.src.some((s) => s.id === 'scdb:50-1' && s.folded && s.toll) && cb.src.some((s) => s.id === 'scdb:51-1' && s.folded && s.toll) &&
+        tm.records.some((x) => x.id === 'scdb:52-1') && !cb.src.some((s) => s.id === 'scdb:50-1'),
+        '15 S9 paid sections within 2 km of a toll corridor: each folded into the ticket\'s section of its own way (in its src, toll); 3.5 km off: stays', JSON.stringify(tm.records.map((x) => x.id)) + ' toll ' + tm.toll);
+    const sOpp = paidSec('scdb:53-1', at(-19400, 20000), at(-19400, 3000));
+    const tm2 = M.merge([corr('f', ta, tb), sOpp], { today: TODAY, seen: {}, twins: true });
+    ok(tm2.toll === 0 && tm2.records.some((x) => x.id === 'scdb:53-1'), '15 S9 ... against the corridor\'s way (only its other way there): not folded', JSON.stringify(tm2.records.map((x) => x.id)));
+    // S10 the same with an OSM camera 10 m from the paid section's start, facing its way (review 18.12.2026): the section
+    // still folds into the ticket, and the camera stays a camera of its own (never in the ticket's src: a hide on it
+    // would hide the ticket)
+    const cam10 = rec(Object.assign({ id: 'osm:n901', ref: 'n901', bearing: sf.bearing, maxspeed: 130, road: null }, mv(sf, sf.bearing, 10)));
+    const tm3 = M.merge([corr('f', ta, tb), sf, cam10], { today: TODAY, seen: {}, twins: true });
+    const tm3h = M.merge([corr('f', ta, tb), sf, cam10], { today: TODAY, seen: {}, twins: true, hides: [{ target: 'osm:n901', mark: 'mark-00000009', at: NOW0 }] });
+    const cf3 = tm3.records.find((x) => x.id === 'rst:Z9-0-f'), cf3h = tm3h.records.find((x) => x.id === 'rst:Z9-0-f');
+    ok(tm3.toll === 1 && cf3 && cf3.src.some((x) => x.id === 'scdb:50-1' && x.toll) && !cf3.src.some((x) => x.id === 'osm:n901') && tm3.records.some((x) => x.id === 'osm:n901' && x.src.length === 1) &&
+        cf3h && !cf3h.hidden && tm3h.records.find((x) => x.id === 'osm:n901').hidden,
+        '15 S10 a paid section on a toll corridor with an OSM camera 10 m from its start: folded into the ticket (toll 1); the camera stays its own row; a hide on it hides it, never the ticket',
+        JSON.stringify(tm3.records.map((x) => [x.id, x.src.map((y) => y.id + (y.folded ? '*' : ''))])) + ' toll ' + tm3.toll);
+    // S11 a paid section never takes another source's camera at its end (it would leave the pack, and a hide on it
+    // would hide the section); at its start it does (the car meets that camera first); a paid point at its end it does
+    const e0 = at(-40000, 0), e1 = at(-40000, 5000);
+    const ps11 = paidSec('scdb:60-1', e0, e1);
+    const endCam = rec(Object.assign({ id: 'osm:n907', ref: 'n907', bearing: ps11.bearing, maxspeed: 100, road: null }, mv({ lat: e1[0], lon: e1[1] }, ps11.bearing + 180, 20)));
+    const startCam = rec(Object.assign({ id: 'osm:n908', ref: 'n908', bearing: ps11.bearing, maxspeed: 100, road: null }, mv({ lat: e0[0], lon: e0[1] }, ps11.bearing + 180, 8)));
+    const endPaid = scdbRec(Object.assign({ id: 'scdb:61', ref: '61', maxspeed: 100 }, mv({ lat: e1[0], lon: e1[1] }, ps11.bearing + 180, 10)));
+    const m11e = M.merge([ps11, endCam, startCam], { today: TODAY, seen: {}, twins: true });
+    const m11p = M.merge([ps11, endPaid], { today: TODAY, seen: {}, twins: true });
+    const m11h = M.merge([ps11, endCam], { today: TODAY, seen: {}, twins: true, hides: [{ target: 'osm:n907', mark: 'mark-00000007', at: NOW0 }] });
+    const s60 = m11e.records.find((x) => x.id === 'scdb:60-1'), s60h = m11h.records.find((x) => x.id === 'scdb:60-1');
+    const osmSec = Object.assign({}, ps11, { id: 'osm:r1', source: 'osm', ref: 'r1', conf: 0.6 });
+    const m11o = M.merge([osmSec, endCam], { today: TODAY, seen: {}, twins: true });
+    ok(s60 && m11e.records.some((x) => x.id === 'osm:n907' && x.src.length === 1) && s60.src.some((x) => x.id === 'osm:n908' && x.folded) && m11p.records.length === 1 && m11p.folded === 1 &&
+        !s60.src.some((x) => x.id === 'osm:n907') && s60h && !s60h.hidden && m11h.records.find((x) => x.id === 'osm:n907').hidden && m11o.records.length === 1 && m11o.folded === 1,
+        '15 S11 an OSM camera 20 m before a paid section\'s end: its own row (a hide on it hides it, not the section); one 8 m before its start and an SCDB point at its end: folded into it; an OSM section still takes the camera at its end',
+        JSON.stringify(m11e.records.map((x) => [x.id, x.src.map((y) => y.id + (y.folded ? '*' : ''))])));
+    // S12 ... in the car (merge -> pack -> the car's matcher at 120 km/h, a 5 km paid section with an OSM camera 8 m before
+    // its start and one 20 m before its end): from the start it takes the section and is warned of the end camera;
+    // joining the road 3 km in, it is still warned of that camera
+    {
+        const a0 = at(-60000, 0);
+        const along = (m) => { const q = G.dest(a0[0], a0[1], 90, m); return [G.r6(q[0]), G.r6(q[1])]; };
+        const sec12 = Object.assign(paidSec('scdb:70-1', along(1000), along(6000)), { maxspeed: 120 });
+        const c8 = rec(Object.assign({ id: 'osm:n808', ref: 'n808', bearing: 90, maxspeed: 120, road: null }, { lat: along(992)[0], lon: along(992)[1] }));
+        const c9 = rec(Object.assign({ id: 'osm:n809', ref: 'n809', bearing: 90, maxspeed: 120, road: null }, { lat: along(5980)[0], lon: along(5980)[1] }));
+        const m12 = M.merge([sec12, c8, c9], { today: TODAY, seen: {}, twins: true }).records;
+        const obj = P.encode(PUB.rows(m12, { mode: 'warn', mobile: true }, NOW0), { set: 'europe', serial: 1, built: '2026-12-16T00:00:00.000Z', attr: 'syn', lic: [['osm', 'ODbL-1.0', 'syn']], cc: { RS: ['warn', 0] } });
+        const st12 = STORE.fromObject(JSON.parse(JSON.stringify(obj))).store;
+        const drive = (x0) => {
+            const mt = new MATCH({ store: st12, mode: () => 'warn', mobileOk: () => true, lht: () => false });
+            let t = 1000, x = x0, nextFix = t, nextTick = t;
+            const kmh = 120;
+            while (x < 7000) {
+                mt.speed(kmh, t);
+                if (t >= nextFix) { nextFix += 1000 / 3; const ll = G.dest(a0[0], a0[1], 90, x); mt.fix({ t, lat: ll[0], lon: ll[1], hdg: 90, hdgSrc: 'nav' }); }
+                if (t >= nextTick) { nextTick += 200; if (mt.busy(t)) mt.tick(t); }
+                x += kmh / 3.6 * 0.1;
+                t += 100;
+            }
+            return mt.events.map((e) => e.e);
+        };
+        const dS = st12 ? drive(0) : [], dJ = st12 ? drive(3000) : [];
+        ok(st12 && dS.indexOf('sec-in') >= 0 && dS.indexOf('passed') > dS.indexOf('sec-in') && dS.indexOf('sec-done') >= 0 && dJ.indexOf('passed') >= 0,
+            '15 S12 the car: from the section\'s start it takes the section and passes the end camera\'s warning; joining the road 3 km in, the end camera is still warned of', dS.join(' ') + ' | ' + dJ.join(' '));
+    }
+    // ---- C: the country of a point
+    const ov = [46.10, 19.80];          // in the bboxes of Serbia and Hungary
+    const lHu = [[ov[0] + 0.0005, ov[1], 'HU']];
+    const c1a = CO.assign(labelsOf(lHu.concat([[ov[0] - 0.003, ov[1], 'RS']])), ov[0], ov[1]);
+    ok(S.candidates(ov[0], ov[1]).join() === 'RS,HU' && S.guessCountry(ov[0], ov[1]) === 'RS' && c1a.cc === 'HU' && c1a.how === 'exact',
+        '15 C1 in the Serbia + Hungary overlap, a Hungarian label 56 m away: HU (exact), not the smallest bbox (RS)', JSON.stringify(c1a));
+    const n10 = G.dest(ov[0], ov[1], 0, 10000), n20 = G.dest(ov[0], ov[1], 0, 20000);
+    const c2a = CO.assign(labelsOf([[n10[0], n10[1], 'HU']]), ov[0], ov[1]), c2b = CO.assign(labelsOf([[n20[0], n20[1], 'HU']]), ov[0], ov[1]);
+    ok(c2a.cc === 'HU' && c2a.how === 'near' && c2b.how !== 'near' && c2b.cc === 'RS', '15 C2 Hungarian labels only, 10 km away: HU (near); 20 km away: not near (Serbia: the candidate without labels)', JSON.stringify([c2a, c2b]));
+    const c3a = CO.assign(labelsOf([]), SC.lat, SC.lon);
+    ok(c3a.cc === 'RS' && c3a.how === 'box', '15 C3 one bbox: its country (box)', JSON.stringify(c3a));
+    const c4a = CO.assign(labelsOf([[SC.lat, SC.lon, 'RS']]), ov[0], ov[1]);
+    ok(c4a.cc === 'HU' && c4a.how === 'empty', '15 C4 two candidates, labels only of the one with the smaller bbox, far: the one without labels (HU, empty)', JSON.stringify(c4a));
+    const c5a = CO.assign(labelsOf([[SC.lat, SC.lon, 'RS'], [47.5, 18.0, 'HU']]), ov[0], ov[1]);
+    ok(c5a.cc === 'RS' && c5a.how === 'smallest', '15 C5 two candidates, both with labels farther than 15 km: the smallest bbox (RS)', JSON.stringify(c5a));
+    const cl = (n) => Array.from({ length: n }, (x, i) => { const p = at(i % 10 * 50, 80000 + Math.floor(i / 10) * 50); return [p[0], p[1], 'RS']; });
+    const c6a = CO.assign(labelsOf(cl(200)), SC.lat, SC.lon), c6b = CO.assign(labelsOf(cl(199)), SC.lat, SC.lon);
+    ok(c6a.cc === null && c6a.how === 'far' && c6b.cc === 'RS' && c6b.how === 'box', '15 C6 one candidate with 200 labels, none within 60 km (80 km): dropped (far); with 199 labels: kept', JSON.stringify([c6a, c6b]));
+    const c7a = CO.assign(labelsOf([]), 0.5, -30);
+    ok(c7a.cc === null && c7a.how === 'outside' && !CO.inUnion(0.5, -30) && CO.inUnion(SC.lat, SC.lon), '15 C7 the open Atlantic (0.5, -30): outside every bbox, dropped', JSON.stringify(c7a));
+    {
+        const d = tmpDir();
+        const w = (src, cc, recs) => { fs.mkdirSync(path.join(d, src), { recursive: true }); fs.writeFileSync(path.join(d, src, cc + '.json.gz'), zlib.gzipSync(JSON.stringify({ v: 1, records: recs }))); };
+        w('osm', 'RS', [rec({ lat: SC.lat, lon: SC.lon })]);
+        w('scdb', 'RS', [scdbRec({ lat: SC.lat + 0.1 })]);
+        w('rs_toll', 'RS', [rec({ source: 'rs_toll', lat: SC.lat + 0.2 })]);
+        w('fr_radars', 'FR', [rec({ source: 'fr_radars', country: 'FR', lat: 48.8, lon: 2.3 })]);
+        const L = await FD.labels(d);
+        ok(L.n === 2 && L.perCc.RS === 1 && L.perCc.FR === 1, '15 C8 labels: out/src of OpenStreetMap and the official feeds only; never a file source\'s rows (nor rs_toll\'s plazas, nor out/db)', JSON.stringify(L.perCc));
+    }
+    // ---- M: merging with OpenStreetMap and the official feeds (18.12.2026: paid ranks below osm, above other)
+    const osm0 = rec({ id: 'osm:n501', ref: 'n501', lat: SC.lat, lon: SC.lon, bearing: 90, maxspeed: 70, road: null });
+    const mrun = (list, o) => M.merge(list, Object.assign({ today: TODAY, seen: {}, twins: true }, o || {})).records;
+    const p40 = mv(osm0, 0, 40);
+    let mo = mrun([osm0, scdbRec(Object.assign({ id: 'scdb:61', ref: '61', maxspeed: 80 }, p40))]);
+    ok(mo.length === 1 && mo[0].id === 'osm:n501' && mo[0].lat === osm0.lat && mo[0].lon === osm0.lon && mo[0].bearing === 90 && mo[0].maxspeed === 70 && mo[0].src.some((s) => s.source === 'scdb' && !s.folded) &&
+        mo[0].confidence === 0.8 && S.rank('scdb') > S.rank('osm') && S.rank('scdb') < S.ROLE_RANK.other,
+        '15 M1 an SCDB point 40 m from an OSM camera (bearing 90, limit 70; SCDB 80): one camera with the OSM id, place, bearing and limit (paid below osm), SCDB in its sources, +0.1', JSON.stringify(mo.map((x) => [x.id, x.lat, x.bearing, x.maxspeed])));
+    mo = mrun([rec(Object.assign({}, osm0, { maxspeed: 0 })), scdbRec(Object.assign({ id: 'scdb:61', maxspeed: 80 }, mv(osm0, 0, 10)))]);
+    ok(mo.length === 1 && mo[0].maxspeed === 80, '15 M2 OSM without a limit + SCDB 80: 80');
+    const m45 = mrun([osm0, scdbRec(Object.assign({ id: 'scdb:62' }, mv(osm0, 0, 45)))]), m60 = mrun([osm0, scdbRec(Object.assign({ id: 'scdb:62' }, mv(osm0, 0, 60)))]);
+    ok(m45.length === 1 && m60.length === 2, '15 M3 SCDB\'s radius 50 m: 45 m apart one camera, 60 m apart two', m45.length + ' ' + m60.length);
+    const lone = mrun([scdbRec({ id: 'scdb:63', maxspeed: 60 })]);
+    const enc = P.decode(P.encode(PUB.rows(lone, { mode: 'warn', mobile: true }, NOW0), { set: 'rs', serial: 1, built: '', attr: '', lic: [], cc: {} }));
+    ok(enc.ok && enc.n === 1 && enc.brg[0] === -1 && enc.bi[0] === 0 && enc.lim[0] === 60, '15 M4 an SCDB-only camera: no direction in the pack (brg -1, bi 0)', JSON.stringify([enc.brg[0], enc.bi[0]]));
+    mo = mrun([rec(Object.assign({}, osm0, { maxspeed: 0, type: 'fixed' })), scdbRec(Object.assign({ id: 'scdb:64', type: 'red_light', maxspeed: 60 }, mv(osm0, 0, 10)))]);
+    ok(mo.length === 1 && mo[0].type === 'red_light' && mo[0].maxspeed === 60, '15 M5 SCDB Redlight_60 + an OSM fixed camera: red_light 60');
+    // M5 a plain Redlight row (no limit: often the signal next to a speed camera) turns no camera of the others, and no
+    // paid row turns the owner's own record; paid rows alone, or a red light of the others, still do (review 18.12.2026)
+    const ownF = rec(Object.assign({}, osm0, { id: 'man:abcdef000003', source: 'own', ref: 'abcdef000003', conf: 1, maxspeed: 60 }));
+    const redP = (o) => scdbRec(Object.assign({ id: 'scdb:69', type: 'red_light', maxspeed: 0 }, mv(osm0, 90, 20), o || {}));
+    const q1r = mrun([rec(Object.assign({}, osm0, { maxspeed: 60 })), redP()]), q2r = mrun([ownF, redP()]), q3r = mrun([ownF, redP({ maxspeed: 60 })]);
+    const q4r = mrun([scdbRec({ id: 'scdb:75', maxspeed: 50 }), scdbRec(Object.assign({ id: 'scdb:76', type: 'red_light' }, mv(scdbRec({}), 0, 5)))]);
+    const q5r = mrun([rec(Object.assign({}, osm0, { maxspeed: 60 })), rec(Object.assign({ id: 'pl:1', source: 'pl_canard', ref: '1', type: 'red_light', conf: 0.9 }, mv(osm0, 90, 20)))]);
+    ok(q1r.length === 1 && q1r[0].type === 'fixed' && q1r[0].maxspeed === 60 && q2r.length === 1 && q2r[0].id === ownF.id && q2r[0].type === 'fixed' && q3r.length === 1 && q3r[0].type === 'fixed' &&
+        q4r.length === 1 && q4r[0].type === 'red_light' && q5r.length === 1 && q5r[0].type === 'red_light',
+        '15 M5 a plain SCDB Redlight 20 m from an OSM fixed camera or the owner\'s own record: fixed stays; Redlight_60 next to the own record: fixed; two SCDB rows (fixed + Redlight): red_light; an official red light + OSM fixed: red_light',
+        JSON.stringify([q1r, q2r, q3r, q4r, q5r].map((l) => l.map((x) => x.id + ' ' + x.type))));
+    const drow = (o) => Object.assign({ id: 'osm:n1', lat: 46.3, lon: 19.8, type: 'fixed', maxspeed: 0, bearing: null, bidir: false, country: 'RS', confidence: 0.6, len: 0, rank: 3 }, o);
+    const dq = (d) => { const p = G.dest(46.3, 19.8, 90, d); return { lat: G.r6(p[0]), lon: G.r6(p[1]) }; };
+    const dd1 = PUB.dedupe([drow({ maxspeed: 60 }), drow(Object.assign({ id: 'scdb:9', type: 'red_light', rank: 3.5, confidence: 0.7 }, dq(12)))]).rows;
+    const dd2 = PUB.dedupe([drow({ id: 'man:a', rank: 0, maxspeed: 60 }), drow(Object.assign({ id: 'scdb:9', type: 'red_light', rank: 3.5, maxspeed: 60 }, dq(12)))]).rows;
+    const dd3 = PUB.dedupe([drow({ maxspeed: 60 }), drow(Object.assign({ id: 'scdb:9', type: 'red_light', rank: 3.5, maxspeed: 60 }, dq(12)))]).rows;
+    ok(dd1.length === 1 && dd1[0].type === 'fixed' && dd2.length === 1 && dd2[0].type === 'fixed' && dd3.length === 1 && dd3[0].type === 'red_light',
+        '15 M5 ... the same in a set\'s last pass: a paid plain red light 12 m off turns no OSM camera, a paid Redlight_60 not the own record; it turns the OSM one', JSON.stringify([dd1, dd2, dd3].map((l) => l.map((x) => x.id + ' ' + x.type))));
+    const own = rec(Object.assign({ id: 'man:abcdef000001', source: 'own', ref: 'abcdef000001', conf: 1, maxspeed: 40 }, mv(osm0, 0, 15)));
+    mo = mrun([osm0, scdbRec(Object.assign({ id: 'scdb:65', maxspeed: 80 }, mv(osm0, 0, 5))), own]);
+    ok(mo.length === 1 && mo[0].id === own.id && mo[0].lat === own.lat && mo[0].maxspeed === 40, '15 M7 a paid row never overrides the owner\'s own record: its id, place and limit', JSON.stringify(mo.map((x) => [x.id, x.maxspeed])));
+    const hideList = [{ target: 'osm:n501', mark: 'mark-00000001', at: NOW0 }];
+    const s1h = scdbRec(Object.assign({ id: 'scdb:66' }, mv(osm0, 0, 5))), s2h = scdbRec(Object.assign({ id: 'scdb:67' }, mv(osm0, 180, 30))), s3h = scdbRec(Object.assign({ id: 'scdb:68' }, mv(osm0, 180, 70)));
+    mo = mrun([osm0, s1h, s2h, s3h], { hides: hideList });
+    const h67 = mo.find((x) => x.src.some((s) => s.id === 'scdb:67')), h68 = mo.find((x) => x.id === 'scdb:68'), h501 = mo.find((x) => x.id === 'osm:n501');
+    ok(h501 && h501.hidden && h67 && h67.id !== 'osm:n501' && h67.hidden && h67.hidden.mark === 'mark-00000001' && h68 && !h68.hidden,
+        '15 M7 ... nor an accepted «камеры нет»: SCDB\'s second point 35 m from the hidden camera hidden too; one 65 m away not', JSON.stringify(mo.map((x) => [x.id, !!x.hidden])));
+    mo = mrun([scdbRec({ id: 'scdb:71' }), scdbRec(Object.assign({ id: 'scdb:72' }, mv(scdbRec({}), 0, 8)))]);
+    const tw = mrun([osm0, scdbRec(Object.assign({ id: 'scdb:73' }, mv(osm0, 0, 5))), rec(Object.assign({ id: 'osm:n502', ref: 'n502', bearing: 95 }, mv(osm0, 90, 8)))]);
+    ok(mo.length === 1 && mo[0].src.length === 2 && tw.length === 1 && tw[0].src.length === 3 && tw[0].id === 'osm:n501',
+        '15 M8 one source within 10 m: one camera (two SCDB points 8 m apart; OSM + SCDB + a second OSM node 8 m off)', mo.length + ' ' + tw.length + ' ' + JSON.stringify(tw.map((x) => x.src.map((s) => s.id))));
+    // M10: a paid point without a direction between two carriageways (OSM cameras facing 0 and 180 degrees, 20 m apart):
+    // it joins the nearest only when that one is at least 10 m nearer, else neither (covered: both ways are there)
+    const cwA = rec({ id: 'osm:n601', ref: 'n601', lat: SC.lat, lon: SC.lon, bearing: 0, maxspeed: 0 });
+    const cwB = rec(Object.assign({ id: 'osm:n602', ref: 'n602', bearing: 180, maxspeed: 0 }, mv(cwA, 90, 20)));
+    const near = M.merge([cwA, cwB, scdbRec(Object.assign({ id: 'scdb:81', maxspeed: 90 }, mv(cwA, 90, 17)))], { today: TODAY, seen: {}, twins: true });
+    const nA = near.records.find((x) => x.id === 'osm:n601'), nB = near.records.find((x) => x.id === 'osm:n602');
+    const mid = M.merge([cwA, cwB, scdbRec(Object.assign({ id: 'scdb:82', maxspeed: 90 }, mv(cwA, 90, 8)))], { today: TODAY, seen: {}, twins: true });
+    const cA = mid.records.find((x) => x.id === 'osm:n601'), cB = mid.records.find((x) => x.id === 'osm:n602');
+    const one = M.merge([cwA, rec(Object.assign({}, cwB, { bearing: null })), scdbRec(Object.assign({ id: 'scdb:83', maxspeed: 90 }, mv(cwA, 90, 8)))], { today: TODAY, seen: {}, twins: true });
+    ok(near.records.length === 2 && nB.maxspeed === 90 && nB.bearing === 180 && nB.src.some((x) => x.id === 'scdb:81' && !x.folded) && nA.maxspeed === 0 && nA.src.length === 1 && near.covered === 0,
+        '15 M10 a paid point 3 m from one carriageway\'s camera and 17 m from the other way\'s: it joins the nearest (its limit there), never the first by id', JSON.stringify(near.records.map((x) => [x.id, x.maxspeed, x.src.map((y) => y.id)])));
+    ok(mid.records.length === 2 && mid.covered === 1 && cA.maxspeed === 0 && cB.maxspeed === 0 && cA.src.some((x) => x.id === 'scdb:82' && x.folded && x.covered) && cB.src.length === 1 &&
+        !mid.records.some((x) => x.id === 'scdb:82') && one.covered === 0 && one.records.length === 2 && one.records.find((x) => x.id === 'osm:n601').maxspeed === 90,
+        '15 M10 ... 8 m from one, 12 m from the other: neither takes it (covered, in the nearer one\'s sources, no limit given); the other camera without a direction: it joins the nearest',
+        JSON.stringify([mid.covered, mid.records.map((x) => [x.id, x.maxspeed, x.src.map((y) => y.id + (y.covered ? '*' : ''))]), one.covered]));
+    const two = M.merge([cwA, cwB, scdbRec(Object.assign({ id: 'scdb:84', maxspeed: 90 }, mv(cwA, 90, 23))), scdbRec(Object.assign({ id: 'scdb:85', maxspeed: 100 }, mv(cwA, 90, 12)))], { today: TODAY, seen: {}, twins: true });
+    const tA = two.records.find((x) => x.id === 'osm:n601'), tB = two.records.find((x) => x.id === 'osm:n602');
+    ok(two.records.length === 2 && two.covered === 1 && tA.src.length === 1 && tA.maxspeed === 0 && tB.maxspeed === 90 && tB.src.some((x) => x.id === 'scdb:84' && !x.folded) && tB.src.some((x) => x.id === 'scdb:85' && x.covered),
+        '15 M10 ... a second paid point 8 m from the camera that took the first and 12 m from the other way\'s: covered too, never given to the farther camera', JSON.stringify(two.records.map((x) => [x.id, x.maxspeed, x.src.map((y) => y.id + (y.covered ? '*' : ''))])));
+    // M11: the place of a merged camera is never the paid row's while a camera of the others is in it; a paid-only one keeps its own
+    const p11 = { lat: SC.lat - 0.01, lon: SC.lon };
+    const m11 = M.merge([scdbRec(Object.assign({ id: 'scdb:91', maxspeed: 60 }, mv(p11, 0, 20))), rec(Object.assign({ id: 'osm:n701', ref: 'n701', bearing: 270, maxspeed: 50, conf: 0.6 }, p11)),
+        scdbRec(Object.assign({ id: 'scdb:92', maxspeed: 60 }, mv(p11, 90, 900)))], { today: TODAY, seen: {}, twins: true }).records;
+    const r701 = m11.find((x) => x.id === 'osm:n701'), r92 = m11.find((x) => x.id === 'scdb:92');
+    ok(m11.length === 2 && r701 && r701.lat === p11.lat && r701.lon === p11.lon && r701.bearing === 270 && r701.maxspeed === 50 && r701.src.some((x) => x.id === 'scdb:91') && r92 && r92.lat === mv(p11, 90, 900).lat,
+        '15 M11 an OSM camera with a direction and an SCDB point 20 m off (listed first, higher confidence): the OSM place and direction stay, never moved to the paid point; an SCDB-only camera keeps its own place', JSON.stringify(m11.map((x) => [x.id, x.lat, x.lon])));
+    // M9: the last pass over a set (no camera twice: 15 m, 30 m across a border) and the self-check
+    const row = (o) => Object.assign({ id: 'osm:n1', lat: 46.1, lon: 19.8, type: 'fixed', maxspeed: 0, bearing: null, bidir: false, country: 'RS', confidence: 0.6, len: 0, rank: 3 }, o);
+    const q = (brg, d) => { const p = G.dest(46.1, 19.8, brg, d); return { lat: G.r6(p[0]), lon: G.r6(p[1]) }; };
+    const rowsX = [row({ id: 'own:a', rank: 0, maxspeed: 0 }), row(Object.assign({ id: 'osm:n2', country: 'HU', maxspeed: 70, bearing: 80 }, q(90, 20))),
+        row(Object.assign({ id: 'osm:n3', bearing: 0 }, q(0, 500))), row(Object.assign({ id: 'osm:n4', bearing: 180 }, q(0, 505))),
+        row(Object.assign({ id: 'osm:n5', bearing: 0 }, q(0, 1000))), row(Object.assign({ id: 'osm:n6', bearing: 90 }, q(0, 1005))),
+        row(Object.assign({ id: 'scdb:7', rank: 3.5, confidence: 0.7, maxspeed: 60 }, q(0, 2000))), row(Object.assign({ id: 'osm:n8' }, q(0, 2012))),
+        row(Object.assign({ id: 'osm:n9' }, q(0, 3000))), row(Object.assign({ id: 'osm:n10' }, q(0, 3020))),
+        row(Object.assign({ id: 'osm:z1', type: 'zone', len: 2000 }, q(0, 4000))), row(Object.assign({ id: 'osm:z2', type: 'zone', len: 2000 }, q(0, 4001)))];
+    // a pair 15.006 m apart that the pack's 1e-5 degrees bring to 14.5 m: the check holds for the rows the car reads
+    const pr = [row({ id: 'osm:n11', lat: 46.2 }), row({ id: 'osm:n12', lat: 46.20013495 })];
+    const ddR = PUB.dedupe(pr);
+    const before = PUB.nearPairs(rowsX);
+    const dd = PUB.dedupe(rowsX);
+    const kept = dd.rows.find((x) => x.id === 'own:a');
+    ok(before === 2 && dd.removed === 2 && dd.xborder === 1 && PUB.nearPairs(dd.rows) === 0 && kept && kept.maxspeed === 70 && kept.bearing === 80 && dd.rows.length === rowsX.length - 2 &&
+        dd.rows.some((x) => x.id === 'osm:n8' && x.maxspeed === 60) && !dd.rows.some((x) => x.id === 'scdb:7') && rowsX[0].maxspeed === 0 &&
+        G.dist(pr[0].lat, pr[0].lon, pr[1].lat, pr[1].lon) > 15 && ddR.removed === 1 && PUB.nearPairs(pr) === 1,
+        '15 M9 a set\'s last pass: one camera in two countries 20 m apart -> one (the better rank, with the other\'s limit and direction); 12 m in one country -> one (OSM over a paid row of higher confidence, with its limit); opposite or crossing ways 5 m apart, 20 m apart in one country, zones: kept; 15.006 m apart, 14.5 m as packed: one; the self-check finds 2 before, 0 after',
+        before + ' ' + JSON.stringify([dd.removed, dd.xborder, dd.rows.map((x) => x.id)]));
+    // ---- B: the builder end to end over in/paid/scdb
+    await checkFilesBuilder();
+    await checkFilesHeap();
+    await checkFilesErrors();
+    await checkFilesShared();
+    // ---- D: the docs
+    const md = fs.readFileSync(path.join(ROOT, 'server', 'CAMS.md'), 'utf8'), nt = fs.readFileSync(path.join(ROOT, 'server', 'NOTICE'), 'utf8'), rd = fs.readFileSync(path.join(ROOT, 'server', 'README.md'), 'utf8');
+    ok(!/SCDB[^.\n]*forbid/i.test(md) && !/SCDB[^.\n]*forbid/i.test(nt) && /## File sources/.test(md) && /`scdb`/.test(md) && /10\. Camera files the owner supplies/.test(nt) && /Купленная база \(SCDB\)/.test(rd) &&
+        /scp -p \*\.asc/.test(rd) && /in\/paid\/\.scdb-new/.test(rd),
+        '15 D1 CAMS.md and NOTICE no longer say SCDB is forbidden; CAMS.md has «File sources» and the scdb row; NOTICE item 10; README «Купленная база (SCDB)» with the scp steps');
+    checkReadmeInstall(rd);
+    const lht = CCS.ROWS.filter((r) => r[9]).map((r) => r[0]).sort();
+    const step = (n) => (rd.split('**Купленная база (SCDB).**')[1] || '').split('\n' + (n + 1) + '. ')[0].split('\n' + n + '. ')[1] || '';
+    ok(/data\/cams\/in\/paid\/scdb/.test(step(6)) && /data\/cams\/out\/src\/scdb/.test(step(6)) && /data\/cams\/out\/held\/scdb/.test(step(6)) && /пакеты с SCDB сервер удалит сам после пяти новых\s+сборок/.test(step(6)),
+        '15 D3 README step 6: «убрать совсем» names the caches out/src/scdb and out/held/scdb too, and when the old packs go (5 kept per set)', step(6).slice(0, 200));
+    ok(/после сбора/.test(step(4)) && !/^Через минуту-две на/.test(step(4)) && /с вашей стороны дороги/.test(step(4)) && lht.join() === 'CY,GB,GG,IE,IM,JE,MT' &&
+        ['Великобритания', 'Ирландия', 'Мальта', 'Кипр', 'Мэн', 'Джерси', 'Гернси'].every((w) => step(4).indexOf(w) >= 0) && !/справа по ходу/.test(rd) &&
+        md.indexOf('left in left-hand\n  traffic: GB IE MT CY IM JE GG') >= 0 && !/right side only/.test(md),
+        '15 D4 README step 4: «через минуту-две», or after a pass that collects countries; SCDB-only cameras on the driver\'s side: left in the 7 left-hand countries (as the car: shared/cams_countries.js), in README and CAMS.md', step(4).slice(0, 300));
+    ok(/open\s+sources below \(1, 3-9\), uses a seed in the repository \(2\), reads camera files the owner supplies under the owner's own\s+licence \(10\)/.test(nt),
+        '15 D5 NOTICE: its intro says what is downloaded (1, 3-9), what is a seed (2) and what the owner supplies (10)', nt.slice(0, 400));
+}
+
+/**
+ * D2 (review P-hygiene-1): README's install command for the SCDB files, run as it is in a sandbox (HOME a temp folder,
+ * chown and sudo stubs): it may run twice; a sudo that fails (no terminal) leaves the live set and the new one as they
+ * were, and the same command again puts the new one in place.
+ */
+function checkReadmeInstall(rd) {
+    const line = rd.split('\n').find((l) => l.indexOf('mv .scdb-new scdb') >= 0) || '';
+    const m = /^\s*ssh -t \S+ '([^']+)'\s*$/.exec(line);
+    const home = tmpDir();
+    const paidDir = path.join(home, 'dash', 'server', 'data', 'cams', 'in', 'paid');
+    const stubs = path.join(home, 'stubs');
+    fs.mkdirSync(stubs);
+    const stub = (name, rc) => { fs.writeFileSync(path.join(stubs, name), '#!/bin/sh\nexit ' + rc + '\n'); fs.chmodSync(path.join(stubs, name), 0o755); };
+    const setUp = () => {
+        fs.rmSync(paidDir, { recursive: true, force: true });
+        fs.mkdirSync(path.join(paidDir, 'scdb'), { recursive: true });
+        fs.mkdirSync(path.join(paidDir, '.scdb-new'));
+        fs.writeFileSync(path.join(paidDir, 'scdb', 'SCDB_Speed_50.asc'), 'old');
+        fs.writeFileSync(path.join(paidDir, '.scdb-new', 'SCDB_Speed_50.asc'), 'new');
+    };
+    const run = (chownRc) => { stub('chown', chownRc); stub('sudo', 1); return cp.spawnSync('sh', ['-c', m[1]], { env: { HOME: home, PATH: stubs + ':/usr/bin:/bin' }, encoding: 'utf8', timeout: 20000 }).status; };
+    const live = () => { try { return fs.readFileSync(path.join(paidDir, 'scdb', 'SCDB_Speed_50.asc'), 'utf8'); } catch (e) { return null; } };
+    const has = (n) => fs.existsSync(path.join(paidDir, n));
+    const res = {};
+    if (m) {
+        setUp();
+        res.a1 = run(0);
+        res.a1live = live();
+        res.a1left = has('.scdb-new') || has('.scdb-old');
+        res.mode = (fs.statSync(path.join(paidDir, 'scdb')).mode & 0o777).toString(8) + '/' + (fs.statSync(path.join(paidDir, 'scdb', 'SCDB_Speed_50.asc')).mode & 0o777).toString(8);
+        res.a2 = run(0);
+        res.a2live = live();
+        setUp();
+        res.b1 = run(1);
+        res.b1live = live();
+        res.b1new = has('.scdb-new');
+        res.b2 = run(0);
+        res.b2live = live();
+    }
+    ok(m && res.a1 === 0 && res.a1live === 'new' && !res.a1left && res.mode === '700/600' && res.a2 !== 0 && res.a2live === 'new' && res.b1 !== 0 && res.b1live === 'old' && res.b1new &&
+        res.b2 === 0 && res.b2live === 'new',
+        '15 D2 README\'s install command, run as written (ssh -t): puts the new set in place (700/600); run again it changes nothing; when chown and sudo fail (no terminal) the live set and the new one stay, and the same command again works',
+        JSON.stringify(res) + ' ' + line.slice(0, 120));
+}
+
+/**
+ * B13 (review P-car-1): the budget is one for all file sources. A second file format beside SCDB (as POIbase will be:
+ * here SCDB's own parser under another id, for this check only), 30 rows each, a budget of 50: the second set is
+ * refused while SCDB holds 30, both are taken under a budget of 60.
+ */
+async function checkFilesShared() {
+    const fake = Object.assign({}, S.SRC.scdb, { id: 'tfile', short: 'TF', dir: 'tfile', attribution: 'TF (test)', lic_ru: 'TF' });
+    S.SOURCES.push(fake);
+    S.SRC.tfile = fake;
+    FD.FORMATS.tfile = Object.assign({}, SCDB, { id: 'tfile', dir: 'tfile' });
+    let B = null;
+    try {
+        const cams = path.join(tmpDir(), 'cams');
+        const day0 = NOW0 - 2 * 86400000;
+        [['scdb', 0], ['tfile', 3000]].forEach(([dir, de]) => {
+            const d = path.join(cams, 'in', 'paid', dir);
+            fs.mkdirSync(d, { recursive: true });
+            fs.writeFileSync(path.join(d, 'SCDB_Speed_50.asc'), Array.from({ length: 30 }, (x, i) => asc(at(60000 + i * 200, de), 800 + i)).join('\n'));
+            fs.utimesSync(path.join(d, 'SCDB_Speed_50.asc'), new Date(day0), new Date(day0));
+        });
+        writeIn(cams, 'settings.json', settingsFor([]));
+        const run = async (budget, ms) => {
+            if (B) await B.c.close();
+            B = await builder(cams, { now: B ? B.clock.now + (ms || 0) : NOW0, over: { fileBudget: budget } });
+            for (let i = 0; i < 3; i++) { B.clock.now += 30000; await B.c.pass(); }
+            const sj = outJ(cams, 'status.json');
+            const e = packOf(cams, 'europe');
+            return { scdb: sj.files.scdb.state, tfile: sj.files.tfile.state, err: sj.files.tfile.err || null, over: sj.files.tfile.stats && sj.files.tfile.stats.over, eu: e ? e.d.n : 0 };
+        };
+        const a = await run({ keptMax: 50, ccMax: 50 });
+        const b = await run({ keptMax: 60, ccMax: 60 }, 25 * 3600000);
+        ok(a.scdb === 'ok' && a.err === 'too_big' && a.over && a.over.rows === 60 && a.eu === 30 && b.scdb === 'ok' && b.tfile === 'ok' && !b.err && b.eu === 60,
+            '15 B13 the budget is shared: a second file source of 30 rows beside SCDB\'s 30 under a budget of 50: refused (60 over 50), SCDB used; under 60 both taken', JSON.stringify([a, b]));
+    } finally {
+        if (B) await B.c.close();
+        S.SOURCES.pop();
+        delete S.SRC.tfile;
+        delete FD.FORMATS.tfile;
+    }
+}
+
+/**
+ * B10-B12 (review 18.12.2026): errors that never empty a set, a link for a folder, and a crash on a set. A world of its
+ * own: 40 invented SCDB rows and one own record in Serbia; the builder and the receiver over it.
+ */
+async function checkFilesErrors() {
+    const data = tmpDir();
+    const cams = path.join(data, 'cams');
+    const paid = path.join(cams, 'in', 'paid'), pdir = path.join(paid, 'scdb');
+    fs.mkdirSync(pdir, { recursive: true });
+    const day0 = NOW0 - 2 * 86400000;
+    const put = (name, text, mode) => { const f = path.join(pdir, name); fs.writeFileSync(f, text); fs.utimesSync(f, new Date(day0), new Date(day0)); if (mode !== undefined) fs.chmodSync(f, mode); };
+    const sixty = (n) => Array.from({ length: n }, (x, i) => asc(at(40000, i * 1500), 600 + i)).join('\n');
+    put('SCDB_Speed_50.asc', Array.from({ length: 30 }, (x, i) => asc(at(30000 + Math.floor(i / 6) * 1500, (i % 6) * 1500), 500 + i)).join('\n'));
+    writeIn(cams, 'settings.json', settingsFor([]));
+    writeIn(cams, 'manual.json', { v: 1, items: [{ id: 'abcdef000009', type: 'fixed', lat: at(50000, 0)[0], lon: at(50000, 0)[1], maxspeed: 0, bearing: null, bidir: false, cc: 'RS', note: '', at: NOW0 }] });
+    const root = typeof process.getuid === 'function' && process.getuid() === 0;
+    // the first set has a file the builder may not read (README step 3 skipped): never «в базе 0», nothing taken
+    put('SCDB_Speed_60.asc', sixty(10), root ? 0o600 : 0o000);
+    let B = await builder(cams, {});
+    const pass = async (ms) => { B.clock.now += ms || 30000; await B.c.pass(); };
+    const st = () => outJ(cams, 'status.json');
+    const cnt = () => { const c = outGz(cams, 'src', 'scdb', 'RS.json.gz'); return c ? c.count : -1; };
+    const euN = () => { const e = packOf(cams, 'europe'); return e ? e.d.n : -1; };
+    const srv = await receiver(data);
+    const pageNow = async () => { srv.clock.now = B.clock.now; return (await page(srv)).text; };
+    await pass(); await pass(); await pass();
+    if (root) skip('15 B10 files the builder may not read (running as root: the rights do not bind)');
+    else {
+        const f1 = st().files.scdb, pg1 = await pageNow();
+        ok(f1.dir_err === 'unreadable' && f1.state === 'error' && f1.used !== true && cnt() === -1 && pg1.indexOf('SCDB: файлы не прочитаны — см. «Внимание».') >= 0 &&
+            pg1.indexOf('сборщику не хватает прав на чтение data/cams/in/paid/scdb или её файлов: набор не взят, камеры SCDB не используются') >= 0 && pg1.indexOf('в базе 0') < 0,
+            '15 B10 the first set with a file the builder may not read: not taken, no «в базе 0», «не хватает прав» with README step 3', JSON.stringify(f1).slice(0, 300));
+        fs.chmodSync(path.join(pdir, 'SCDB_Speed_60.asc'), 0o600);
+        await pass(); await pass();
+    }
+    const n0 = cnt(), e0 = euN();
+    ok(n0 === 40 && e0 === 41 && st().files.scdb.state === 'ok', '15 B10 ... the rights given: the set read (40 rows, 41 in europe with the own record)', n0 + ' ' + e0 + ' ' + st().files.scdb.state);
+    if (!root) {
+        // a file, the folder, in/paid not readable; a newer file put in place unreadable: the last set stays
+        const res = [];
+        const cases = [['a file', path.join(pdir, 'SCDB_Speed_60.asc'), 0o600], ['the folder', pdir, 0o700], ['in/paid', paid, 0o700], ['a newer file', null, 0o600]];
+        for (const [what, target, back] of cases) {
+            if (target) fs.chmodSync(target, 0o000); else { fs.unlinkSync(path.join(pdir, 'SCDB_Speed_60.asc')); put('SCDB_Speed_60.asc', sixty(2), 0o000); }
+            await pass(); await pass(); await pass();
+            const s1 = st().files.scdb, pg = await pageNow();
+            res.push({ what, dir_err: s1.dir_err, state: s1.state, used: s1.used, n: cnt(), eu: euN(), held: !!(st().jobs['scdb:RS'] || {}).held, line: pg.indexOf('сборщику не хватает прав на чтение') >= 0 && pg.indexOf('работает прежняя база') >= 0, none: pg.indexOf('файлов нет') >= 0 });
+            fs.chmodSync(target || path.join(pdir, 'SCDB_Speed_60.asc'), back);
+            if (!target) { fs.unlinkSync(path.join(pdir, 'SCDB_Speed_60.asc')); put('SCDB_Speed_60.asc', sixty(10)); }
+            await pass(); await pass();
+        }
+        const back = st().files.scdb;
+        ok(res.every((x) => x.dir_err === 'unreadable' && x.state === 'error' && x.used === true && x.n === 40 && x.eu === 41 && !x.held && x.line && !x.none) && back.state === 'ok' && !back.dir_err && cnt() === 40,
+            '15 B10 a file, the folder or in/paid the builder may not read, or a newer file put in unreadable: the last set stays in use (no SCDB dropped, nothing held, never «файлов нет»), «не хватает прав» on the page; read again once the rights are back',
+            JSON.stringify(res));
+    }
+    // B11 in/paid, then in/paid/scdb, a link to a folder with an invented row: never read (unsafe_dir), the last set stays
+    {
+        const tgt = path.join(data, 'linktgt');
+        fs.mkdirSync(path.join(tgt, 'scdb'), { recursive: true });
+        fs.writeFileSync(path.join(tgt, 'scdb', 'SCDB_Speed_50.asc'), asc(at(3000, 3000), 777));
+        fs.utimesSync(path.join(tgt, 'scdb', 'SCDB_Speed_50.asc'), new Date(day0), new Date(day0));
+        const res = [];
+        for (const how of ['paid', 'scdb']) {
+            if (how === 'paid') { fs.renameSync(paid, paid + '.real'); fs.symlinkSync(tgt, paid); } else { fs.renameSync(pdir, pdir + '.real'); fs.symlinkSync(path.join(tgt, 'scdb'), pdir); }
+            await pass(); await pass(); await pass();
+            const c = outGz(cams, 'src', 'scdb', 'RS.json.gz'), s1 = st().files.scdb, pg = await pageNow();
+            res.push({ how, dir_err: s1.dir_err, used: s1.used, n: cnt(), read777: !!(c && c.records.some((x) => x.id === 'scdb:777')), line: pg.indexOf('data/cams/in/paid/scdb — не обычная папка (ссылка?): файлы не читаются.') >= 0 });
+            if (how === 'paid') { fs.unlinkSync(paid); fs.renameSync(paid + '.real', paid); } else { fs.unlinkSync(pdir); fs.renameSync(pdir + '.real', pdir); }
+        }
+        await pass(); await pass();
+        ok(res.every((x) => x.dir_err === 'unsafe_dir' && !x.read777 && x.line && x.used === true && x.n === 40) && !st().files.scdb.dir_err && st().files.scdb.state === 'ok',
+            '15 B11 in/paid or in/paid/scdb a link to a folder of files: refused (unsafe_dir), nothing read through it, the page line, the last set stays in use', JSON.stringify(res));
+    }
+    // B12 a builder killed while it read a set or built with it (docker's OOM kill): running is on disk before the parse
+    // and gone after the pass; at its next start the builder skips that set (crashed: SCDB unused) instead of dying
+    // on it again, also in the daily run; a start after that tries it once more
+    const run0 = FD.run;
+    let calls = 0, onDisk = null;
+    FD.run = async function () { calls++; onDisk = ((outJ(cams, 'status.json') || {}).files || {}).scdb || null; return run0.apply(this, arguments); };
+    try {
+        put('SCDB_Speed_70.asc', asc(at(45000, 0), 700));
+        await pass(); await pass();
+        const sig = st().files.scdb.sig;
+        const ran = { calls, running: onDisk && onDisk.running === sig, after: st().files.scdb.running || null, n: cnt() };
+        await B.c.close();
+        const sj = st();
+        sj.files.scdb.running = sj.files.scdb.sig;
+        fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(sj));
+        B = await builder(cams, { now: B.clock.now });
+        calls = 0;
+        await pass(); await pass(25 * 3600000); await pass();
+        const sc = st().files.scdb, euC = packOf(cams, 'europe'), pgC = await pageNow();
+        const skipped = { calls, err: sc.err, state: sc.state, used: sc.used, running: sc.running || null, eu: euC && euC.d.n, lic: !!(euC && euC.d.meta.lic.some((l) => l[0] === 'scdb')),
+            line: pgC.indexOf('SCDB: сборщик прервался, читая этот набор (не хватило памяти?): камеры SCDB не используются. Ещё одна попытка — на сервере docker compose restart cams') >= 0,
+            log: B.lines.some((l) => /"ev":"files"[^]*"code":"crashed"/.test(l)) };
+        await B.c.close();
+        B = await builder(cams, { now: B.clock.now });
+        calls = 0;
+        await pass(); await pass();
+        const again = { calls, err: st().files.scdb.err || null, state: st().files.scdb.state, used: st().files.scdb.used, eu: euN() };
+        ok(ran.calls === 1 && ran.running && !ran.after && ran.n === 41 && skipped.calls === 0 && skipped.err === 'crashed' && skipped.state === 'error' && skipped.used === false && !skipped.running &&
+            skipped.eu === 1 && !skipped.lic && skipped.line && skipped.log && again.calls === 1 && !again.err && again.state === 'ok' && again.used === true && again.eu === 42,
+            '15 B12 a crash on a set: running on disk during the parse, gone after the pass; a start that finds it skips the set (crashed: SCDB unused, the page line), also in the daily run; the next start tries it once more',
+            JSON.stringify([ran, skipped, again]));
+    } finally {
+        FD.run = run0;
+    }
+    // R3 the page's lines for the file source (P-hygiene-5, -6; P-car-1, -2): crafted states of status.json
+    const sj = st();
+    const craft = async (f, job) => {
+        const o = JSON.parse(JSON.stringify(sj));
+        o.files.scdb = Object.assign({}, o.files.scdb, f);
+        if (job) o.job = { key: 'osm:RS', since: B.clock.now - 60000, try: 1 };
+        o.at = B.clock.now;
+        fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(o));
+        return pageNow();
+    };
+    const pW = await craft({ state: 'wait', file_at: null, done: null, err: null }, true), pN = await craft({ state: 'none', files: 0 }, true), pW0 = await craft({ state: 'wait', file_at: null, done: null, err: null });
+    const pL = await craft({ stats: Object.assign({}, sj.files.scdb.stats, { outside: 3, far: 2, bad: 4 }) });
+    const pO = await craft({ err: 'too_big', stats: Object.assign({}, sj.files.scdb.stats, { over: { rows: 80001, max: 80000, cc: null, cc_rows: 0, cc_max: 25000 } }) });
+    const pC = await craft({ err: 'too_big', stats: Object.assign({}, sj.files.scdb.stats, { over: { rows: 30000, max: 80000, cc: 'PL', cc_rows: 25001, cc_max: 25000 } }) });
+    const pA = await craft({ err: 'not_asc' }), pU = await craft({ err: 'unreadable' });
+    const out = [
+        pW.indexOf('SCDB: файлы найдены, сборщик прочитает их при следующем проходе, после текущего сбора стран.') >= 0 && pW0.indexOf('SCDB: файлы найдены, сборщик прочитает их при следующем проходе.') >= 0 && !/до минуты/.test(pW + pW0),
+        pN.indexOf('SCDB: файлов нет. Как положить — README, «Купленная база». Сейчас сборщик собирает страны: только что положенные файлы он увидит после сбора.') >= 0,
+        pL.indexOf('Не взяты: вне 56 стран — 3, страна не определена (ни одной камеры других источников ближе 60 км) — 2; плохих строк — 4.') >= 0 && pL.indexOf('далеко от своих стран') < 0,
+        pO.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (80\u00a0001 при пределе 80\u00a0000): набор не взят, работает прежняя база.') >= 0,
+        pC.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (Польша — 25\u00a0001 при пределе 25\u00a0000): набор не взят, работает прежняя база.') >= 0,
+        pA.indexOf('SCDB: ни один файл не похож на ASC: набор не взят, работает прежняя база.') >= 0 && pU.indexOf('SCDB: файлы не прочитаны (нет прав на чтение): работает прежняя база. На сервере дайте права — README, «Купленная база», шаг 3.') >= 0
+    ];
+    ok(out.every(Boolean), '15 R3 /cams: files found while a pass collects countries (read after it; never «до минуты»), no files then; the dropped rows named (outside the 56, no country); over the budget (in all, in one country); none like ASC; no read rights',
+        JSON.stringify(out) + ' ' + ((pO.match(/SCDB: в наборе[^<]*/) || [''])[0]) + ' ' + ((pC.match(/SCDB: в наборе[^<]*/) || [''])[0]));
+    fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(sj));
+    await srv.close();
+    await B.c.close();
+}
+
+/** World of B: synthetic OSM caches (labels) and SCDB files in data/cams, the builder and the receiver over them. */
+async function checkFilesBuilder() {
+    const data = tmpDir();
+    const cams = path.join(data, 'cams');
+    const pdir = path.join(cams, 'in', 'paid', 'scdb');
+    fs.mkdirSync(pdir, { recursive: true });
+    fs.mkdirSync(path.join(cams, 'in', 'paid', '.scdb-new'), { recursive: true });
+    // labels: an invented OpenStreetMap of the grid (40 cameras) and one camera in Hungary near the Serbian border
+    const osmRecs = Array.from({ length: 40 }, (x, i) => { const p = at(20000 + Math.floor(i / 8) * 1000, (i % 8) * 1000); return rec({ id: 'osm:n' + (7000 + i), ref: 'n' + (7000 + i), lat: p[0], lon: p[1], bearing: 90, maxspeed: 60, road: null }); });
+    const huCam = G.dest(46.10, 19.80, 90, 20);
+    fs.mkdirSync(path.join(cams, 'out', 'src', 'osm'), { recursive: true });
+    // and a second node of one camera 6 m from the second one (one source twice: one camera in the builder's base)
+    const osmTwin = rec(Object.assign({ id: 'osm:n7999', ref: 'n7999', bearing: 95, maxspeed: 60, road: null }, mv(osmRecs[1], 0, 6)));
+    fs.writeFileSync(path.join(cams, 'out', 'src', 'osm', 'RS.json.gz'), zlib.gzipSync(JSON.stringify({ v: 1, source: 'osm', cc: 'RS', at: NOW0, count: 41, records: osmRecs.concat([osmTwin]) })));
+    fs.writeFileSync(path.join(cams, 'out', 'src', 'osm', 'HU.json.gz'), zlib.gzipSync(JSON.stringify({ v: 1, source: 'osm', cc: 'HU', at: NOW0, count: 1,
+        records: [rec({ id: 'osm:n8000', ref: 'n8000', lat: G.r6(huCam[0]), lon: G.r6(huCam[1]), country: 'HU', maxspeed: 50 })] })));
+    // the files: 30 Speed_50 points (one 40 m from an OSM camera), a red light, a section, a Tunnel row, junk around them
+    const spd = Array.from({ length: 30 }, (x, i) => asc(i === 0 ? [mv(osmRecs[0], 0, 40).lat, mv(osmRecs[0], 0, 40).lon] : at(Math.floor(i / 6) * 1500, 500 + (i % 6) * 1500), i + 1)).join('\n');
+    const files = {
+        'SCDB_Speed_50.asc': spd, 'SCDB_Redlight_60.asc': asc(at(9000, 9000), 31), 'SCDB_Section_80.asc': asc(at(-5000, 0), 32), 'SCDB_Section_End.asc': asc(at(-5000, 4000), secId(32, 1)),
+        'SCDB_Tunnel.asc': asc(at(1000, 500), 2), 'SCDB_Foo.asc': asc(at(0, 0), 900), 'x.txt': 'hello', 'SCDB_Speed_50.bmp': 'BM'
+    };
+    const day0 = NOW0 - 2 * 86400000;
+    const writeFiles = (fl, mt) => Object.keys(fl).forEach((n) => { fs.writeFileSync(path.join(pdir, n), fl[n]); fs.utimesSync(path.join(pdir, n), new Date(mt || day0), new Date(mt || day0)); });
+    writeFiles(files);
+    fs.writeFileSync(path.join(cams, 'in', 'paid', '.scdb-new', 'SCDB_Speed_90.asc'), asc(at(11000, 11000), 999));
+    writeIn(cams, 'settings.json', settingsFor([]));
+    writeIn(cams, 'manual.json', { v: 1, items: [{ id: 'abcdef000002', type: 'fixed', lat: 46.1, lon: 19.8, maxspeed: 0, bearing: null, bidir: false, cc: 'RS', note: '', at: NOW0 }] });
+    const fuse0 = FUSE.hits.length;
+    const B = await builder(cams, {});
+    const pass = async (ms) => { B.clock.now += ms || 30000; await B.c.pass(); };
+    const srcF = (cc) => path.join(cams, 'out', 'src', 'scdb', cc + '.json.gz');
+    await B.c.pass();
+    const notYet = !fs.existsSync(srcF('RS'));
+    await pass();
+    const cRS = outGz(cams, 'src', 'scdb', 'RS.json.gz');
+    const eu = packOf(cams, 'europe');
+    const st = () => outJ(cams, 'status.json');
+    const ids = cRS ? cRS.records.map((x) => x.id) : [];
+    ok(notYet && cRS && cRS.count === 32 && ids.indexOf('scdb:32-1') >= 0 && ids.indexOf('scdb:999') < 0 && ids.indexOf('scdb:900') < 0 && eu && eu.d.meta.lic.some((l) => l[0] === 'scdb' && l[1] === 'private' && l[2] === 'SCDB.info (private licence)') &&
+        /^© OpenStreetMap contributors, ODbL; SCDB\.info \(private licence\)/.test(eu.d.meta.attr) && eu.d.n >= 40 + 30 &&
+        PUB.attribution(new Set(['be_bxl', 'scdb', 'own', 'osm', 'pl_canard'])).lic.map((l) => l[0]).join() === 'osm,scdb,be_bxl,pl_canard',
+        '15 B1 in/paid/scdb -> out/src/scdb/RS (32 records), the base, the europe pack; lic has scdb (private), attr names it right after OpenStreetMap', (cRS && cRS.count) + ' ' + (eu && eu.d.meta.attr));
+    const dbRS = outGz(cams, 'db', 'RS.json.gz');
+    const twinRec = dbRS && dbRS.records.find((x) => x.src.some((y) => y.id === 'osm:n7999'));
+    ok(twinRec && twinRec.id === 'osm:n7001' && twinRec.src.length === 2 && !dbRS.records.some((x) => x.id === 'osm:n7999'),
+        '15 M8 builder: two OpenStreetMap nodes of one camera 6 m apart are one camera in the base (the builder merges with twins)', twinRec && JSON.stringify(twinRec.src.map((y) => y.id)));
+    const fst = st().files.scdb;
+    ok(fst.files === 5 && fst.skipped === 3 && fst.state === 'ok' && fst.used === true && fst.stats.tunnel === 1 && !JSON.stringify(st()).match(/SCDB_Foo|x\.txt|\.bmp|scdb-new/),
+        '15 P8 the folder: 5 files of the format read; SCDB_Foo.asc, x.txt and the .bmp skipped (counted, never named); the dot-folder .scdb-new never read', JSON.stringify(fst).slice(0, 300));
+    const r1 = eu.d;
+    let i1 = -1;
+    const want = osmRecs[0];
+    for (let i = 0; i < r1.n; i++) if (Math.abs(r1.lat[i] - want.lat) < 2e-5 && Math.abs(r1.lon[i] - want.lon) < 2e-5) i1 = i;
+    const lone7 = at(Math.floor(7 / 6) * 1500, 500 + (7 % 6) * 1500);
+    let i7 = -1;
+    for (let i = 0; i < r1.n; i++) if (Math.abs(r1.lat[i] - lone7[0]) < 2e-5 && Math.abs(r1.lon[i] - lone7[1]) < 2e-5) i7 = i;
+    ok(i1 >= 0 && r1.k[i1] === P.key31('osm:n7000') && r1.brg[i1] === 90 && i7 >= 0 && r1.k[i7] === P.key31('scdb:8') && r1.brg[i7] === -1,
+        '15 M6 in the pack: the merged camera keeps its OSM id (key), place and bearing; an SCDB-only one is scdb:<id>, direction unknown', i1 + ' ' + i7);
+    ok(!B.c.state.jobs['scdb:RS'].last_try && FUSE.hits.length === fuse0 && !B.lines.some((l) => /"ev":"fetch"[^]*"source":"scdb"[^]*"status":"retry"/.test(l)),
+        '15 B9 a file source is never fetched: no job, no request (the fuse saw nothing)', JSON.stringify(B.c.state.jobs['scdb:RS']));
+    const sum = outJ(cams, 'summary.json');
+    ok(sum.merge && sum.merge.scdb && sum.merge.scdb.total === 32 && sum.merge.scdb.merged === 1 && sum.merge.scdb.added === 31 && sum.dups.europe.left === 0 && sum.dups.europe.xborder === 1 &&
+        B.lines.some((l) => /"ev":"publish"[^]*"set":"europe"[^]*"removed":1[^]*"n":0/.test(l)),
+        '15 M9 builder: per source in summary (SCDB 32, merged 1, new 31); the own camera in Serbia and the OSM one in Hungary 20 m apart are one in europe; the self-check logs 0 left', JSON.stringify([sum.merge.scdb, sum.dups.europe]));
+    // M6 the same files again (a day later: the daily run): the same pack, serial and ETag; B3 in/ untouched by it
+    const inList = () => { const out = []; const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((x) => { const p = path.join(d, x.name); if (x.isDirectory()) walk(p); else out.push(p + ':' + fileSha(p)); }); walk(path.join(cams, 'in')); return out.sort().join(); };
+    const e0 = outJ(cams, 'packs', 'current.json').sets.europe;
+    const inA = inList(), srcA = fileSha(srcF('RS'));
+    await pass(25 * 3600000);
+    const e1 = outJ(cams, 'packs', 'current.json').sets.europe;
+    ok(st().files.scdb.run_at === B.clock.now && e1.serial === e0.serial && e1.etag === e0.etag && fileSha(srcF('RS')) === srcA, '15 M6 the same files parsed again a day later: the same pack (serial, ETag), the cache not even rewritten', e0.serial + ' ' + e1.serial);
+    const inRW = inList() === inA;
+    // B2 a file changes: parsed only after one pass with the same listing
+    fs.appendFileSync(path.join(pdir, 'SCDB_Speed_50.asc'), '\n' + asc(at(12000, 12000), 33));
+    fs.utimesSync(path.join(pdir, 'SCDB_Speed_50.asc'), new Date(day0 + 60000), new Date(day0 + 60000));
+    await pass();
+    const n1 = outGz(cams, 'src', 'scdb', 'RS.json.gz').count;
+    await pass();
+    const n2 = outGz(cams, 'src', 'scdb', 'RS.json.gz').count;
+    ok(n1 === 32 && n2 === 33, '15 B2 a file changed between passes: parsed only after a pass that saw the same listing (a copy in progress is never half-read)', n1 + ' ' + n2);
+    // R1 the page
+    const srv = await receiver(data);
+    srv.clock.now = B.clock.now;
+    let pg = (await page(srv)).text;
+    const fdate = new Date(day0 + 60000);
+    const dstr = String(fdate.getUTCDate()).padStart(2, '0') + '.' + String(fdate.getUTCMonth() + 1).padStart(2, '0') + '.' + fdate.getUTCFullYear();
+    const sm2 = outJ(cams, 'summary.json');
+    const nfx = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    ok(/<td>scdb<\/td><td>SCDB: купленная база камер \(файлы владельца\)<\/td><td><a [^>]*href="https:\/\/www\.scdb\.info\/">SCDB\.info — частная лицензия, только для этой машины<\/a><\/td><td>/.test(pg) &&
+        new RegExp('<td>scdb</td>[^\\n]*?<td>' + dstr.replace(/\./g, '\\.') + '</td><td>33</td><td>1</td><td>32</td>').test(pg) &&
+        pg.indexOf('SCDB: файл от ' + dstr + ', в базе ' + nfx(sm2.merge.scdb.total) + ' (совпали 1, новых 32). Частная лицензия, только для этой машины.') >= 0 &&
+        pg.indexOf('купленная база SCDB (частная лицензия)') >= 0 && /сведено 1 \(через границу — 1\), осталось 0\./.test(pg),
+        '15 R1 /cams: the scdb row (licence, the file\'s date, records, merged, new), the SCDB line, the footer names SCDB while in use, the self-check line', (pg.match(/<td>scdb<\/td>.*?<\/tr>/) || [''])[0] + ' | ' + (pg.match(/SCDB: файл[^<]*/) || [''])[0]);
+    // B3 in/ read-only: the builder still works and writes nothing there (and wrote nothing in the daily run above)
+    const in0 = inList();
+    chmodRO(path.join(cams, 'in'), true);
+    await pass(25 * 3600000);
+    chmodRO(path.join(cams, 'in'), false);
+    ok(inRW && inList() === in0 && !B.lines.some((l) => /"lvl":"error"/.test(l)) && st().files.scdb.state === 'ok', '15 B3 the file pass writes nothing under in/ (in/paid): a daily run with in/ writable, and one with in/ read-only (0500), no error');
+    // B5 the file's age: 31 days -> amber; 366 days -> no longer used
+    const ageTo = (days) => Object.keys(files).forEach((n) => { const t = new Date(B.clock.now - days * 86400000); fs.utimesSync(path.join(pdir, n), t, t); });
+    ageTo(31);
+    await pass(); await pass();
+    srv.clock.now = B.clock.now;
+    pg = (await page(srv)).text;
+    const old31 = st().files.scdb.state === 'old' && packOf(cams, 'europe').d.meta.lic.some((l) => l[0] === 'scdb') && /SCDB: файлу 31 день\. Скачайте свежий на scdb\.info и положите на сервер/.test(pg);
+    ageTo(366);
+    await pass(); await pass();
+    srv.clock.now = B.clock.now;
+    pg = (await page(srv)).text;
+    const eu366 = packOf(cams, 'europe').d;
+    ok(old31 && st().files.scdb.state === 'expired' && !eu366.meta.lic.some((l) => l[0] === 'scdb') && eu366.n === 41 && /SCDB: файлу больше года — лицензия годовая, камеры SCDB выключены/.test(pg) &&
+        pg.indexOf('купленная база SCDB') < 0,
+        '15 B5 the newest file 31 days old: an amber line, still used; 366 days: SCDB no longer used (the pack without it), a red line, the footer without it', st().files.scdb.state + ' ' + eu366.n);
+    ageTo(2);
+    await pass(); await pass();
+    // B6 switched off in «Источники»: no SCDB row, the files still listed
+    writeIn(cams, 'settings.json', settingsFor([], { sources: { scdb: false } }));
+    await pass();
+    const eOff = packOf(cams, 'europe').d;
+    ok(eOff.n === 41 && !eOff.meta.lic.some((l) => l[0] === 'scdb') && st().files.scdb.state === 'off' && st().files.scdb.files === 5, '15 B6 SCDB off in «Источники»: no SCDB row in any pack; its files still listed', eOff.n + ' ' + st().files.scdb.state);
+    writeIn(cams, 'settings.json', settingsFor([]));
+    await pass(); await pass();
+    const backOn = packOf(cams, 'europe').d.n;
+    // B7 a new file with under 70 % of a country's rows: held; «Принять новое» takes it
+    fs.writeFileSync(path.join(pdir, 'SCDB_Speed_50.asc'), Array.from({ length: 10 }, (x, i) => asc(at(Math.floor(i / 6) * 1500, 500 + (i % 6) * 1500), i + 1)).join('\n'));
+    fs.utimesSync(path.join(pdir, 'SCDB_Speed_50.asc'), new Date(B.clock.now - 86400000), new Date(B.clock.now - 86400000));
+    await pass(); await pass();
+    const held = st().jobs['scdb:RS'].held;
+    srv.clock.now = B.clock.now;
+    pg = (await page(srv)).text;
+    const heldShown = held && /Источник scdb, Сербия: было 33, пришло 12 — новое не принято/.test(pg) && outGz(cams, 'src', 'scdb', 'RS.json.gz').count === 33;
+    const fr = await form(srv, '/cams/accept_held', { source: 'scdb', cc: 'RS', held: held ? held.id : 'x' });
+    await pass();
+    ok(heldShown && msgOf(fr) === 'accepted' && outGz(cams, 'src', 'scdb', 'RS.json.gz').count === 12 && !st().jobs['scdb:RS'].held, '15 B7 a new file with 12 of 33 rows for Serbia: held (the old ones stay), «Принять новое» takes it',
+        JSON.stringify(held) + ' ' + backOn);
+    // P7 builder: over the caps -> nothing taken, the old caches stay, the page says so
+    const orig = FD.FORMATS.scdb;
+    FD.FORMATS.scdb = Object.assign({}, orig, { caps: Object.assign({}, orig.caps, { totalMax: 100 }) });
+    fs.appendFileSync(path.join(pdir, 'SCDB_Redlight_60.asc'), '\n' + asc(at(9500, 9500), 34));
+    await pass(); await pass();
+    FD.FORMATS.scdb = orig;
+    srv.clock.now = B.clock.now;
+    pg = (await page(srv)).text;
+    ok(st().files.scdb.err === 'too_big' && outGz(cams, 'src', 'scdb', 'RS.json.gz').count === 12 && /SCDB: файлы не прочитаны \(слишком большие\): работает прежняя база\./.test(pg) && st().files.scdb.used === true,
+        '15 P7 builder: a set over the caps: nothing taken, the old caches stay in use, «файлы не прочитаны (слишком большие)» on the page', st().files.scdb.err);
+    // R1 escaping of what the builder wrote
+    const sj = st();
+    sj.files.scdb.stats.not_asc = ['<img src=x onerror=1>', 'SCDB_Speed_7.asc'];
+    sj.files.scdb.stats.too_big = ['<img src=y onerror=2>', 'SCDB_Speed_8.asc'];
+    sj.files.scdb.err = '<b>x</b>';
+    sj.big = { bytes: 1600000, count: 210000 };
+    fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(sj));
+    pg = (await page(srv)).text;
+    ok(pg.indexOf('<img src=') < 0 && pg.indexOf('onerror') < 0 && pg.indexOf('<b>x</b>') < 0 && pg.indexOf('файл SCDB_Speed_7.asc не похож на ASC — пропущен') >= 0 && pg.indexOf('файл SCDB_Speed_8.asc слишком большой — пропущен') >= 0,
+        '15 R1 the file source\'s fields from the builder escaped; a name not of the format never shown, not even escaped (not_asc, too_big)');
+    ok(/<li>Пакет europe: [^<]*210\s000 камер — близко к пределу машины \(2 МБ\)/.test(pg) && PUB.BIG_PACK === 1.5 * 1048576 && PUB.BIG_ROWS === 200000 && B.c.state.big === null,
+        '15 R1 europe past 1.5 MiB or 200 000 rows: «Внимание» says it is near the car\'s cap (none while under)', (pg.match(/<li>Пакет europe[^<]*/) || [''])[0]);
+    await pass();
+    // B4 the files removed: SCDB gone, nothing held
+    fs.readdirSync(pdir).forEach((n) => fs.unlinkSync(path.join(pdir, n)));
+    await pass(); await pass();
+    const eGone = packOf(cams, 'europe').d;
+    const s4 = st();
+    ok(eGone.n === 41 && !eGone.meta.lic.some((l) => l[0] === 'scdb') && !s4.jobs['scdb:RS'].held && !Object.keys(s4.country_held || {}).length && s4.files.scdb.state === 'none',
+        '15 B4 the files removed: SCDB rows gone from the packs, no held answer, no country held', eGone.n + ' ' + JSON.stringify(s4.country_held));
+    srv.clock.now = B.clock.now;
+    pg = (await page(srv)).text;
+    ok(pg.indexOf('SCDB: файлов нет. Как положить — README, «Купленная база».') >= 0 && pg.indexOf('купленная база SCDB') < 0, '15 R1 no files: «SCDB: файлов нет», the footer without SCDB');
+    // R2 the views and the log: counts only, never an SCDB row's place
+    const coords = [];
+    Object.keys(files).forEach((n) => files[n].split('\n').forEach((l) => { const m = /^(-?\d+\.\d+), (-?\d+\.\d+)/.exec(l); if (m) coords.push(m[1].slice(0, -1), m[2].slice(0, -1)); }));
+    const views = ['status.json', 'summary.json', 'marks_view.json', 'cc_grid.json'].map((f) => { try { return fs.readFileSync(path.join(cams, 'out', f), 'utf8'); } catch (e) { return ''; } }).join('\n');
+    const leak = coords.filter((c) => views.indexOf(c) >= 0 || B.lines.some((l) => l.indexOf(c) >= 0));
+    ok(coords.length > 50 && !leak.length, '15 R2 status, summary, marks_view, cc_grid and the builder\'s log: no place of an SCDB row', leak.slice(0, 3).join(','));
+    await srv.close();
+    await B.c.close();
+    await checkFilesNode8(eu.buf);
+}
+
+/** G1: the europe pack with SCDB rows read under node:8.16.2-alpine by decode and the car's CamStore: the same rows. */
+async function checkFilesNode8(gz) {
+    const dock = cp.spawnSync('docker', ['image', 'inspect', 'node:8.16.2-alpine'], { encoding: 'utf8', timeout: 30000 });
+    if (dock.status !== 0) { skip('15 G1 the pack with SCDB under node:8.16.2-alpine (no docker or no image)'); return; }
+    const d = P.decode(JSON.parse(zlib.gunzipSync(gz).toString('utf8')));
+    const t = tmpDir();
+    fs.writeFileSync(path.join(t, 'pack.json.gz'), gz);
+    ['cams_pack.js', 'cams_store.js'].forEach((f) => fs.copyFileSync(path.join(ROOT, 'shared', f), path.join(t, f)));
+    fs.writeFileSync(path.join(t, 'run.js'), "'use strict';const P=require('./cams_pack');const C=require('./cams_store');const fs=require('fs');const z=require('zlib');\n" +
+        "const d=P.decode(JSON.parse(z.gunzipSync(fs.readFileSync(__dirname+'/pack.json.gz')).toString('utf8')));let ks=0;for(let i=0;i<d.n;i++)ks=(ks+d.k[i]*(i+1))%1000000007;\n" +
+        "C.fromGzip(fs.readFileSync(__dirname+'/pack.json.gz'),{},(e,s)=>{let ss=0;if(s)for(let i=0;i<s.n;i++)ss=(ss+s.k[i])%1000000007;console.log(JSON.stringify({ok:d.ok,n:d.n,ks,err:e||null,sn:s?s.n:-1,ss,lic:s?s.hasLic('scdb'):false,node:process.version}));});\n");
+    fs.chmodSync(t, 0o755);
+    ['pack.json.gz', 'cams_pack.js', 'cams_store.js', 'run.js'].forEach((f) => fs.chmodSync(path.join(t, f), 0o644));
+    const run = cp.spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', 'none', '-v', t + ':/w:ro', 'node:8.16.2-alpine', 'node', '/w/run.js'], { encoding: 'utf8', timeout: 120000 });
+    let o = null;
+    try { o = JSON.parse(String(run.stdout).trim().split('\n').pop()); } catch (e) { o = null; }
+    let ks = 0, ss = 0;
+    for (let i = 0; i < d.n; i++) { ks = (ks + d.k[i] * (i + 1)) % 1000000007; ss = (ss + d.k[i]) % 1000000007; }
+    ok(o && o.ok && o.node === 'v8.16.2' && o.n === d.n && o.ks === ks && !o.err && o.sn === d.n && o.ss === ss && o.lic === true,
+        '15 G1 node:8.16.2-alpine: decode and the car\'s CamStore read the europe pack with SCDB rows: the same rows as here, scdb in its licences', (run.stdout || '') + (run.stderr || '').slice(-200));
+}
+
+/**
+ * B8 (review P-car-1): a synthetic 200 000-line set, 80 000 of its rows in four countries (the budget: 25 000, 25 000,
+ * 25 000, 5 000), the rest in the open Atlantic. The file pass alone in a child under --max-old-space-size=160 (the
+ * heap's peak while parsing), then the whole builder over it in a child with the container's heap: two passes, the set
+ * taken, merged, the bases and the packs written, no crash. One row more, in all or in one country: refused.
+ */
+const B8_AT = { PL: [51.92, 19.13], HU: [47.17, 19.5], ES: [39.87, -2.49], LV: [56.88, 24.6] };
+function b8Lines(per) {
+    const out = [];
+    let id = 0;
+    Object.keys(per).forEach((cc) => {
+        const o = B8_AT[cc], cols = 200, dLon = 0.0009 / Math.cos(o[0] * Math.PI / 180);
+        for (let i = 0; i < per[cc]; i++) out.push((o[1] + (i % cols) * dLon).toFixed(6) + ', ' + (o[0] + Math.floor(i / cols) * 0.0009).toFixed(6) + ', "[' + (++id) + (id % 3 ? '' : '-') + ']"');
+    });
+    return { lines: out, next: id };
+}
+async function checkFilesHeap() {
+    const d = tmpDir();
+    const dir = path.join(d, 'in', 'paid', 'scdb');
+    fs.mkdirSync(dir, { recursive: true });
+    const inside = b8Lines({ PL: 25000, HU: 25000, ES: 25000, LV: 5000 });
+    const placed = Object.keys(B8_AT).every((cc) => S.candidates(B8_AT[cc][0], B8_AT[cc][1]).join() === cc && S.candidates(B8_AT[cc][0] + 0.12, B8_AT[cc][1] + 0.33).join() === cc);
+    const lines = inside.lines.slice();
+    for (let n = 0; n < 120000; n++) lines.push((-30 + (n % 400) * 0.001).toFixed(6) + ', ' + (0.01 + Math.floor(n / 400) * 0.001).toFixed(6) + ', "[' + (inside.next + n + 1) + ']"');
+    for (let k = lines.length - 1; k > 0; k--) { const j = (k * 7919) % (k + 1); const t = lines[k]; lines[k] = lines[j]; lines[j] = t; }      // the countries in every file
+    const day = new Date(NOW0 - 86400000);
+    for (let f = 0; f < 50; f++) {
+        const fn = path.join(dir, 'SCDB_Speed_' + (10 + f) + '.asc');
+        fs.writeFileSync(fn, lines.slice(f * 4000, (f + 1) * 4000).join('\r\n'));
+        fs.utimesSync(fn, day, day);
+    }
+    // the parse: the heap in use when each collection starts (--trace-gc: "<used before> (<size>) -> <after> ..."), the
+    // whole pass runs between two of them only in a sampler's blind spot
+    const r = cp.spawnSync(process.execPath, ['--max-old-space-size=160', '--expose-gc', '--trace-gc', __filename, '--child-files', d], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1048576 });
+    let o = null;
+    try { o = JSON.parse(String(r.stdout).split('\n').filter((l) => /^\{"rows"/.test(l)).pop()); } catch (e) { o = null; }
+    let gcPeak = 0, gcs = 0;
+    String(r.stdout).split('\n').forEach((l) => { const m = /(\d+(?:\.\d+)?) \(\d+(?:\.\d+)?\) -> \d+(?:\.\d+)? \(/.exec(l); if (m) { gcs++; gcPeak = Math.max(gcPeak, Number(m[1]) * 1048576); } });
+    if (o) o.peak = Math.max(o.peak, gcPeak);
+    if (o) info('15 B8 200 000 lines, 50 files: ' + o.rows + ' records kept (' + o.outside + ' outside) in ' + o.ms + ' ms, heap before ' + (o.base / 1048576).toFixed(1) + ' MB, peak +' + ((o.peak - o.base) / 1048576).toFixed(1) + ' MB (' + gcs + ' collections)');
+    ok(placed && r.status === 0 && o && o.rows === 80000 && o.outside === 120000 && !o.err && gcs > 0 && o.peak - o.base < 40 * 1048576,
+        '15 B8 a 200 000-line set under --max-old-space-size=160 (80 000 rows kept: the budget): the file pass peaks under 40 MB of heap', (r.stdout || '').slice(-200) + (r.stderr || '').slice(-200));
+    // the whole builder at the budget, as in compose (160 MB of heap): two passes (list, then read, take, merge, publish)
+    writeIn(d, 'settings.json', settingsFor([]));
+    const t0 = Date.now();
+    const c = spawnBuilder({ dir: d, endpoints: ['http://127.0.0.1:9/api/interpreter'], now: NOW0, mem: true, passes: 2 }, 160, ['--expose-gc']);
+    await c.done;
+    const res = c.result(), m = res && res.mem;
+    const sj = outJ(d, 'status.json');
+    const f = sj && sj.files && sj.files.scdb;
+    const eu = packOf(d, 'europe');
+    if (m) info('15 B8 the builder at the budget (80 000 file rows, 4 countries) in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s: peak heap ' + (m.peak / 1048576).toFixed(0) + ' MB, peak RSS ' +
+        (m.maxRss / 1048576).toFixed(0) + ' MB (heap limit ' + (m.limit / 1048576).toFixed(0) + ' MB); europe ' + (eu ? eu.d.n + ' rows, ' + eu.e.bytes + ' B' : '-'));
+    ok(c.code === 0 && m && f && f.state === 'ok' && f.used === true && !f.err && !f.running && f.stats.rows === 80000 && eu && eu.d.n === 80000 && m.peak < 120 * 1048576 &&
+        !c.lines().some((l) => /"lvl":"error"/.test(l)),
+        '15 B8 the whole builder at the budget under --max-old-space-size=160: the set taken, merged, published (europe 80 000 rows), no crash, heap peak under 120 MB',
+        'exit ' + c.code + ' ' + JSON.stringify(f && { state: f.state, err: f.err, rows: f.stats && f.stats.rows }) + ' ' + (eu && eu.d.n) + ' ' + c.err.slice(-300));
+    // one row more: in all (80 001), or in one country (25 001 in Poland): refused before a record is built
+    fs.appendFileSync(path.join(dir, 'SCDB_Speed_10.asc'), '\r\n' + b8Lines({ LV: 5001 }).lines[5000].replace(/"\[\d+/, '"[' + 300001));
+    const l1 = await FD.listing(path.join(d, 'in'), 'scdb');
+    const x1 = await FD.run('scdb', l1, { L: CO.labels().done(), now: NOW0 });
+    const d2 = tmpDir();
+    fs.mkdirSync(path.join(d2, 'in', 'paid', 'scdb'), { recursive: true });
+    fs.writeFileSync(path.join(d2, 'in', 'paid', 'scdb', 'SCDB_Speed_50.asc'), b8Lines({ PL: 25001 }).lines.join('\n'));
+    const x2 = await FD.run('scdb', await FD.listing(path.join(d2, 'in'), 'scdb'), { L: CO.labels().done(), now: NOW0 });
+    fs.writeFileSync(path.join(d2, 'in', 'paid', 'scdb', 'SCDB_Speed_50.asc'), b8Lines({ PL: 25000 }).lines.join('\n'));
+    const x3 = await FD.run('scdb', await FD.listing(path.join(d2, 'in'), 'scdb'), { L: CO.labels().done(), now: NOW0 });
+    ok(x1.err === 'too_big' && x1.stats.over && x1.stats.over.rows === 80001 && !x1.ccs.length && x2.err === 'too_big' && x2.stats.over.cc === 'PL' && x2.stats.over.cc_rows === 25001 && !x3.err && x3.ccs.join() === 'PL',
+        '15 B8 one row over the budget: 80 001 in all, or 25 001 in Poland: too_big before a record is built; 25 000 in Poland: taken', JSON.stringify([x1.err, x1.stats && x1.stats.over, x2.err, x2.stats && x2.stats.over, x3.err]));
+}
+
+async function childFiles(d) {
+    if (global.gc) global.gc();
+    const base = process.memoryUsage().heapUsed;
+    let peak = base;
+    const smp = setInterval(() => { const h = process.memoryUsage().heapUsed; if (h > peak) peak = h; }, 2);
+    const t0 = Date.now();
+    const list = await FD.listing(path.join(d, 'in'), 'scdb');
+    const r = await FD.run('scdb', list, { L: CO.labels().done(), now: NOW0 });
+    const h = process.memoryUsage().heapUsed;
+    if (h > peak) peak = h;
+    clearInterval(smp);
+    const rows = r.stats.rows;
+    process.stdout.write(JSON.stringify({ rows, outside: r.stats.outside, ms: Date.now() - t0, base, peak, err: r.err }) + '\n');
 }
 
 /* ======================= 13. privacy ======================= */
@@ -1744,6 +2633,7 @@ function checkPrivacy(dirs) {
 async function main() {
     if (process.argv[2] === '--child-builder') return childBuilder(JSON.parse(process.argv[3]));
     if (process.argv[2] === '--child-receiver') return childReceiver(process.argv[3]);
+    if (process.argv[2] === '--child-files') return childFiles(process.argv[3]);
     const t0 = Date.now();
     const watchdog = setTimeout(() => { console.log('FAIL cams_check did not finish in 240 s'); process.exit(1); }, 240000);
     watchdog.unref();
@@ -1763,6 +2653,7 @@ async function main() {
         await checkReceiverHeap();
         const e2e = await checkE2E();
         await checkLife();
+        await checkFiles();
         checkPrivacy(TMP.filter((d) => fs.existsSync(path.join(d, 'out')) || fs.existsSync(path.join(d, 'cams', 'out'))).map((d) => (fs.existsSync(path.join(d, 'cams')) ? path.join(d, 'cams') : d)).concat([path.join(e2e, 'cams')]));
     } finally {
         TMP.forEach((d) => { try { chmodTree(d); fs.rmSync(d, { recursive: true, force: true }); } catch (e) { /* left */ } });

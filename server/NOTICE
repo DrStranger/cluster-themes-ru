@@ -4,7 +4,8 @@ Receiver (server/) - data sources and their licences
 The receiver's own code is MIT, Copyright (c) 2026 bimmer-lab (LICENSE in the repository).
 
 The camera builder (server/cams/, the "cams" container) downloads speed-camera data at run time from the open
-sources below and merges it into a base kept on your own server (data/cams). None of that data is in the image. The
+sources below (1, 3-9), uses a seed in the repository (2), reads camera files the owner supplies under the owner's own
+licence (10), and merges it into a base kept on your own server (data/cams). None of that data is in the image. The
 base and the packs made from it are for your own car only: do not publish them. Every pack carries the attribution
 of the sources it holds (its "attr" and "lic" fields), and the page «Камеры» lists them with their licences.
 
@@ -48,6 +49,12 @@ tools/fixtures/cams/; tools/fixtures/cams/SOURCES.md gives each file's address, 
    Väylävirasto (Finnish Transport Infrastructure Agency). Licence: CC BY 4.0,
    https://creativecommons.org/licenses/by/4.0/ . Changed: each sign is turned into a 2 km zone of low confidence.
 
-Not used, on purpose: Waze, Google, SCDB, Radarbot, Blitzer.de and other closed bases (their terms forbid this use).
+10. Camera files the owner supplies (source "scdb", data/cams/in/paid/): not in this repository or the image. The
+   code reads files in the SCDB ASC layout; their licence is the owner's own (a private SCDB.info licence); packs
+   built from them carry "SCDB.info (private licence)" and are for the owner's car only. No SCDB data, file or text is
+   included; the tests use invented rows.
+
+Not used: Waze, Google, Radarbot, Blitzer.de and other bases scraped from apps. A closed base only as a file its
+licensee supplies (10.).
 Speed-camera warnings from a base of places are not a radar detector, and a country's mode on «Камеры» is not legal
 advice: check the law of each country you drive in.

@@ -3,6 +3,8 @@
  * cams_page.js - the owner's page /cams (in Russian, no script): the builder's state, the countries and their modes,
  * the sources, the car's marks, the owner's own records, the hidden cameras, the packs. Everything that came from a
  * file is escaped; coordinates appear only in a «на карте» link and in the fields of the forms that accept a mark.
+ * The owner's camera files (a paid base, server/CAMS.md "File sources"): their date, counts and warnings only, never a
+ * row of them.
  */
 const S = require('../cams/settings');
 const G = require('../cams/geo');
@@ -59,11 +61,40 @@ const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
 const ccName = (cc) => (S.BY_CC[cc] ? S.BY_CC[cc].ru : String(cc || '—'));
 const srcName = (id) => (id === 'own' ? 'свои' : S.SRC[id] ? id : String(id));
 const dirText = (b, bi) => (bi ? 'оба' : typeof b === 'number' ? b + '°' : '—');
+const fileSrcs = () => S.SOURCES.filter((s) => s.kind === 'file');
+const shortOf = (s) => String(s.short || s.id);
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+const NAME_OK = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * «файл от …, в базе N (новых N). Не взяты: вне 56 стран — N, …»: one line per file source with files (counts only).
+ * busy: the builder is collecting countries now (it lists the files again only after that pass).
+ */
+function fileLine(s, f, mg, day, busy) {
+    if (!f || typeof f !== 'object') return '';
+    const nm = esc(shortOf(s));
+    const later = busy ? ' Сейчас сборщик собирает страны: только что положенные файлы он увидит после сбора.' : '';
+    if ((f.dir_err || f.err) && !f.done && !(num(f.file_at) > 0)) return '<p class="muted">' + nm + ': файлы не прочитаны — см. «Внимание».</p>';
+    if (f.state === 'none' || !(num(f.files) > 0)) return '<p class="muted">' + nm + ': файлов нет. Как положить — README, «Купленная база».' + later + '</p>';
+    if (f.state === 'wait' && !(num(f.file_at) > 0)) return '<p class="muted">' + nm + ': файлы найдены, сборщик прочитает их при следующем проходе' + (busy ? ', после текущего сбора стран' : '') + '.</p>';
+    const x = f.stats && typeof f.stats === 'object' ? f.stats : {};
+    const sp = x.suspect && typeof x.suspect === 'object' ? x.suspect : {};
+    const m = mg && typeof mg === 'object' ? mg : {};
+    const pts = (num(sp.short) || 0) + (num(sp.long) || 0) + (num(sp.bent) || 0) + (num(sp.border) || 0);
+    const cnt = (list) => list.filter((p) => num(p[1]) > 0).map((p) => p[0] + ' — ' + nf(p[1]));
+    // dropped: outside every bbox, or in one far from any camera of the other sources (country.js rule 4: 'far')
+    const gone = cnt([['вне 56 стран', x.outside], ['страна не определена (ни одной камеры других источников ближе 60 км)', x.far]]);
+    const parts = (gone.length ? ['не взяты: ' + gone.join(', ')] : []).concat(cnt([['участков стало точками', pts], ['на платных участках Сербии', m.toll], ['плохих строк', x.bad]]));
+    const tail = parts.length ? ' ' + parts.join('; ').replace(/^./, (c) => c.toUpperCase()) + '.' : '';
+    return '<p class="muted">' + nm + ': файл от ' + esc(num(f.file_at) > 0 ? day(f.file_at) : '—') + ', в базе ' + nf(num(m.total) || 0) + ' (совпали ' + nf(num(m.merged) || 0) + ', новых ' +
+        nf(num(m.added) || 0) + ').' + tail + ' Частная лицензия, только для этой машины.</p>';
+}
 
 function render(d, m) {
     const clock = T.tzClock(d.tz || 'UTC');
     const p2 = (n) => String(n).padStart(2, '0');
     const when = (ms) => { if (!(typeof ms === 'number' && ms > 0)) return '—'; const p = clock.parts(ms); return p2(p.d) + '.' + p2(p.mo) + ' ' + p2(p.h) + ':' + p2(p.mi); };
+    const day = (ms) => { const p = clock.parts(ms); return p2(p.d) + '.' + p2(p.mo) + '.' + p.y; };
     const age = (ms) => {
         if (!(typeof ms === 'number' && ms > 0)) return '—';
         const h = (d.now - ms) / 3600000;
@@ -126,6 +157,43 @@ function render(d, m) {
     (st && Array.isArray(st.warnings) ? st.warnings : []).slice(0, 20).forEach((w) => {
         if (w && w.code === 'plaza_missing') att.push('<li>Участки по пунктам оплаты, ' + esc(String(w.corridor || '')) + ': в OSM не нашлось пунктов: ' + nf(w.n) + '. Их участки пропущены.</li>');
     });
+    // the owner's camera files: their age (a yearly licence), errors
+    const stFiles = st && st.files && typeof st.files === 'object' ? st.files : {};
+    fileSrcs().forEach((s) => {
+        const f = stFiles[s.id];
+        if (!f || typeof f !== 'object') return;
+        const nm = esc(shortOf(s));
+        const days = num(f.file_at) > 0 ? Math.floor((d.now - f.file_at) / 86400000) : 0;
+        if (f.state === 'expired') att.push('<li>' + nm + ': файлу больше года — лицензия годовая, камеры ' + nm + ' выключены. Положите свежий файл (README, «Купленная база»).</li>');
+        else if (f.state === 'old') {
+            att.push('<li>' + nm + ': файлу ' + nf(days) + ' ' + PG.plural(days, 'день', 'дня', 'дней') + '. Скачайте свежий' + (hostOf(s.link) ? ' на ' + esc(hostOf(s.link)) : '') +
+                ' и положите на сервер (README, «Купленная база»).</li>');
+        }
+        const prev = f.used === true ? 'работает прежняя база' : 'камеры ' + nm + ' не используются';
+        const folder = 'data/cams/in/paid/' + esc(String(s.dir || s.id));
+        const x = f.stats && typeof f.stats === 'object' ? f.stats : {};
+        const ov = x.over && typeof x.over === 'object' ? x.over : null;
+        if (f.dir_err === 'unsafe_dir') att.push('<li>' + nm + ': ' + folder + ' — не обычная папка (ссылка?): файлы не читаются.</li>');
+        if (f.dir_err === 'unreadable') {
+            att.push('<li>' + nm + ': сборщику не хватает прав на чтение ' + folder + ' или её файлов: набор не взят, ' + prev + '. На сервере дайте права — README, «Купленная база», шаг 3.</li>');
+        }
+        if (f.err === 'too_big' && ov && num(ov.max) > 0) {
+            att.push('<li>' + nm + ': в наборе больше камер, чем выдержит сборщик (' + (ov.cc && S.BY_CC[ov.cc] ? esc(ccName(ov.cc)) + ' — ' + nf(ov.cc_rows) + ' при пределе ' + nf(ov.cc_max) :
+                nf(ov.rows) + ' при пределе ' + nf(ov.max)) + '): набор не взят, ' + prev + '.</li>');
+        } else if (f.err === 'too_big') att.push('<li>' + nm + ': файлы не прочитаны (слишком большие): ' + prev + '.</li>');
+        else if (f.err === 'unreadable') att.push('<li>' + nm + ': файлы не прочитаны (нет прав на чтение): ' + prev + '. На сервере дайте права — README, «Купленная база», шаг 3.</li>');
+        else if (f.err === 'not_asc') att.push('<li>' + nm + ': ни один файл не похож на ASC: набор не взят, ' + prev + '.</li>');
+        else if (f.err === 'crashed') {
+            att.push('<li>' + nm + ': сборщик прервался, читая этот набор (не хватило памяти?): камеры ' + nm + ' не используются. Ещё одна попытка — на сервере docker compose restart cams; ' +
+                'новый набор файлов сборщик возьмёт сам.</li>');
+        } else if (typeof f.err === 'string' && f.err) att.push('<li>' + nm + ': файлы не прочитаны (' + esc(f.err) + '): ' + prev + '.</li>');
+        (Array.isArray(x.not_asc) ? x.not_asc : []).slice(0, 5).forEach((n) => { if (NAME_OK.test(String(n))) att.push('<li>' + nm + ': файл ' + esc(n) + ' не похож на ASC — пропущен.</li>'); });
+        (Array.isArray(x.too_big) ? x.too_big : []).slice(0, 5).forEach((n) => { if (NAME_OK.test(String(n))) att.push('<li>' + nm + ': файл ' + esc(n) + ' слишком большой — пропущен.</li>'); });
+    });
+    if (st && st.big && typeof st.big === 'object') {
+        att.push('<li>Пакет europe: ' + kb(num(st.big.bytes)) + ', ' + nf(num(st.big.count)) + ' ' + PG.plural(num(st.big.count) || 0, 'камера', 'камеры', 'камер') +
+            ' — близко к пределу машины (2 МБ). Если вырастет ещё — выключите дальние страны в «Страны».</li>');
+    }
     if (att.length) b += '<h2 id="accepted">Внимание</h2><ul>' + att.join('') + '</ul>';
 
     // 2. countries
@@ -149,14 +217,20 @@ function render(d, m) {
 
     // 3. sources
     const ss = sum.sources && typeof sum.sources === 'object' ? sum.sources : {};
+    const mg = sum.merge && typeof sum.merge === 'object' ? sum.merge : {};
     b += '<h2 id="refresh">Источники</h2><form method="post" action="/cams/sources"><input type="hidden" name="ss" value="' + S.SOURCES.map((s) => s.id).join(',') + '"><div class="wrap"><table>' +
-        '<tr><th>Источник</th><th>Что это</th><th>Лицензия</th><th>Последний приход</th><th>Записей</th><th>Вкл.</th></tr>';
+        '<tr><th>Источник</th><th>Что это</th><th>Лицензия</th><th>Последний приход</th><th>Записей</th><th>Совпали</th><th>Новых</th><th>Вкл.</th></tr>';
     S.SOURCES.forEach((s) => {
         const x = ss[s.id] && typeof ss[s.id] === 'object' ? ss[s.id] : {};
-        b += '<tr><td>' + esc(s.id) + '</td><td>' + esc(s.ru) + '</td><td><a rel="noreferrer noopener" href="' + esc(s.link) + '">' + esc(s.attribution) + '</a></td><td>' + esc(when(num(x.last_ok))) +
-            '</td><td>' + nf(num(x.count) || 0) + '</td><td><input type="checkbox" name="s_' + s.id + '" value="1"' + (eff.sources[s.id] ? ' checked' : '') + '></td></tr>';
+        const m = mg[s.id] && typeof mg[s.id] === 'object' ? mg[s.id] : {};
+        b += '<tr><td>' + esc(s.id) + '</td><td>' + esc(s.ru) + '</td><td><a rel="noreferrer noopener" href="' + esc(s.link) + '">' + esc(s.lic_ru || s.attribution) + '</a></td><td>' +
+            esc(s.kind === 'file' ? (num(x.last_ok) > 0 ? day(x.last_ok) : '—') : when(num(x.last_ok))) + '</td><td>' + nf(num(x.count) || 0) + '</td><td>' + nf(num(m.merged) || 0) + '</td><td>' + nf(num(m.added) || 0) +
+            '</td><td><input type="checkbox" name="s_' + s.id + '" value="1"' + (eff.sources[s.id] ? ' checked' : '') + '></td></tr>';
     });
-    b += '</table></div><p><button>Сохранить</button></p></form><form method="post" action="/cams/refresh"><button>Обновить сейчас</button></form> <span class="muted">Внеочередной сбор Сербии и соседей.</span>';
+    b += '</table></div>';
+    fileSrcs().forEach((s) => { b += fileLine(s, stFiles[s.id], mg[s.id], day, !!job); });
+    b += '<p class="muted">«Совпали» — записи источника, которые слились с камерой другого источника; «Новых» — камеры, которые есть только у него.</p>';
+    b += '<p><button>Сохранить</button></p></form><form method="post" action="/cams/refresh"><button>Обновить сейчас</button></form> <span class="muted">Внеочередной сбор Сербии и соседей.</span>';
 
     // 4. the car's marks
     const pending = d.marks.marks.filter((x) => x.state === 'pending').sort((a, b2) => b2.t - a.t);
@@ -231,9 +305,18 @@ function render(d, m) {
         names.forEach((s) => { const e = sets[s]; b += '<tr><td>' + esc(s) + '</td><td>' + nf(e.serial) + '</td><td>' + nf(e.count) + '</td><td>' + kb(e.bytes) + '</td><td>' + esc(when(Date.parse(e.built))) + '</td></tr>'; });
         b += '</table></div>';
     }
+    // the self-check: one camera twice in a pack (15 m, 30 m across a border)
+    const dups = sum.dups && typeof sum.dups === 'object' ? sum.dups : null;
+    const dx = dups && (dups.europe || dups[names[names.length - 1]]);
+    if (dx && typeof dx === 'object') {
+        b += '<p class="' + (num(dx.left) > 0 ? 'warn' : 'muted') + '">Одна камера дважды (ближе 15 м, через границу — 30 м): при сборке europe сведено ' + nf(num(dx.removed) || 0) +
+            (num(dx.xborder) > 0 ? ' (через границу — ' + nf(dx.xborder) + ')' : '') + ', осталось ' + nf(num(dx.left) || 0) + '.</p>';
+    }
 
-    // 8. footer
-    b += '<p class="muted">Данные: © участники OpenStreetMap (ODbL) и открытые государственные наборы, см. список источников. База только для вашей машины: не публикуйте её и не выкладывайте пакеты.</p>' +
+    // 8. footer (a paid base named only while it is in use)
+    const paidOn = fileSrcs().filter((s) => stFiles[s.id] && stFiles[s.id].used === true && eff.sources[s.id]);
+    b += '<p class="muted">Данные: © участники OpenStreetMap (ODbL)' + (paidOn.length ? ', открытые государственные наборы и купленная база ' + paidOn.map((s) => esc(shortOf(s))).join(', ') + ' (частная лицензия)' : ' и открытые государственные наборы') +
+        ', см. список источников. База только для вашей машины: не публикуйте её и не выкладывайте пакеты.</p>' +
         '<p class="muted">Предупреждения по базе мест — не радар-детектор; режимы стран — не юридическая консультация.</p>';
     return b;
 }

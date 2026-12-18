@@ -10,14 +10,23 @@
  *    from the camera at a hashed azimuth: the camera is inside, never at or near the centre (review D-4 of 17.12.2026).
  *    Overlapping stretches of one road and direction merge (at most 2L);
  *  - mobile: false (Norway) -> no mobile_zone; hidden -> never; a mobile_zone past its expiry -> not in the pack;
+ *  - no camera twice (the owner, 18.12.2026): the last pass over a set's rows (dedupe) makes one of two point rows
+ *    (fixed, red_light) within 15 m with compatible directions, or within 30 m in two countries (each country's base is
+ *    merged on its own); nearPairs() counts what is left (the builder logs it and /cams shows it: 0);
+ *  - the attribution: OpenStreetMap first, then the files the owner supplies (SCDB), then the rest;
  *  - the pack is rewritten only when its content (all but serial and built) changed: else the same serial and ETag.
  */
 const crypto = require('crypto');
 const G = require('./geo');
 const P = require('../../shared/cams_pack');
 const S = require('./settings');
+const M = require('./merge');
 
 const MAX_PACK = 2 * 1048576;
+const BIG_PACK = 1.5 * 1048576;     // /cams warns when europe grows past this or BIG_ROWS: the car's cap is MAX_PACK
+const BIG_ROWS = 200000;
+const NEAR_M = 15;
+const XBORDER_M = 30;
 
 /** 0..1 from a hash of s (deterministic). */
 function frac(s, salt) {
@@ -89,8 +98,87 @@ function rows(records, crow, nowMs) {
     if (crow.mode === 'zone') return zones(recs);
     return recs.map((r) => ({
         id: r.id, lat: r.lat, lon: r.lon, type: r.type, maxspeed: r.maxspeed, bearing: r.bearing, bidir: r.bidir, country: r.country, confidence: r.confidence,
-        len: r.type === 'zone' || r.type === 'mobile_zone' ? (r.zone_len_m || 0) : 0, section: r.section
+        len: r.type === 'zone' || r.type === 'mobile_zone' ? (r.zone_len_m || 0) : 0, section: r.section, rank: rankOf(r)
     }));
+}
+
+/** The best rank of a record's own (not folded) sources; 9 without any. */
+function rankOf(r) {
+    let best = 9;
+    (Array.isArray(r.src) ? r.src : []).forEach((s) => { if (!s.folded) best = Math.min(best, S.rank(s.source)); });
+    return best;
+}
+
+const isPoint = (r) => r.type === 'fixed' || r.type === 'red_light';
+// the place as the pack carries it (1e-5 degrees): the check holds for the rows the car reads, not only before rounding
+const e5 = (v) => Math.round(v * 1e5) / 1e5;
+const rk = (r) => (typeof r.rank === 'number' ? r.rank : 9);
+const PCELL = 0.0005;
+// a small integer per cell (no string or heap number per lookup); longitudes 1.024 degrees apart share one: the distance decides
+const pkey = (i, j) => (i + 200000) * 2048 + (((j % 2048) + 2048) % 2048);
+/** Point rows near r within the limit (15 m; 30 m across a border), compatible directions: visit(w, d) for each kept one. */
+function around(grid, r, visit) {
+    const ci = Math.floor(r.lat / PCELL), cj = Math.floor(r.lon / PCELL);
+    const dj = Math.ceil(XBORDER_M / (111000 * Math.max(0.05, Math.cos(r.lat * Math.PI / 180))) / PCELL) + 1;
+    for (let i = ci - 1; i <= ci + 1; i++) {
+        for (let j = cj - dj; j <= cj + dj; j++) {
+            const cell = grid.get(pkey(i, j));
+            if (!cell) continue;
+            for (const w of cell) {
+                if (!M.compat(w.r, r)) continue;
+                const d = G.dist(e5(w.r.lat), e5(w.r.lon), e5(r.lat), e5(r.lon));
+                if (d <= (w.r.country === r.country ? NEAR_M : XBORDER_M)) visit(w, d);
+            }
+        }
+    }
+}
+
+/**
+ * The last pass over one set's rows: two point rows within 15 m (30 m in two countries), directions compatible, are one.
+ * The best by rank, confidence and id stays and takes the other's limit or direction when it has none (red_light when
+ * either is, by merge.js's rule for a paid row); the rows given are never changed (sets share them). -> { rows, removed, xborder }
+ */
+function dedupe(rowList) {
+    const pts = [], rest = [];
+    rowList.forEach((r) => (isPoint(r) ? pts : rest).push(r));
+    pts.sort((a, b) => (rk(a) - rk(b)) || ((b.confidence || 0) - (a.confidence || 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const grid = new Map(), kept = [];
+    let removed = 0, xborder = 0;
+    for (const r of pts) {
+        let hit = null, hd = Infinity;
+        around(grid, r, (w, d) => { if (d < hd) { hit = w; hd = d; } });
+        if (!hit) {
+            const w = { r };
+            kept.push(w);
+            const k = pkey(Math.floor(r.lat / PCELL), Math.floor(r.lon / PCELL));
+            const cell = grid.get(k);
+            if (cell) cell.push(w); else grid.set(k, [w]);
+            continue;
+        }
+        removed++;
+        if (hit.r.country !== r.country) xborder++;
+        const x = hit.r, add = {};
+        if (!(x.maxspeed > 0) && r.maxspeed > 0) add.maxspeed = r.maxspeed;
+        if (x.bearing === null && !x.bidir && (typeof r.bearing === 'number' || r.bidir)) { add.bearing = r.bearing; add.bidir = r.bidir; }
+        // red_light as in merge.js: a paid-only row turns another camera only with a limit, the owner's own one never
+        const paidR = rk(r) === S.ROLE_RANK.paid, paidX = rk(x) === S.ROLE_RANK.paid;
+        if (x.type === 'fixed' && r.type === 'red_light' && (!paidR || paidX || (r.maxspeed > 0 && rk(x) !== S.ROLE_RANK.own))) add.type = 'red_light';
+        if (Object.keys(add).length) hit.r = Object.assign({}, x, add);
+    }
+    return { rows: rest.concat(kept.map((w) => w.r)), removed, xborder };
+}
+
+/** The self-check: pairs of point rows left within 15 m (30 m across a border) with compatible directions (0 after dedupe). */
+function nearPairs(rowList) {
+    const grid = new Map();
+    let n = 0;
+    rowList.filter(isPoint).forEach((r) => {
+        around(grid, r, () => { n++; });
+        const k = pkey(Math.floor(r.lat / PCELL), Math.floor(r.lon / PCELL));
+        const cell = grid.get(k);
+        if (cell) cell.push({ r }); else grid.set(k, [{ r }]);
+    });
+    return n;
 }
 
 /** The sets and their countries: { rs: ['RS'], ..., balkans: [...], europe: [...] } for countries not off with data. */
@@ -111,9 +199,10 @@ function ccHeader(eff) {
     return cc;
 }
 
-/** The attribution line and licence list of the sources present in rows. */
+/** The attribution line and licence list of the sources present in rows: OpenStreetMap, the owner's files, the rest. */
 function attribution(srcIds) {
-    const ids = ['osm'].concat(Array.from(srcIds).filter((s) => s !== 'osm' && s !== 'own').sort());
+    const rest = Array.from(srcIds).filter((s) => s !== 'osm' && s !== 'own').sort();
+    const ids = ['osm'].concat(rest.filter((s) => S.isFile(s)), rest.filter((s) => !S.isFile(s)));
     const lic = ids.filter((id) => S.SRC[id]).map((id) => [id, S.SRC[id].licence, S.SRC[id].attribution]);
     return { attr: lic.map((l) => l[2]).join('; '), lic };
 }
@@ -128,4 +217,4 @@ function pack(set, rowList, eff, srcIds, serial, built) {
 
 const etag = (serial, gz) => '"' + serial + '-' + crypto.createHash('sha256').update(gz).digest('hex').slice(0, 8) + '"';
 
-module.exports = { zones, rows, sets, ccHeader, attribution, pack, etag, zoneLen, frac, MAX_PACK };
+module.exports = { zones, rows, rankOf, dedupe, nearPairs, sets, ccHeader, attribution, pack, etag, zoneLen, frac, MAX_PACK, BIG_PACK, BIG_ROWS, NEAR_M, XBORDER_M };

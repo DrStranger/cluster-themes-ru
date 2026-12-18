@@ -6,7 +6,8 @@
  *
  *   countries.json   the 56 countries and territories: default mode, mobile, legal note, tier, fetch, bbox
  *   sources.json     the sources: licence, attribution, role, merge radius, schedule, urls; default (false: off until
- *                    the owner switches it on, South Tyrol's mobile checks of the day; else on)
+ *                    the owner switches it on, South Tyrol's mobile checks of the day; else on); kind "file": camera
+ *                    files the owner supplies in in/paid/<dir>/ (files.js), with warnDays / maxDays for their age
  *   in/settings.json { v, countries: { RS: { mode, mobile, fetch } }, sources: { osm: true }, accept: [{source, cc, held}],
  *                      refresh_n, at }                                                              (owner's overrides)
  *   in/manual.json   { v, items: [{ id, type, lat, lon, end_lat?, end_lon?, maxspeed, bearing, bidir, cc, unofficial, note, at }] }
@@ -23,7 +24,11 @@ const MODES = ['warn', 'zone', 'off'];
 const TYPES = ['fixed', 'red_light', 'average_section', 'mobile_zone', 'zone'];
 const KINDS = ['camera', 'not_here', 'mobile'];
 const BALKANS = ['RS', 'HR', 'BA', 'ME', 'MK', 'AL', 'XK', 'SI', 'BG', 'RO', 'GR', 'HU'];
-const ROLE_RANK = { own: 0, official: 1, curated: 2, osm: 3, other: 4 };
+/** Merge priority (lower wins). paid: a licensed base the owner supplies as files (SCDB), below his own records, the
+ * official feeds and OpenStreetMap (18.12.2026): a merged camera keeps their id, place, bearing and limit, so the car's
+ * «камеры нет» marks and the owner's hides, which name cameras by id, stay valid; the paid file adds its limit where
+ * none is known. */
+const ROLE_RANK = { own: 0, official: 1, curated: 2, osm: 3, paid: 3.5, other: 4 };
 /**
  * The caps (bytes) of the builder's files the receiver reads (data/cams/out): what the real files need with room to
  * spare, no more, because dense JSON swells about 22 times when parsed (review S-2 of 17.12.2026). The builder warns
@@ -174,15 +179,21 @@ function cleanMarks(raw) {
     return { v: 1, marks: marks.slice(0, 20000).map(cleanMark).filter(Boolean) };
 }
 
-/** Merge priority of a source id: own 0, official 1, curated 2, osm 3, other 4. */
+/** Merge priority of a source id: own 0, official 1, curated 2, osm 3, paid 3.5, other 4. */
 function rank(source) {
     if (source === 'own') return 0;
     const s = SRC[source];
     return s ? (ROLE_RANK[s.role] !== undefined ? ROLE_RANK[s.role] : 4) : 4;
 }
+/** The role of a source id ('own' for the owner's records). */
+const role = (source) => (source === 'own' ? 'own' : SRC[source] ? SRC[source].role : 'other');
+/** A source of camera files the owner supplies (sources.json "kind": "file"). */
+const isFile = (source) => !!(SRC[source] && SRC[source].kind === 'file');
+/** A licensed base the owner pays for (role paid). */
+const isPaid = (source) => role(source) === 'paid';
 
 module.exports = {
     OUT_MAX,
     COUNTRIES, SOURCES, BY_CC, SRC, MODES, TYPES, KINDS, BALKANS, CC_RE, SRC_RE, HELD_RE, MAN_RE, MARK_RE, CAR_RE, TRIP_RE, SET_RE,
-    cleanSettings, effective, guessCountry, candidates, countryByGrid, parsePoint, cleanManual, cleanManualItem, cleanMarks, cleanMark, rank, r6
+    ROLE_RANK, cleanSettings, effective, guessCountry, candidates, countryByGrid, parsePoint, cleanManual, cleanManualItem, cleanMarks, cleanMark, rank, role, isFile, isPaid, r6
 };

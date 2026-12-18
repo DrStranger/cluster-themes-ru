@@ -1,8 +1,9 @@
 # The camera base (server side)
 
-Speed-camera places for the owner's car, collected on the owner's own server from open sources only (never Waze,
-Google, SCDB, Radarbot or any other closed database: their terms forbid it), merged into one base per country and
-packed for the car (Cat Clusters 0.33 reads the packs; a later release sends the driver's marks back). Russian help for
+Speed-camera places for the owner's car, collected on the owner's own server from open sources, plus camera files the
+owner has the rights to (a paid base under a private licence, such as the SCDB ASC download), which he copies to the
+server himself (never Waze, Google or a base scraped from an app), merged into one base per country and packed for
+the car (Cat Clusters 0.33 reads the packs; a later release sends the driver's marks back). Russian help for
 the owner is in README.md («Камеры»); the car's routes are in API.md.
 
 ## Shape
@@ -19,6 +20,7 @@ data/cams/
   in/settings.json      R  owner's overrides: { countries: { RS: { mode, mobile, fetch } }, sources: { id: bool }, accept: [{ source, cc, held }], refresh_n }
   in/manual.json        R  own records: { items: [{ id (12 hex), type, lat, lon, end_lat?, end_lon?, maxspeed, bearing, bidir, cc, unofficial, note, at }] }
   in/marks.json         R  the car's marks and the owner's decisions (state pending | accepted | rejected | returned; rec; hide)
+  in/paid/<source>/*    O  camera files the owner licensed (written by hand: scp), read by the builder only ("File sources")
   tmp-r/                R  the receiver's tmp
   out/status.json       C  pulse (at, every 5 min, during a job too), job (the one running: key, since, try), jobs per source x country (last_try, last_ok,
                            count, fails, err, held, unfinished), country_held, warnings, seed (the night window's minute)
@@ -32,7 +34,7 @@ data/cams/
   out/packs/<set>-<serial>.json.gz, out/packs/current.json   C  the packs (5 newest per set) and their index
   tmp-b/                C  the builder's tmp
 ```
-R: written by the receiver only; C: by the builder only. Files are written tmp -> fsync -> rename -> fsync of the folder
+R: written by the receiver only; C: by the builder only; O: by the owner by hand (the receiver never reads or writes it). Files are written tmp -> fsync -> rename -> fsync of the folder
 (`server/cams/fsafe.js`). compose mounts `data/cams/in` read-only into the builder's container, so the receiver's files
 have one writer for real. Because the builder can write anything else under `./data/cams`, the receiver treats that
 tree as less trusted (review S-1/S-2, 16.12.2026 and 17.12.2026): every folder it writes to or clears must be a real
@@ -56,6 +58,7 @@ every string from out/ is escaped on the page.
 | `be_bxl` | BE (Brussels) | speedcameras, controletrajet | WFS GeoJSON | CC0 | Bruxelles Mobilité (CC0) | official, 40 m |
 | `it_bz` | IT (South Tyrol) | the day's mobile checks, expiring after 24 h; off by default (`default: false`): the owner switches it on in «Источники» | WFS GeoJSON | CC0 1.0 | Provincia autonoma di Bolzano, civis.bz.it (CC0) | official, mobile_zone |
 | `fi_vayla` | FI | "Kameravalvonta" signs -> zones of 2 km, confidence 0.5 | OGC API Features | CC BY 4.0 | Väylävirasto (CC BY 4.0) | official, zone |
+| `scdb` | every country (by the country rule below) | the owner's SCDB ASC files in `in/paid/scdb/`: fixed, red-light (with or without a limit), sections; confidence 0.7 | ASC text files (below) | the owner's private SCDB.info licence | SCDB.info (private licence) | paid, 50 m |
 
 Addresses and schedules: `server/cams/sources.json`; files with a date in their name (PL, FR) are found through the
 portal's API on every fetch, and only on the portal's own hosts.
@@ -69,12 +72,128 @@ within 300 m) median 7 m, p75 38 m, p90 59 m, max 71 m, the far ones OSM nodes n
 -> 75 m; Brussels (95 of 140) median 10 m, p75 19 m, then three at 31-32 m and a tail of other cameras at 56-277 m
 -> 40 m.
 
-Not in v1 (later): ES (DGT DATEX II stale since 12.2025; Radares Anunciados ODbL unchecked), SE (needs a key), LT / LV /
+Not in v1 (later): POIbase (KML): a second file format, `files/poibase.js` once its file is seen; ES (DGT DATEX II stale since 12.2025; Radares Anunciados ODbL unchecked), SE (needs a key), LT / LV /
 EE (licence not stated), UA (HTML without a licence), BG ОДМВР and BG TOLL (road and km, needs map matching), HU VÉDA
 (addresses), RS PDF МВД (addresses, no coordinates: cross-check only), German cities (Germany is off), MapAtlas Camera
 Index (CC BY 4.0 claimed, but crowd reports of a commercial navigation app with unverified upstream provenance and
 data of 2024: not taken until its provenance is clear). Geofabrik extracts + osmium: only if Overpass is unreachable for
 Serbia 14 days in a row.
+
+## File sources (in/paid/)
+
+Camera files the owner has the rights to: he downloads them under his own licence and copies them to
+`data/cams/in/paid/<dir>/` by hand (README «Купленная база»: `scp -p` into `in/paid/.<dir>-new`, then one command
+that gives the new set its rights, `chown 1000` and `chmod 700/600`, before one `mv` puts it in place: a command cut
+short, say by sudo asking for a password, leaves the live set as it was, and running it again is safe). `data/` is in
+`.gitignore` and `Dockerfile.dockerignore`: the files enter neither git
+nor the image. The builder sees them through the read-only `in/` mount and never writes there; the receiver never
+reads them (the page shows what the builder reports).
+
+- **Code.** `files.js` is the driver, the same for every file format; a format is `files/<id>.js`:
+  ```
+  { id, dir,                                   // = the sources.json id ("kind": "file"), in/paid/<dir>/
+    accept(name) -> bool,                      // its file names; other files are skipped and counted, never named
+    caps: { fileMax, totalMax, rowsMax, filesMax },
+    parse(files: [{ name, buf, mtimeMs }], ctx: { now, inUnion(lat, lon), rowsMax }) ->
+      { points: [{ id, ref, lat, lon, type, maxspeed, maxspeed_raw?, bearing?, bidir?, country? }] or columns { n, get(i) },
+        sections: [{ id, start, ref, lat, lon, end_lat, end_lon, line?, maxspeed, maxspeed_raw?, country? }],
+        stats: { files, lines, bad, bad_files, not_asc, range, dup, orphan, outside, ... }, feedDate, err? } }
+  ```
+  The driver gives each record its id (`<source>:<id>`), `conf` 0.7, `fetched` (the newest file's date) and its
+  country; a format that brings a country keeps it when that country's bbox holds the point; a direction, when a format
+  has one, passes through. A second format (POIbase) is a module, a sources.json entry and its invented fixture.
+- **Reading.** Every pass lists the folder (a real folder, plain files, `O_NOFOLLOW`; dot-folders such as
+  `in/paid/.scdb-new` are never read). A set is parsed when its listing (names, sizes, mtimes) is the same as at the
+  previous pass (a copy in progress is never half-read), again once a day or when the labels of the country rule
+  changed by a tenth (the first OpenStreetMap answers after an install). The folder is listed at the start of a pass
+  only: files copied while a pass collects countries (hours, for Europe) are seen after it. Caps: a file over
+  `fileMax` is skipped (`too_big`), the others used; over `totalMax`, `rowsMax` or `filesMax` the run stops, nothing is
+  taken, the old caches stay in use and /cams says «файлы не прочитаны». SCDB: 8 MiB a file, 32 MiB, 400 000 lines
+  (the pack's row cap), 200 files. The parsed points are typed columns, the records are built one country at a time: a
+  200 000-line set peaks at a few MB of heap while it is parsed.
+- **The budget** (`files.js` `BUDGET`, review P-car-1 of 18.12.2026): the line caps bound the parse, not the builder.
+  Merging, the bases and the packs hold every row a file source keeps after the country rule, so the rows kept by all
+  file sources in use together (SCDB, POIbase later) are capped: 80 000 in all, 25 000 in one country. Over it the run
+  stops before a record is built (`too_big`, `stats.over`): nothing taken, the old caches stay, /cams names the count and
+  the cap. Measured on synthetic sets in a 256 MiB container with a 160 MB heap and a synthetic full OpenStreetMap: at
+  the budget about 207 MiB; 100 000 (30 000 a country) about 250 MiB; 75 000 in one country got the builder killed. §15
+  B8 runs a full builder pass at the budget under `--max-old-space-size=160`, and one row more is refused.
+- **Errors that never empty a set** (review P-car-2): a folder the builder may not enter or list, or a file of the
+  format it may not read (README step 3 skipped: `chown 1000`, `chmod 700/600`): `dir_err: 'unreadable'`; a folder that
+  is a link: `'unsafe_dir'`. Then the last listing stays (an unreadable set is not an empty one: no SCDB dropped, no
+  «было N, пришло 0» to accept), nothing is parsed, and /cams says what to do. A file unreadable at the read itself:
+  `err: 'unreadable'`; not one file of the set like the format: `err: 'not_asc'`; both: nothing taken, the old caches
+  stay. A missing folder is no files (`none`).
+- **A crash on a set**: `files.<id>.running` (the listing's signature) is in status.json before the parse and cleared
+  after the pass's rebuild. A builder killed in between (docker's OOM kill) finds it at its next start: `err:
+  'crashed'`, the source unused (its caches may be half the new set's), no crash loop. That set is tried again when its
+  listing changes or once more after each manual start of the builder (`docker compose restart cams`), never by the
+  daily run.
+- **Taking.** Per country through `take()`, as a feed's answer (`out/src/<source>/<CC>.json.gz`, the shrink guard and
+  «Принять новое» included); a country whose rows are all gone gets 0. `last_ok` and «Последний приход» are the newest
+  file's date (`scp -p` keeps it). Never fetched (no job), never in a country's freshness. Used while the source is on,
+  its folder has files and the newest file is at most `maxDays` old (SCDB 365: a yearly licence); off, removed or
+  expired: its caches stay on disk unused, nothing is held (the country guard does not fire: the list of sources
+  changed). After `warnDays` (30) /cams asks for a fresh file.
+- **The SCDB ASC layout** (`files/scdb.js`), in our words: one text file per kind, `SCDB_<Kind>[_<limit>].asc`, read
+  as latin-1; one camera per line, `<lon>, <lat>, "[<id>]"`, longitude first; some ids end in `-` (`"[<id>-]"`), a flag
+  whose meaning is unknown and is not the direction: kept raw in `ref`, used for nothing. No direction, no country, no
+  street. A line that does not match `^(-?\d{1,3}\.\d{1,12}),\s*(-?\d{1,2}\.\d{1,12}),\s*"\[(\d{1,15})(-?)\]"$` is
+  counted (`bad`), never fatal; a file with more bad lines than good ones is skipped whole (`not_asc`); a point outside
+  every country's bbox is dropped while parsing (`outside`); the same id in two lists: the first by file name stays
+  (`dup`).
+
+  | file | record |
+  |---|---|
+  | `SCDB_Speed_<n>.asc` | fixed, limit n |
+  | `SCDB_Speed_variable.asc` | fixed, limit 0, `maxspeed_raw: 'variable'` |
+  | `SCDB_Redlight.asc` | red_light, limit 0 |
+  | `SCDB_Redlight_<n>.asc` | red_light, limit n (merged with a fixed camera: red_light) |
+  | `SCDB_Section_<n>.asc`, `SCDB_Section_variable.asc` | a section's start, with its limit |
+  | `SCDB_Section_End.asc`, `SCDB_Section_MID.asc` | a section's end(s) and points along it: id `1e9 + start * 1000 + k`, k from 1; one without its start: `orphan` |
+  | `SCDB_Tunnel.asc` | no row: a point tied by id to a camera or a section start, not at its place; that camera's `ref` gets ` T` (`tunnel`; no such id: `tunnel_alone`) |
+- **Sections** (every file source): one record per start-end pair (`<source>:<start>-<k>`), the length along its line
+  (start, its MIDs in order along the way, end; at most 32 points kept); with several ends a MID goes to the pair whose
+  straight line passes nearest. A suspect one is packed as one fixed point at its start (`<source>:<start>`, the
+  limit, the direction of its first 300 m when its line has a point that far, else unknown; several ends of one start:
+  one point): `short` under 200 m (the merge would drop it, and the camera with it), `long` over 50 km (the car ends a
+  section by the straight distance to its end), `bent` the line 1.5 times its straight distance or more, or its first
+  300 m more than 45 degrees off the straight way (the car takes a section's start only within 45 degrees of its
+  bearing), `border` the end in another country. A start without an end: a point.
+- **The country of a point** (`country.js`), for files that bring none. Labels: the records of the other sources'
+  caches in `out/src` (OpenStreetMap by the country's area, an official feed by its country; not rs_toll's plazas;
+  never `out/db` or `cc_grid.json`, which hold file rows themselves). The bbox candidates; the nearest label of one of
+  them within 100 m (`exact`), else within 15 km (`near`); else the one candidate (`box`), else the one candidate
+  without a single label (its OpenStreetMap empty or missing: `empty`), else the smallest bbox (`smallest`); decided by
+  `box` or `smallest`, a country with 200 labels or more and none within 60 km: dropped (`far`: land outside the 56
+  inside a rough bbox). 15 km rather than more: a wider net pulls the points of a country without labels into its
+  neighbours. A wrong country changes only the page's counts and which country's mode applies, never a lost warning.
+- **Merging**: role `paid`, rank 3.5: below the owner's own records, the official feeds, rs_toll and OpenStreetMap,
+  above `other` (18.12.2026), radius 50 m (`matchRadiusM`). A merged camera keeps the id, place, bearing and limit of
+  its OpenStreetMap / official / own member: the owner's hides and the car's «камеры нет» marks name cameras by id, and
+  that member's place is on its carriageway. SCDB adds its source, +0.1 confidence, its limit where none is known and
+  red_light from `Redlight_<n>` only (a plain `Redlight` row, no limit, turns no camera of the others, and nothing
+  turns the owner's own record). An SCDB point without a direction joins the nearest camera it matches; between two
+  cameras facing opposite ways (135 degrees or more, two carriageways) only when the nearest is at least 10 m nearer,
+  else it joins neither (`covered`: kept in the nearer one's `src`, adding nothing). An SCDB-only camera keeps its own
+  place and has no direction (`brg -1`: the car takes it on the driver's near side only: right; left in left-hand
+  traffic: GB IE MT CY IM JE GG). A paid section along a toll corridor folds into the ticket's section, before any
+  point folds into a section; a section led by SCDB takes another source's camera at its start only, never at its end
+  ("Merging").
+- **The page**: «Источники» has the source's row (its licence «… — частная лицензия, только для этой машины», the
+  file's date, its records, merged, new) and one line under the table: «SCDB: файл от ДД.ММ.ГГГГ, в базе N (совпали N,
+  новых N). Не взяты: вне 56 стран — N, страна не определена (ни одной камеры других источников ближе 60 км) — N;
+  участков стало точками — N; на платных участках Сербии — N; плохих строк — N. Частная лицензия, только для этой
+  машины.» (zero parts left out; no files: «SCDB: файлов нет», and while a pass collects countries that files copied
+  now are seen after it). «Внимание»: the file older than `warnDays`, expired, not read (too big, over the budget with
+  its count, no read rights with README step 3, none like ASC), the builder died on the set (`docker compose restart
+  cams` for one more try), a file not like ASC (its name, when the format accepts it), a folder that is a link. The
+  footer names the paid base only while it is in use. Counts and a
+  date only: never a row, a place or a file name the format does not accept (status.json `files.<id>`, summary.json
+  `merge`).
+- **The pack**: `lic` gets `['scdb', 'private', 'SCDB.info (private licence)']`; `attr` names the file sources right
+  after OpenStreetMap (the car folds the line to 4 lines and cuts the end). Format v1 unchanged.
+- **Logs**: `files` (source, status, n files, bytes, rows, ms; `code` on an error). Never a coordinate or a file name.
 
 ## OpenStreetMap
 
@@ -114,7 +233,8 @@ Normalisation (each rule is a check in tools/cams_check.js §3):
 ## The base (out/db/<CC>.json.gz)
 
 ```
-{ id          'osm:n123' | 'osm:r45' | 'pl:<code>' | 'fr:<id>' | 'no:<nvdb id>' | 'man:<hex>' | 'own:<mark id>' | 'rst:<corridor>-<i>-<f|b>' ...
+{ id          'osm:n123' | 'osm:r45' | 'pl:<code>' | 'fr:<id>' | 'no:<nvdb id>' | 'man:<hex>' | 'own:<mark id>' | 'rst:<corridor>-<i>-<f|b>' |
+              'scdb:<id>' | 'scdb:<start>-<k>' ...
               (the canonical id of the best source; stable while that source stays the best)
   lat, lon    degrees, 6 decimals (a section: its start)
   type        fixed | red_light | average_section | mobile_zone | zone
@@ -124,7 +244,7 @@ Normalisation (each rule is a check in tools/cams_check.js §3):
   zone_len_m  zones and mobile zones
   road        fast | other | null
   country     ISO 3166-1 alpha-2
-  src         [{ source, ref, id, licence, edited, fetched, folded? }]   every source merged into it
+  src         [{ source, ref, id, licence, edited, fetched, folded?, toll?, covered? }]   every source merged into it
   licence     the union
   first_seen, last_seen     'YYYY-MM-DD'
   confidence  0..1
@@ -137,13 +257,29 @@ Merging (`merge.js`, per country, a 0.001-degree grid): two points are one camer
 motorway/trunk or has a limit of 100+; a source's own `matchRadiusM` (up to 100 m) when its coordinates are coarser.
 fixed and red_light are one family; sections merge when both ends are within 100 m in the same direction; zones with
 zones and mobile zones with mobile zones within 200 m. Directions must agree (within 45 degrees, or either unknown or
-both ways); 135+ degrees apart never merge, nor 45..135. A group takes at most one record of each source. Priority
-own > official > curated > osm: place, type and id from the best; limit the first non-zero, bearing the first known;
-fixed + red_light -> red_light. A point within 50 m of a section's start or end folds into the section (kept in its
-`src`) when it is one of the section's own devices (its OSM relation), or faces the section's way (within 45 degrees);
-a point of unknown direction only within 15 m, a both-ways one never (review D-6: a camera of a crossing street must
-not vanish into a section that starts there). A section under 200 m other than the owner's own is dropped (D-5). Confidence: osm 0.6 (+0.1 edited within 2 years, +0.1 limit, +0.1 direction; at most 0.9),
-official 0.9 (0.7 when the file is older than a year), rs_toll 0.4, fi_vayla 0.5, own 1.0; +0.1 for each further
+both ways); 135+ degrees apart never merge, nor 45..135. A group takes at most one record of each source, but in the
+builder points of one source within 10 m with compatible directions are one camera (a source that lists one camera
+twice; two known opposite ones stay two: the owner, 18.12.2026; `merge(..., { twins: true })`: `tools/cams_base.js`
+leaves it off, so the car's built-in base stays the one 0.33.0 shipped until a car release builds it again). Priority own > official > curated > osm > paid > other: place, type
+and id from the best (so ids stay when a paid file comes or goes); limit the first non-zero, bearing the first known;
+fixed + red_light -> red_light (a paid red_light only with a limit, and never on the owner's own record; the same in
+the set's last pass). A paid point without a direction joins the nearest group it matches; when a group
+facing the other way (135+ degrees) matches it too and the nearest is not at least 10 m nearer, it joins neither
+(`covered`, in the nearest one's `src`). A section under 200 m other than the owner's own is dropped (D-5). A
+section of paid (or other) sources only whose both ends lie within 2 km of a toll corridor (rs_toll: the sections of
+one corridor and way) and whose direction is within 45 degrees of the corridor's section nearest its start folds into
+that section (`src`, `folded`, `toll`): the car would otherwise run it and the ticket at once. Then a point within 50 m
+of a section's start or end folds into the section (kept in its `src`) when it is one of the section's own devices (its
+OSM relation), or faces the section's way (within 45 degrees); a point of unknown direction only within 15 m, a
+both-ways one never (review D-6: a camera of a crossing street must not vanish into a section that starts there). In
+that order a camera at a paid section's end never ends up in a ticket's `src` (review 18.12.2026). A section led by a
+paid row takes another source's camera at its start only: at its end that camera stays in the pack, since the car
+enters a section at its start only and would not warn of it when it joins the road inside; at the start it folds, else
+the car meets the camera first and never takes the section (a hide on it then hides the section: the 50 m rule
+below). An accepted «камеры нет»
+hides the record, and a point of paid sources only within 50 m of a hidden one (directions compatible) too: a paid
+file never brings back a camera the owner said is not there. Confidence: osm 0.6 (+0.1 edited within 2 years, +0.1 limit, +0.1 direction; at most 0.9),
+official 0.9 (0.7 when the file is older than a year), rs_toll 0.4, fi_vayla 0.5, file sources 0.7, own 1.0; +0.1 for each further
 independent source, at most 1.0. A camera gone from every source is gone from the base (own records stay).
 
 ## The shrink guard
@@ -190,12 +326,23 @@ Logs (one JSON line each, `server/lib/log.js`): builder `cams_start`, `fetch` (s
 endpoint host, code; status `retry`, `ok`, `held`, `error`, `cut`), `held` (source, cc, count, prev), `publish` (set,
 serial, count, bytes), `pass`, `cams_cut` (at a start: the job the last run died in), `cams_write` (name, code
 `too_big`, bytes), `cams_dir` (EACCES: «на сервере: sudo chown -R 1000:1000 data», retried every minute); receiver `cams_pack` (car, set, status),
-`cams_marks` (car, n, result), `cams_action` (name, result). Never a coordinate, a tag or text of a feed, a URL.
+`cams_marks` (car, n, result), `cams_action` (name, result); `files` (a file source's run: source, status, n, bytes,
+rows, ms) and `pack_check` (set, n left, removed). Never a coordinate, a tag or text of a feed, a URL.
 
 ## Packs (`shared/cams_pack.js`, ES2017, Node 8)
 
 Sets: one per country with data whose mode is not off (`rs`, `hr`, ...), `balkans` (RS HR BA ME MK AL XK SI BG RO GR
 HU without the off ones), `europe` (every country not off). An off country is in no pack; the header still names it.
+
+No camera twice (the owner, 18.12.2026): the last pass over each set's rows (`publish.dedupe`) makes one of two point
+rows (fixed, red_light) within 15 m with compatible directions (merge's rule: within 45 degrees, or either unknown or
+both ways), or within 30 m in two countries (each country's base is merged on its own, so one camera that two sources
+put in two countries would come twice). The row of the best rank (own, official, curated, osm, paid), then confidence,
+then id stays and takes the other's limit or direction when it has none (red_light when either is). The builder's
+self-check (`publish.nearPairs`) then counts the pairs left: logged in `publish` (`removed`, `n`; `pack_check` when not
+0) and on /cams under «Пакеты» («сведено N, осталось 0»). A country's own pack has no pair across a border. /cams warns
+when `europe` grows past 1.5 MiB of gzip or 200 000 rows (the car's cap is 2 MiB: publish keeps the old pack over it).
+Attribution: OpenStreetMap first, then the file sources, then the rest.
 
 Format v1, one JSON object, gzip level 9:
 ```
@@ -238,4 +385,6 @@ plaza missing from OSM -> its pairs skipped, a warning on /cams.
 `node tools/cams_check.js` (offline: a network fuse refuses any host but 127.0.0.1; fake Overpass and feeds; virtual
 clocks; about a minute: §14 runs the builder in child processes under `--max-old-space-size=160`, kills it in a
 request, feeds it 60 MiB and dense answers and a synthetic Europe; §11 the receiver under a 128 MB heap against dense
-files at its caps). Fixtures and their provenance: `tools/fixtures/cams/SOURCES.md`.
+files at its caps; §15 the file sources on invented ASC rows only: parser, kinds, sections, the country rule, the
+merge, the last pass over a set, the builder end to end with the page, a 200 000-line set's heap, the pack with SCDB
+rows under node:8.16.2-alpine). Fixtures and their provenance: `tools/fixtures/cams/SOURCES.md`.

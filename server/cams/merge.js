@@ -7,22 +7,43 @@
  *    mobile_zone and zone each match their own kind within 200 m;
  *  - directions must agree: within 45 degrees, or either unknown, or either both ways. 135 degrees or more apart
  *    (opposite) never merge at any distance, nor do 45..135;
- *  - a group takes at most one record of each source; priority own > official > curated (rs_toll) > osm: the position,
- *    type and id come from the best; the limit is the first non-zero, the bearing the first known, by priority; fixed +
- *    red_light -> red_light; sources and licences are united;
- *  - a point within 50 m of the start or the end of a section folds into the section when it is one of the section's own
- *    devices (OSM), or faces the section's way (within 45 degrees); a point of unknown direction only within 15 m, a
- *    point that faces both ways never (it warns the other way too: review D-6 of 17.12.2026);
+ *  - a group takes at most one record of each source, but (opts.twins: the builder) points of one source within 10 m
+ *    with compatible directions are one camera (the owner, 18.12.2026: a source that lists one camera twice; two known
+ *    opposite ones stay two). tools/cams_base.js does not pass it: the car's built-in base stays the one released with
+ *    0.33.0 until a car release builds it again;
+ *    priority own > official > curated (rs_toll) > osm > paid (SCDB) > other: the position, type and id come from the
+ *    best; the limit is the first non-zero, the bearing the first known, by priority; fixed + red_light -> red_light
+ *    (a paid red_light only with a limit, and never on the owner's own record); sources and licences are united. So a
+ *    paid row never moves, renames or turns a camera of the others (ids stay when a paid file comes or goes: the owner's
+ *    hides and the car's marks name cameras by id): it adds its limit where none is known, red_light (Redlight_<n>),
+ *    confidence; its own place counts only in a group of paid rows alone;
+ *  - a paid point without a direction joins the nearest group it matches (never a farther one: that may be the other
+ *    carriageway's camera, review of 18.12.2026); when a group facing the other way (135 degrees or more) matches it too, also
+ *    one that holds a paid row already, and the nearest is not at least 10 m nearer than it, both ways are there: it
+ *    joins neither and is kept as covered in the nearest one's src (folded, covered), adding nothing;
  *  - a section under 200 m (other than the owner's own) is no section: dropped (review D-5);
+ *  - a section of paid or other sources only whose both ends lie within 2 km of a corridor (Serbia's toll tickets,
+ *    rs_toll: the sections of one corridor and way) and whose direction is within 45 degrees of the corridor's there
+ *    folds into the corridor's section nearest its start: one stretch, the ticket's. This comes before the points fold
+ *    into the sections, so a camera at such a section's end stays a camera of its own;
+ *  - then a point within 50 m of the start or the end of a section folds into the section when it is one of the
+ *    section's own devices (OSM), or faces the section's way (within 45 degrees); a point of unknown direction only within
+ *    15 m, a point that faces both ways never (it warns the other way too: review D-6 of 17.12.2026). A section led by a
+ *    paid row takes another source's camera at its start only, never at its end (that camera stays in the pack);
  *  - confidence: the best member's, +0.1 for each further independent source, at most 1.0;
  *  - first_seen: our first date for the member's id (seen, kept across builds); last_seen: its newest fetch;
- *  - an accepted "no camera here" mark hides the record (kept in the base and on /cams, never in a pack).
+ *  - an accepted "no camera here" mark hides the record (kept in the base and on /cams, never in a pack), and a point of
+ *    paid sources only within 50 m of a hidden one, directions compatible: a paid file never brings it back.
  */
 const G = require('./geo');
 const S = require('./settings');
 
 const FAMILY = { fixed: 'point', red_light: 'point', average_section: 'section', mobile_zone: 'mobile', zone: 'zone' };
 const CELL = 0.001;
+const SAME_SOURCE_M = 10;
+const TOLL_M = 2000;
+const HIDE_M = 50;
+const COVER_M = 10;
 
 function compat(a, b) {
     if (a.bidir || b.bidir || a.bearing === null || b.bearing === null || a.bearing === undefined || b.bearing === undefined) return true;
@@ -56,11 +77,43 @@ function match(a, r) {
 
 const cellKey = (i, j) => i + ':' + j;
 
+/** May r join g although g has a record of r's source: points only, within 10 m of each such record, directions compatible. */
+function twin(g, r) {
+    if (FAMILY[r.type] !== 'point') return false;
+    return g.m.every((x) => x.source !== r.source || (G.dist(x.lat, x.lon, r.lat, r.lon) <= SAME_SOURCE_M && compat(x, r)));
+}
+
+/** A group's direction as build() gives it: the first member's that has one; null when unknown or both ways. */
+function way(g) {
+    for (const x of g.m) {
+        if (x.bidir) return null;
+        if (typeof x.bearing === 'number') return x.bearing;
+    }
+    return null;
+}
+
+/** Distance (m) of a point from a polyline [[lat, lon], ...] (flat per segment: fine for tens of km). */
+function lineDist(lat, lon, line) {
+    let best = Infinity;
+    for (let i = 1; i < line.length; i++) {
+        const a = line[i - 1], b = line[i];
+        const L = G.dist(a[0], a[1], b[0], b[1]);
+        let d;
+        if (L < 1) d = G.dist(lat, lon, a[0], a[1]);
+        else {
+            const t = G.track(a[0], a[1], G.bearing(a[0], a[1], b[0], b[1]), lat, lon);
+            d = t.along <= 0 ? G.dist(lat, lon, a[0], a[1]) : t.along >= L ? G.dist(lat, lon, b[0], b[1]) : Math.abs(t.cross);
+        }
+        if (d < best) best = d;
+    }
+    return best;
+}
+
 /**
  * recs: the country's source records ({ id, source, ref, lat, lon, type, maxspeed, bearing, bidir, road, country,
  * edited, fetched, conf, section?, zone_len_m?, expires?, note? }).
- * opts: { today: 'YYYY-MM-DD', seen: { id: 'YYYY-MM-DD' } (added to), hides: [{ target, mark, at }] }
- * -> { records (the base, sorted by id), folded: n }
+ * opts: { today: 'YYYY-MM-DD', seen: { id: 'YYYY-MM-DD' } (added to), hides: [{ target, mark, at }], twins: bool }
+ * -> { records (the base, sorted by id), folded: n, toll: n (paid sections folded into a corridor), covered: n }
  */
 function merge(recs, opts) {
     const o = opts || {};
@@ -71,50 +124,95 @@ function merge(recs, opts) {
     list.sort((a, b) => (S.rank(a.source) - S.rank(b.source)) || ((b.conf || 0) - (a.conf || 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const groups = [];
     const grid = new Map();
+    let covered = 0;
     for (const r of list) {
         const ci = Math.floor(r.lat / CELL), cj = Math.floor(r.lon / CELL);
         const span = FAMILY[r.type] === 'point' ? 100 : 200;
         const di = Math.ceil(span / 111000 / CELL) + 1, dj = Math.ceil(span / (111000 * Math.max(0.05, Math.cos(r.lat * Math.PI / 180))) / CELL) + 1;
         let best = null, bestD = Infinity;
+        const loose = FAMILY[r.type] === 'point' && !r.bidir && (r.bearing === null || r.bearing === undefined) && S.isPaid(r.source);
+        const cands = [];
         for (let i = ci - di; i <= ci + di; i++) {
             for (let j = cj - dj; j <= cj + dj; j++) {
                 const cell = grid.get(cellKey(i, j));
                 if (!cell) continue;
                 for (const g of cell) {
-                    if (g.sources.has(r.source)) continue;
+                    const taken = g.sources.has(r.source) && !(o.twins && twin(g, r));
+                    if (taken && !loose) continue;
                     const d = match(g.m[0], r);
-                    if (d !== null && d < bestD) { best = g; bestD = d; }
+                    if (d === null) continue;
+                    if (loose) cands.push({ g, d });
+                    if (!taken && d < bestD) { best = g; bestD = d; }
                 }
             }
+        }
+        // a paid point without a direction between two ways (two carriageways): the nearest only when clearly nearer than
+        // every camera facing the other way, also one that holds a paid row already
+        const w = best && loose ? way(best) : null;
+        if (w !== null && cands.some((c) => c.g !== best && c.d - bestD < COVER_M && way(c.g) !== null && G.angDiff(way(c.g), w) >= 135)) {
+            cands.reduce((a, c) => (c.d < a.d ? c : a)).g.cov.push(r);
+            covered++;
+            continue;
         }
         if (best) {
             best.m.push(r);
             best.sources.add(r.source);
         } else {
-            const g = { m: [r], sources: new Set([r.source]) };
+            const g = { m: [r], sources: new Set([r.source]), cov: [] };
             groups.push(g);
             const k = cellKey(ci, cj);
             if (!grid.has(k)) grid.set(k, []);
             grid.get(k).push(g);
         }
     }
-    let out = groups.map((g) => build(g.m, today, seen));
-    // points at the ends of a section fold into it: its own devices, or a camera facing its way
-    let folded = 0;
-    const secs = [];
+    let out = groups.map((g) => build(g.m, today, seen, g.cov));
+    // a section's own devices (OSM), by its row: the toll fold below drops rows, so never by index
+    const devsOf = new Map();
     out.forEach((r, i) => {
         if (r.type !== 'average_section') return;
         const devs = new Set();
         groups[i].m.forEach((x) => (Array.isArray(x.devices) ? x.devices : []).forEach((d) => devs.add(d)));
-        secs.push({ s: r, devs });
+        devsOf.set(r, devs);
     });
+    // a paid (or other) section along a toll corridor: the ticket's section takes it. Before the points fold into the
+    // sections: a camera at its end stays a row of its own instead of ending up in the ticket's src (review 18.12.2026)
+    let toll = 0;
+    const corr = {};
+    out.forEach((r) => { if (r.type === 'average_section' && r.section && r.section.corridor) (corr[r.section.corridor] || (corr[r.section.corridor] = [])).push(r); });
+    if (Object.keys(corr).length) {
+        const gone = new Set();
+        out.forEach((s, idx) => {
+            if (s.type !== 'average_section' || !s.section || s.section.corridor || !s.src.every((x) => S.role(x.source) === 'paid' || S.role(x.source) === 'other')) return;
+            for (const id of Object.keys(corr).sort()) {
+                const cs = corr[id];
+                const dEnd = Math.min.apply(null, cs.map((c) => lineDist(s.section.end_lat, s.section.end_lon, c.section.line)));
+                const at = cs.map((c) => ({ c, d: lineDist(s.lat, s.lon, c.section.line) })).sort((a, b) => (a.d - b.d) || (a.c.id < b.c.id ? -1 : 1))[0];
+                if (at.d > TOLL_M || dEnd > TOLL_M || G.angDiff(s.bearing, at.c.bearing) > 45) continue;
+                s.src.forEach((x) => at.c.src.push(Object.assign({}, x, { folded: true, toll: true })));
+                s.licence.forEach((l) => { if (at.c.licence.indexOf(l) < 0) at.c.licence.push(l); });
+                gone.add(idx);
+                toll++;
+                break;
+            }
+        });
+        out = out.filter((r, i) => !gone.has(i));
+    }
+    // points at the ends of a section fold into it: its own devices, or a camera facing its way
+    let folded = 0;
+    const secs = [];
+    out.forEach((r) => { if (r.type === 'average_section') secs.push({ s: r, devs: devsOf.get(r) || new Set() }); });
     if (secs.length) {
         const gone = new Set();
         out.forEach((p, idx) => {
             if (FAMILY[p.type] !== 'point') return;
             for (const { s, devs } of secs) {
-                const d = Math.min(G.dist(p.lat, p.lon, s.lat, s.lon), G.dist(p.lat, p.lon, s.section.end_lat, s.section.end_lon));
+                const dS = G.dist(p.lat, p.lon, s.lat, s.lon), dE = G.dist(p.lat, p.lon, s.section.end_lat, s.section.end_lon);
+                const d = Math.min(dS, dE);
                 if (d > 50) continue;
+                // a paid section never takes another source's camera at its end: that camera would leave the pack, and the
+                // car (which enters a section at its start only) would not warn of it (review 18.12.2026). At its start it
+                // still folds: a camera just before the start is the one the car meets first and would keep it from the section
+                if (S.isPaid(s.src[0].source) && dE < dS && !p.src.every((x) => S.isPaid(x.source))) continue;
                 const known = typeof p.bearing === 'number' && !p.bidir;
                 const own = devs.size > 0 && p.src.some((x) => devs.has(x.id));
                 if (own || (known && G.angDiff(p.bearing, s.bearing) <= 45) || (!known && !p.bidir && d <= 15)) {
@@ -135,15 +233,28 @@ function merge(recs, opts) {
             const h = hides.find((x) => x.target === r.id || r.src.some((s) => s.id === x.target));
             if (h) r.hidden = { why: 'own_no', mark: h.mark, at: h.at };
         });
+        // ... and a paid file never brings that camera back as a point of its own nearby
+        const hid = out.filter((r) => r.hidden && FAMILY[r.type] === 'point');
+        if (hid.length) {
+            out.forEach((r) => {
+                if (r.hidden || FAMILY[r.type] !== 'point' || !r.src.every((x) => S.isPaid(x.source))) return;
+                const h = hid.find((x) => compat(x, r) && G.dist(x.lat, x.lon, r.lat, r.lon) <= Math.max(HIDE_M, radiusOf(r.src[0].source)));
+                if (h) r.hidden = { why: 'own_no', mark: h.hidden.mark, at: h.hidden.at };
+            });
+        }
     }
     out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    return { records: out, folded };
+    return { records: out, folded, toll, covered };
 }
 
-function build(m, today, seen) {
+function build(m, today, seen, cov) {
     const b = m[0];
     const r = { id: b.id, lat: b.lat, lon: b.lon, type: b.type, maxspeed: 0, bearing: null, bidir: false };
-    if (FAMILY[b.type] === 'point' && m.some((x) => x.type === 'red_light') && m.some((x) => x.type === 'fixed')) r.type = 'red_light';
+    // fixed + red_light -> red_light, but a paid row turns another source's camera only with a limit (Redlight_<n>: a
+    // red-light and speed camera), and the owner's own record never (review 18.12.2026: a plain Redlight row is often
+    // the signal next to a speed camera)
+    const red = (x) => x.type === 'red_light' && (!S.isPaid(x.source) || S.isPaid(b.source) || (x.maxspeed > 0 && b.source !== 'own'));
+    if (FAMILY[b.type] === 'point' && m.some(red) && m.some((x) => x.type === 'fixed')) r.type = 'red_light';
     for (const x of m) if (x.maxspeed > 0) { r.maxspeed = x.maxspeed; break; }
     if (!r.maxspeed) { const raw = m.find((x) => x.maxspeed_raw); if (raw) r.maxspeed_raw = raw.maxspeed_raw; }
     for (const x of m) if (x.bearing !== null && x.bearing !== undefined || x.bidir) { r.bearing = x.bearing === undefined ? null : x.bearing; r.bidir = !!x.bidir; break; }
@@ -156,6 +267,7 @@ function build(m, today, seen) {
         source: x.source, ref: x.ref, id: x.id, licence: x.source === 'own' ? 'own' : (S.SRC[x.source] ? S.SRC[x.source].licence : 'unknown'),
         edited: x.edited || null, fetched: x.fetched || today
     }));
+    (cov || []).forEach((x) => r.src.push({ source: x.source, ref: x.ref, id: x.id, licence: S.SRC[x.source] ? S.SRC[x.source].licence : 'unknown', edited: x.edited || null, fetched: x.fetched || today, folded: true, covered: true }));
     r.licence = [];
     r.src.forEach((s) => { if (r.licence.indexOf(s.licence) < 0) r.licence.push(s.licence); });
     let first = null, last = null;
@@ -178,4 +290,4 @@ function build(m, today, seen) {
     return r;
 }
 
-module.exports = { merge, match, compat, FAMILY };
+module.exports = { merge, match, compat, lineDist, FAMILY, SAME_SOURCE_M, TOLL_M, COVER_M };
