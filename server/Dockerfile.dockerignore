@@ -1,6 +1,6 @@
 # Only what the image runs goes into the build: server/receiver.js, server/lib/, server/cams/ (the camera builder),
 # server/tg/ (the Telegram bridge), the shared segment format, the car's run timer (the trip reports' search) and the
-# shared camera pack format.
+# shared camera pack format, and the web page's sources (server/web: built in the image, its dist/ never copied in).
 # (BuildKit reads <Dockerfile>.dockerignore next to the Dockerfile; the build context is the repo root. The classic
 # builder reads only the repo root's .dockerignore, which holds the same list.)
 *
@@ -11,8 +11,12 @@
 !shared/rec_format.js
 !shared/runs.js
 !shared/cams_pack.js
+!server/web
 # never the secrets, the data or anything local
 server/.env
 server/.env.*
 server/data
 **/node_modules
+server/web/dist
+server/web/dev
+server/web/*.md

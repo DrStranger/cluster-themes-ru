@@ -429,6 +429,7 @@ async function make(ctx) {
         api: { '/api/v1/cams/index': { GET: apiIndex }, '/api/v1/cams': { GET: apiPack }, '/api/v1/cams/marks': { POST: apiMarks } },
         page: (p) => (p === '/cams' ? pageHandler : null),
         actions: { prefix: '/cams/', names: ACTIONS, run },
+        data: { cams: async (m) => C.PG.data(await pageData(), String(m || '')) },     // the same as data for the new page (lib/ui_web.js)
         start: async () => {},
         close: async () => { await chain; }
     };

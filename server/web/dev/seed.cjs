@@ -7,7 +7,8 @@
  *   node server/web/dev/seed.cjs [--data DIR] [--port 8091] [--fresh]
  *
  * It fills DIR (default server/data-dev, ignored by git) once, then keeps serving it on 127.0.0.1:PORT with the owner's
- * login dev / dev-password-12 and a pairing request waiting on /cars. --fresh empties DIR first.
+ * login dev / dev-password-12 and a pairing request waiting on /cars, the page from server/web/dist (npm run build;
+ * RECV_WEB_DIR elsewhere). --fresh empties DIR first.
  */
 const fs = require('fs');
 const os = require('os');
@@ -34,6 +35,7 @@ const FAST = new Set(F.COLUMNS.filter((c) => c.group === 'fast' || c.group === '
 /* ---------------- the drives ---------------- */
 
 const DAY = 86400000;
+let TRACK_ROWS = null;
 const now = Date.now();
 const at = (daysAgo, h, mi) => {
     const d = new Date(now - daysAgo * DAY);
@@ -150,6 +152,7 @@ function rows(d) {
 
 function segments(d, trip) {
     const { rows: all, off } = rows(d);
+    if (d.id === 'track') TRACK_ROWS = all;
     const per = 600;
     const out = [];
     const total = Math.ceil(all.length / per);
@@ -195,15 +198,105 @@ async function form(port, p) {
     return req(port, { method: 'POST', path: p, body: '', headers: { authorization: BASIC, 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port, 'content-length': 0 } });
 }
 
+/**
+ * A RaceBox session over the track drive's first ten laps' minutes (RaceBox's own CSV, 25 Hz): the car's speed and
+ * shape with a little noise, its clock 1.3 s behind the RaceBox's, so the match has something to find.
+ */
+function raceboxCsv() {
+    if (!TRACK_ROWS) return null;
+    const iS = IDX.speed_kmh, iLa = IDX.lat, iLo = IDX.lon, iGx = IDX.g_long, iGy = IDX.g_lat;
+    const pts = [];
+    let la = null, lo = null;
+    TRACK_ROWS.forEach((r) => {
+        if (r.cells[iLa] !== '') la = Number(r.cells[iLa]);
+        if (r.cells[iLo] !== '') lo = Number(r.cells[iLo]);
+        pts.push({ u: r.u + 1300, v: Number(r.cells[iS]) || 0, la, lo, gx: Number(r.cells[iGx]) || 0, gy: Number(r.cells[iGy]) || 0 });
+    });
+    const from = pts[0].u + 140000, to = from + 600000;
+    let s = 'Record,Time,Latitude,Longitude,Altitude,Speed,GForceX,GForceY,GForceZ,Lap,GyroX,GyroY,GyroZ\r\n';
+    let k = 0, n = 0;
+    for (let u = from; u < to; u += 40) {
+        while (k < pts.length - 2 && pts[k + 1].u <= u) k++;
+        const a = pts[k], b = pts[k + 1], f = Math.max(0, Math.min(1, (u - a.u) / (b.u - a.u)));
+        const lerp = (x, y) => x + (y - x) * f;
+        if (a.la === null || b.la === null) continue;
+        const noise = Math.sin(u / 37) * 0.08;
+        s += (++n) + ',' + new Date(u).toISOString() + ',' + lerp(a.la, b.la).toFixed(7) + ',' + lerp(a.lo, b.lo).toFixed(7) + ',121.0,' + Math.max(0, lerp(a.v, b.v) + noise).toFixed(2) + ',' +
+            lerp(a.gx, b.gx).toFixed(3) + ',' + lerp(a.gy, b.gy).toFixed(3) + ',1.000,0,0.10,-0.20,0.00\r\n';
+    }
+    return s;
+}
+
+async function uploadRacebox(port, csv) {
+    const b = '----dashseed' + crypto.randomBytes(6).toString('hex');
+    const body = Buffer.concat([Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="file"; filename="RaceBox Track Session.csv"\r\nContent-Type: text/csv\r\n\r\n'), Buffer.from(csv), Buffer.from('\r\n--' + b + '--\r\n')]);
+    return req(port, { method: 'POST', path: '/racebox/upload', body, headers: { authorization: BASIC, origin: 'http://127.0.0.1:' + port, 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } });
+}
+
+/**
+ * A made-up state of the camera builder for «Камеры» (numbers only, places around 10N 10E, no real camera): its
+ * status, the counts per country, the packs, two marks from the car, two records of the owner's, one hidden camera.
+ * The builder's own files are written at every start (so it never looks stopped); the owner's only once.
+ */
+function seedCams() {
+    const out = path.join(DATA, 'cams', 'out'), inn = path.join(DATA, 'cams', 'in');
+    fs.mkdirSync(path.join(out, 'packs'), { recursive: true });
+    fs.mkdirSync(inn, { recursive: true });
+    const t = Date.now(), iso = (ms) => new Date(ms).toISOString();
+    const w = (dir, f, o) => fs.writeFileSync(path.join(dir, f), JSON.stringify(o));
+    const cc = { RS: [612, 430, 60, 112, 10], HR: [388, 301, 41, 40, 6], HU: [905, 702, 160, 0, 43], AT: [1203, 980, 120, 88, 15], SI: [214, 170, 22, 18, 4], PL: [1460, 1100, 260, 90, 10], FR: [3320, 2400, 600, 300, 20], IT: [6105, 5200, 500, 380, 25], DE: [0, 0, 0, 0, 0], ME: [96, 80, 10, 0, 6] };
+    const countries = {};
+    Object.keys(cc).forEach((k) => {
+        const [total, fixed, red, avg, mob] = cc[k];
+        if (!total) return;
+        countries[k] = { total, hidden: k === 'RS' ? 1 : 0, types: { fixed, red_light: red, average_section: avg, mobile_zone: mob }, sources: k === 'RS' ? { osm: total - 102, rs_toll: 102 } : k === 'PL' ? { osm: 900, pl_canard: 560 } : k === 'FR' ? { osm: 1200, fr_radars: 2120 } : { osm: total }, fresh: t - 3 * 3600000 };
+    });
+    w(out, 'status.json', {
+        at: t - 40000, job: { key: 'osm:HU', try: 1, since: t - 90000 },
+        jobs: { 'osm:RS': { source: 'osm', cc: 'RS' }, 'no_nvdb:NO': { source: 'no_nvdb', cc: 'NO', fails: 3, err: 'timeout' }, 'pl_canard:PL': { source: 'pl_canard', cc: 'PL', held: { id: 'held-pl-canard-0001', prev: 1210, count: 640 } } },
+        files: {}, warnings: []
+    });
+    w(out, 'summary.json', {
+        countries,
+        sources: { osm: { last_ok: t - 3600000, count: 13150 }, rs_toll: { last_ok: t - 86400000, count: 102 }, pl_canard: { last_ok: t - 7200000, count: 560 }, fr_radars: { last_ok: t - 5 * 3600000, count: 2120 } },
+        merge: { osm: { merged: 0, added: 13150 }, rs_toll: { merged: 14, added: 88 }, pl_canard: { merged: 212, added: 348 }, fr_radars: { merged: 930, added: 1190 } },
+        hidden: [{ mark: 'mark-demo-0001', type: 'fixed', maxspeed: 60, cc: 'RS', lat: 10.052, lon: 10.041 }],
+        dups: { europe: { removed: 37, xborder: 2, left: 0 } }
+    });
+    w(path.join(out, 'packs'), 'current.json', {
+        serial: 12, sets: {
+            balkans: { serial: 12, etag: '"12-a1b2c3d4"', file: 'balkans-12.json.gz', count: 2720, bytes: 98304, built: iso(t - 3600000) },
+            europe: { serial: 12, etag: '"12-0f0e0d0c"', file: 'europe-12.json.gz', count: 14290, bytes: 1048576, built: iso(t - 3600000) },
+            rs: { serial: 12, etag: '"12-11223344"', file: 'rs-12.json.gz', count: 612, bytes: 24576, built: iso(t - 3600000) }
+        }
+    });
+    w(out, 'marks_view.json', { marks: { 'mark-demo-0002': { near: { type: 'fixed', lim: 60, d: 35, id: 'osm:n1001' }, cc: 'RS' }, 'mark-demo-0003': { near: { type: 'fixed', lim: 80, d: 22, id: 'osm:n1002' }, cc: 'RS' } } });
+    if (!fs.existsSync(path.join(inn, 'marks.json'))) {
+        w(inn, 'marks.json', { marks: [
+            { id: 'mark-demo-0002', car: CAR, state: 'pending', kind: 'camera', t: t - 2 * 3600000, lat: 10.0123, lon: 10.0345, kmh: 74, hdg: 92 },
+            { id: 'mark-demo-0003', car: CAR, state: 'pending', kind: 'not_here', t: t - 26 * 3600000, lat: 10.0456, lon: 10.0789, kmh: 51 },
+            { id: 'mark-demo-0001', car: CAR, state: 'accepted', kind: 'not_here', t: t - 50 * 3600000, lat: 10.052, lon: 10.041, kmh: 60, hide: 'osm:n1000', decided: t - 49 * 3600000 }
+        ] });
+    }
+    if (!fs.existsSync(path.join(inn, 'manual.json'))) {
+        w(inn, 'manual.json', { items: [
+            { id: '0a1b2c3d4e5f', at: t - 5 * 86400000, type: 'average_section', lat: 10.101, lon: 10.202, end_lat: 10.121, end_lon: 10.251, maxspeed: 80, bearing: null, bidir: true, cc: 'RS', unofficial: false, note: 'участок у моста' },
+            { id: '1b2c3d4e5f60', at: t - 2 * 86400000, type: 'fixed', lat: 10.083, lon: 10.144, maxspeed: 50, bearing: 270, bidir: false, cc: 'RS', unofficial: true, note: '' }
+        ] });
+    }
+}
+
 async function main() {
     if (args.includes('--fresh')) fs.rmSync(DATA, { recursive: true, force: true });
     const seeded = fs.existsSync(path.join(DATA, '.seeded'));
     fs.mkdirSync(DATA, { recursive: true });
+    seedCams();
     const env = {
         RECV_DATA: DATA, RECV_UI_USER: USER, RECV_UI_PASS: PASS, PORT: String(PORT), RECV_HOST: '127.0.0.1', RECV_DOMAIN: '127.0.0.1:' + PORT,
         RECV_TOKENS: CAR + ':' + TOKEN, RECV_TZ: process.env.RECV_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
     };
-    Object.keys(process.env).forEach((k) => { if (/^RECV_WEB/.test(k)) env[k] = process.env[k]; });
+    // the page this checkout built (npm run build): the receiver serves it on the old pages' paths
+    env.RECV_WEB_DIR = process.env.RECV_WEB_DIR || path.join(__dirname, '..', 'dist');
     const srv = await R.start({ env, sink: (line) => { if (/"lvl":"(warn|error)"/.test(line)) process.stderr.write(line + '\n'); } });
     if (!seeded) {
         let n = 0;
@@ -215,6 +308,11 @@ async function main() {
                 if (r.status >= 300) throw new Error('upload ' + trip + '/' + s.meta.seq + ': ' + r.status + ' ' + r.text.slice(0, 200));
                 n++;
             }
+        }
+        const csv = raceboxCsv();
+        if (csv) {
+            const r = await uploadRacebox(srv.port, csv);
+            process.stdout.write('racebox session: ' + r.status + ' ' + String(r.text).slice(0, 80).replace(/\s+/g, ' ') + '\n');
         }
         fs.writeFileSync(path.join(DATA, '.seeded'), new Date().toISOString() + '\n');
         process.stdout.write('seeded ' + DRIVES.length + ' trips, ' + n + ' segments into ' + DATA + '\n');

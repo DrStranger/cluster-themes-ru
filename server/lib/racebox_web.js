@@ -389,7 +389,7 @@ async function make(ctx) {
 
     const msgLine = (url) => {
         const m = url.searchParams.get('m');
-        return MSG[m] ? '<p class="' + (['ok', 'deleted', 'rematched'].indexOf(m) >= 0 ? 'muted' : 'warn') + '">' + esc(MSG[m]) + '</p>' : '';
+        return Object.prototype.hasOwnProperty.call(MSG, m) ? '<p class="' + (['ok', 'deleted', 'rematched'].indexOf(m) >= 0 ? 'muted' : 'warn') + '">' + esc(MSG[m]) + '</p>' : '';
     };
     const span = (info) => date(info.t0) + '–' + hms(info.t1).slice(0, 5);
     const dur = (ms) => { const s = Math.round(ms / 1000); return (s >= 3600 ? Math.floor(s / 3600) + ' ч ' : '') + Math.floor(s % 3600 / 60) + ' мин ' + (s < 3600 ? s % 60 + ' с' : ''); };
@@ -601,6 +601,73 @@ async function make(ctx) {
         return b + '</div>';
     }
 
+
+    /* ---------------- the same as data for the new page (lib/ui_web.js) ---------------- */
+
+    const msgData = (m) => (Object.prototype.hasOwnProperty.call(MSG, m) ? { code: m, tone: ['ok', 'deleted', 'rematched'].indexOf(m) >= 0 ? 'ok' : 'warn', text: MSG[m] } : null);
+    const linkData = (car, id) => {
+        const base = '/racebox/' + car + '/' + id;
+        return { to: base + '.csv', openlap: base + '.csv?f=openlap', vbo: base + '.vbo' };
+    };
+
+    function listData(m) {
+        const cs = cars();
+        return {
+            message: msgData(m), cars: cs, uploadMb: Math.round(uploadMax / MiB), ready, nodir: !ready && !!dirWhy,
+            files: all().map((x) => ({
+                car: x.car, id: x.id, span: span(x.info), t0: x.info.t0, dur: dur(x.info.t1 - x.info.t0), hz: isNum(x.info.hz) ? Math.round(x.info.hz) : null, name: String(x.info.name || ''),
+                matching: !x.match, trips: x.match ? x.match.trips.map((t) => ({ q: t.q, qRu: Q_RU[t.q] || t.q })) : [], links: linkData(x.car, x.id)
+            }))
+        };
+    }
+
+    /** One file: its numbers, the match rows (in words), the charts' series and the track as the summary keeps them. */
+    async function fileData(car, id, m) {
+        const e = CAR_RE.test(car) && ID_RE.test(id) && files.get(car) && files.get(car).get(id);
+        if (!e) return null;
+        const info = e.info;
+        const sum = await IO.readJson(path.join(dirOf(car, id), 'summary.json'), 8 * MiB);
+        const st = sum && sum.stats ? sum.stats : {};
+        const mt = e.match;
+        const rows = [];
+        (mt ? mt.trips : []).forEach((x) => {
+            Object.keys(x.boots).forEach((boot) => {
+                const b = x.boots[boot];
+                rows.push({
+                    trip: x.trip, tripThere: store.index.has(car + '/' + x.trip), start: date(x.start), q: b.q, qRu: Q_RU[b.q] || b.q, why: b.why && WHY_RU[b.why] ? WHY_RU[b.why] : null,
+                    lag: b.q === 'bad' ? '—' : lagText(b.a), drift: isNum(b.b) && Math.abs(b.b) >= 5 ? num(b.b, 0) + ' ppm (' + num(Math.abs(b.b) * 3.6e-3, 2) + ' с/ч)' : '—',
+                    fit: isNum(b.r) ? 'r = ' + num(b.r, 4) + (isNum(b.rms_kmh) ? ', ±' + num(b.rms_kmh, 1) + ' км/ч' : '') : '—',
+                    speedo: isNum(b.scale) ? (b.scale >= 1 ? '+' : '−') + num(Math.abs(b.scale - 1) * 100, 1) + ' %' : '—'
+                });
+            });
+        });
+        return {
+            car, id, message: msgData(m), span: span(info), name: String(info.name || ''), kind: String(info.kind), mb: num(info.bytes / MiB, 1),
+            from: date(info.t0) + ':' + hms(info.t0).slice(6), to: hms(info.t1), dur: dur(info.t1 - info.t0), n: info.n, hz: num(info.hz, 1),
+            stats: {
+                gaps: isNum(st.gaps) ? st.gaps : 0, max_kmh: isNum(st.max_kmh) ? st.max_kmh : null, km: isNum(st.dist_m) ? st.dist_m / 1000 : null,
+                g_lat: isNum(st.g_lat) ? st.g_lat : null, g_brake: isNum(st.g_brake) ? st.g_brake : null, g_acc: isNum(st.g_acc) ? st.g_acc : null, sats: isNum(st.sats) ? st.sats : null
+            },
+            warnings: (info.warnings || []).filter((w) => R.WARN_RU[w]).map((w) => R.WARN_RU[w]),
+            match: { state: !mt ? 'none' : !mt.trips.length ? 'empty' : 'ok', stale: !!(mt && mt.stale), rows },
+            links: Object.assign(linkData(car, id), { src: '/racebox/' + car + '/' + id + '.' + info.kind + '?src=1' }),
+            t0: info.t0, t1: info.t1, series: sum && sum.series ? sum.series : null, carSeries: mt && mt.car_series ? mt.car_series : null,
+            track: sum && Array.isArray(sum.track) ? sum.track : null
+        };
+    }
+
+    /** The files that cover a trip, for the trip page. */
+    function tripData(car, trip) {
+        const mine = files.get(car);
+        if (!mine) return [];
+        const hit = [];
+        mine.forEach((e, id) => { if (e.match && e.match.trips.some((x) => x.trip === trip)) hit.push({ id, e }); });
+        return hit.sort((a, c) => a.e.info.t0 - c.e.info.t0).map(({ id, e }) => {
+            const x = e.match.trips.find((y) => y.trip === trip);
+            return { car, id, span: span(e.info), hz: isNum(e.info.hz) ? Math.round(e.info.hz) : null, q: x.q, qRu: Q_RU[x.q] || x.q, links: linkData(car, id) };
+        });
+    }
+
     await load();
     if (typeof cfg.raceboxHook === 'function') cfg.raceboxHook({ sweep, matchFile, stale, files });
 
@@ -617,6 +684,7 @@ async function make(ctx) {
         uploads: { prefix: '/racebox/', names: ['upload'], max: uploadMax, run: (req, res) => upload(req, res) },
         nav: [{ href: '/racebox', label: 'RaceBox' }],
         tripBox: (car, trip) => tripBox(car, trip),
+        data: { list: listData, file: fileData, trip: tripData },     // the same as data for the new page (lib/ui_web.js)
         async start() { schedule(firstMs); },
         async close() {
             closed = true;

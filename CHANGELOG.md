@@ -2,6 +2,22 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 19 2026
+
+- **Receiver 0.33.0: the site in a new look, «Приборка».** bmw.catinthe.space shows the new page on its usual
+  addresses, on a phone, a tablet and a laptop: matte black, white figures, one blue, amber for warnings. Trips (each
+  with its track's shape and a speed line, the month in figures, km per day), a trip (its figures, the track in tones
+  of speed, G-G, the report, the charts, the RaceBox sessions that cover it), «Рекорды», «Камеры» (every country,
+  source, mark from the car and record of the owner's, with the same forms), «RaceBox» (upload, the match in words,
+  charts, track, the downloads), «Машины», «Telegram». The old pages stay one click away («Прежний вид», `?old=1`, kept
+  in a cookie until `?old=0`) and are what shows whenever the page is not built; the downloads and every button are
+  the old pages' own. The image builds the page (`server/web`: React, Tailwind, shadcn/ui, the PT fonts bundled) in a
+  stage of its own: `docker compose up -d --build` needs about 400 MB for a minute next to the running containers; only
+  its built files (about 1 MB) go into the image, and the receiver's memory does not change. Its data comes from
+  `/ui/api/*` (GET, behind the same login): tracks in metres from their own corner, never a coordinate but the «на
+  карте» link. Fixed: `?m=constructor` on the old «Камеры» and «RaceBox» printed a function's text. Server side only
+  (`server/`, `tools/`).
+
 ## Dec 18 2026
 
 - **Cat Clusters 0.35.0: a read-only Bluetooth check, to decide whether a RaceBox could ever be shown live.** The

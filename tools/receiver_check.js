@@ -1349,7 +1349,10 @@ function helperProblems(c, h) {
     return bad;
 }
 
-/** The seven COPY lines of server/Dockerfile (contract §6.2; shared/runs.js since 0.31.1: the trip reports' search), in this order. */
+/**
+ * The COPY lines of server/Dockerfile's image (contract §6.2; shared/runs.js since 0.31.1: the trip reports' search;
+ * the web page's built files since 0.33.0), in this order.
+ */
 const IMAGE_COPIES = [
     'COPY --chown=root:root server/receiver.js /app/server/receiver.js',
     'COPY --chown=root:root server/lib/ /app/server/lib/',
@@ -1358,25 +1361,40 @@ const IMAGE_COPIES = [
     'COPY --chown=root:root shared/rec_format.js /app/shared/rec_format.js',
     'COPY --chown=root:root shared/runs.js /app/shared/runs.js',
     'COPY --chown=root:root shared/cams_pack.js /app/shared/cams_pack.js',
+    'COPY --from=web --chown=root:root /web/dist /app/server/web/dist',
+];
+/** The COPY lines of its build stage «web» (the web page, server/web): its sources only, never its node_modules or dist/. */
+const WEB_COPIES = [
+    'COPY server/web/package.json server/web/package-lock.json ./',
+    'COPY server/web/index.html server/web/vite.config.ts server/web/tsconfig.json server/web/components.json ./',
+    'COPY server/web/public/ ./public/',
+    'COPY server/web/src/ ./src/',
 ];
 /** The ignore list both .dockerignore files hold (§6.2), comments aside. */
-const IGNORE_LIST = ['*', '!server/receiver.js', '!server/lib', '!server/cams', '!server/tg', '!shared/rec_format.js', '!shared/runs.js', '!shared/cams_pack.js',
-    'server/.env', 'server/.env.*', 'server/data', '**/node_modules'];
+const IGNORE_LIST = ['*', '!server/receiver.js', '!server/lib', '!server/cams', '!server/tg', '!shared/rec_format.js', '!shared/runs.js', '!shared/cams_pack.js', '!server/web',
+    'server/.env', 'server/.env.*', 'server/data', '**/node_modules', 'server/web/dist', 'server/web/dev', 'server/web/*.md'];
 
 function checkDeployFiles() {
     const SRV = path.join(ROOT, 'server');
     const read = (f) => { try { return fs.readFileSync(path.join(SRV, f), 'utf8'); } catch (e) { return ''; } };
     const df = read('Dockerfile');
-    const copies = df.split('\n').filter((l) => /^COPY /.test(l));
-    ok(/^FROM node:24-alpine$/m.test(df) && copies.join('\n') === IMAGE_COPIES.join('\n') &&
-        !copies.some((l) => /\sserver\/?\s|\s\.\s|\s\.\/?\s|\sshared\/?\s/.test(l + ' ')) && /^USER node$/m.test(df) && /HEALTHCHECK[\s\S]*\/healthz/.test(df) && /CMD \["node", "server\/receiver\.js"\]/.test(df),
-        '15 Dockerfile: node:24-alpine; seven COPY lines: server/receiver.js, server/lib/, server/cams/, server/tg/, shared/rec_format.js, shared/runs.js, shared/cams_pack.js, never the whole server/ or shared/ folder (SEC1); USER node, HEALTHCHECK /healthz, the receiver by default',
+    // two stages: «web» builds the page (server/web), the image takes its dist/ and the receiver's own files
+    const at = df.search(/^FROM \$\{NODE_IMAGE\}$/m);
+    const webPart = at > 0 ? df.slice(0, at) : '', imgPart = at > 0 ? df.slice(at) : df;
+    const copies = imgPart.split('\n').filter((l) => /^COPY /.test(l));
+    const webCopies = webPart.split('\n').filter((l) => /^COPY /.test(l));
+    ok(/^ARG NODE_IMAGE=node:24-alpine$/m.test(df) && /^FROM \$\{NODE_IMAGE\} AS web$/m.test(webPart) && at > 0 && copies.join('\n') === IMAGE_COPIES.join('\n') &&
+        !copies.some((l) => /\sserver\/?\s|\s\.\s|\s\.\/?\s|\sshared\/?\s/.test(l + ' ')) && /^USER node$/m.test(imgPart) && /HEALTHCHECK[\s\S]*\/healthz/.test(imgPart) && /CMD \["node", "server\/receiver\.js"\]/.test(imgPart),
+        '15 Dockerfile: node:24-alpine (ARG NODE_IMAGE); the image\'s COPY lines: server/receiver.js, server/lib/, server/cams/, server/tg/, shared/rec_format.js, shared/runs.js, shared/cams_pack.js and the web page\'s dist/ from its build stage, never the whole server/ or shared/ folder (SEC1); USER node, HEALTHCHECK /healthz, the receiver by default',
         copies.join(' | '));
+    ok(webCopies.join('\n') === WEB_COPIES.join('\n') && /^RUN npm ci /m.test(webPart) && /^RUN NODE_OPTIONS=--max-old-space-size=512 npm run build$/m.test(webPart) && !/NODE_ENV/.test(webPart) && /^ENV NODE_ENV=production$/m.test(imgPart),
+        '15 Dockerfile\'s stage «web»: the page\'s sources only, npm ci (its devDependencies too: no NODE_ENV there), the build in a 512 MB heap (the 2 GB droplet); the image runs with NODE_ENV=production (the receiver serves the page then)',
+        webCopies.join(' | '));
     const listOf = (text) => text.split('\n').map((l) => l.trim()).filter((l) => l && l[0] !== '#');
     const di = listOf(read('Dockerfile.dockerignore'));
     let rootDi = null;
     try { rootDi = listOf(fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8')); } catch (e) { rootDi = null; }
-    ok(di.join('\n') === IGNORE_LIST.join('\n'), '15 Dockerfile.dockerignore: everything out, then server/receiver.js, server/lib, server/cams, server/tg, shared/rec_format.js, shared/runs.js, shared/cams_pack.js in; .env, data and node_modules out', di.join(' '));
+    ok(di.join('\n') === IGNORE_LIST.join('\n'), '15 Dockerfile.dockerignore: everything out, then server/receiver.js, server/lib, server/cams, server/tg, shared/rec_format.js, shared/runs.js, shared/cams_pack.js, server/web in; .env, data, node_modules, the page\'s dist/ and dev/ out', di.join(' '));
     // the image's files alone are enough: every module loads with only what the COPY lines take (a shared file that
     // starts to require another one, say shared/runs.js, would break the image's start, not the repo's tests)
     const img = tmpDir();
@@ -1601,7 +1619,8 @@ function checkDocker() {
     const info = sh('docker', ['info', '--format', '{{.ServerVersion}}']);
     if (info.status !== 0) { console.log('skip 15 the docker daemon is not running: build context not checked'); return; }
     const ctx = tmpDir();
-    fs.cpSync(path.join(ROOT, 'server'), path.join(ctx, 'server'), { recursive: true });
+    fs.cpSync(path.join(ROOT, 'server'), path.join(ctx, 'server'), { recursive: true, filter: (f) => !/[\\/]server[\\/](web[\\/](node_modules|dist|data-dev)|data-dev)([\\/]|$)/.test(f) });
+    ['node_modules', 'dist', 'dev'].forEach((d) => { fs.mkdirSync(path.join(ctx, 'server', 'web', d), { recursive: true }); fs.writeFileSync(path.join(ctx, 'server', 'web', d, 'x.js'), ''); });
     fs.mkdirSync(path.join(ctx, 'shared'));
     fs.copyFileSync(path.join(ROOT, 'shared', 'rec_format.js'), path.join(ctx, 'shared', 'rec_format.js'));
     fs.copyFileSync(path.join(ROOT, 'shared', 'runs.js'), path.join(ctx, 'shared', 'runs.js'));
@@ -1641,18 +1660,22 @@ function checkDocker() {
     const dfDir = tmpDir();
     fs.writeFileSync(path.join(dfDir, 'Dockerfile'), 'FROM scratch\nCOPY . /ctx/\n');
     fs.copyFileSync(path.join(ROOT, 'server', 'Dockerfile.dockerignore'), path.join(dfDir, 'Dockerfile.dockerignore'));
-    const want = (top) => ['server/receiver.js', 'shared/rec_format.js', 'shared/runs.js', 'shared/cams_pack.js'].concat(libs.map((f) => 'server/lib/' + f), helpers).map((f) => top + '/' + f).sort();
-    const wantCtx = want('ctx');
+    // the page's sources (server/web): what its build stage copies, never its node_modules, dist/, dev/ or docs
+    const webSrc = treeFiles(path.join(ROOT, 'server', 'web'), 'server/web').filter((f) => !/^server\/web\/(node_modules|dist|dev)\//.test(f) && !/^server\/web\/[^/]+\.md$/.test(f));
+    const want = (top, extra) => ['server/receiver.js', 'shared/rec_format.js', 'shared/runs.js', 'shared/cams_pack.js'].concat(libs.map((f) => 'server/lib/' + f), helpers, extra || []).map((f) => top + '/' + f).sort();
+    const wantCtx = want('ctx', webSrc);
     const bk = build(path.join(dfDir, 'Dockerfile'), false, 'ctx', 'BuildKit context');
-    if (bk) ok(bk.join(' ') === wantCtx.join(' '), '15 the build context (BuildKit, the Dockerfile\'s own ignore file): server/receiver.js, server/lib/*.js, server/cams/**, server/tg/**, shared/rec_format.js, shared/runs.js, shared/cams_pack.js, nothing else', bad(bk).join(' ') || bk.length + ' files vs ' + wantCtx.length);
+    if (bk) ok(bk.join(' ') === wantCtx.join(' '), '15 the build context (BuildKit, the Dockerfile\'s own ignore file): server/receiver.js, server/lib/*.js, server/cams/**, server/tg/**, shared/rec_format.js, shared/runs.js, shared/cams_pack.js, the page\'s sources (server/web, no node_modules, dist/, dev/ or docs), nothing else', bad(bk).join(' ') || bk.length + ' files vs ' + wantCtx.length);
     const cl = build(path.join(dfDir, 'Dockerfile'), true, 'ctx', 'classic builder context');
     if (cl) ok(cl.filter((f) => f !== 'ctx/.dockerignore').join(' ') === wantCtx.join(' '), '15 ... and the classic builder\'s (the root .dockerignore): the same, no .env, no data/, no docs (SEC1)', bad(cl).join(' ') || cl.length + ' files');
     // the real Dockerfile (FROM scratch, no --chown: no /etc/passwd there), by both builders, and by the classic one with no ignore file
-    const real = fs.readFileSync(path.join(ROOT, 'server', 'Dockerfile'), 'utf8').replace(/^FROM .*$/m, 'FROM scratch').replace(/--chown=\S+ /g, '');
+    // the page's build stage runs npm, which scratch has not: it stands in with index.html as dist/ (the COPY lines as they are)
+    const real = fs.readFileSync(path.join(ROOT, 'server', 'Dockerfile'), 'utf8').replace(/^FROM \$\{NODE_IMAGE\} AS web$/m, 'FROM scratch AS web').replace(/^FROM \$\{NODE_IMAGE\}$/m, 'FROM scratch')
+        .replace(/^RUN .*$/gm, '').replace(/^COPY server\/web\/src\/ \.\/src\/$/m, '$&\nCOPY server/web/index.html ./dist/index.html').replace(/--chown=\S+ /g, '');
     fs.writeFileSync(path.join(ctx, 'server', 'Dockerfile'), real);
-    const wantImg = want('app');
+    const wantImg = want('app', ['server/web/dist/index.html']);
     const r1 = build(path.join(ctx, 'server', 'Dockerfile'), false, 'app', 'the Dockerfile with BuildKit');
-    if (r1) ok(r1.join(' ') === wantImg.join(' '), '15 the image (BuildKit): server/receiver.js, server/lib/*.js, server/cams/**, server/tg/**, shared/rec_format.js, shared/runs.js and shared/cams_pack.js only', bad(r1).join(' ') || r1.length + ' files vs ' + wantImg.length);
+    if (r1) ok(r1.join(' ') === wantImg.join(' '), '15 the image (BuildKit): server/receiver.js, server/lib/*.js, server/cams/**, server/tg/**, shared/rec_format.js, shared/runs.js, shared/cams_pack.js and the page\'s dist/ only', bad(r1).join(' ') || r1.length + ' files vs ' + wantImg.length);
     const r2 = build(path.join(ctx, 'server', 'Dockerfile'), true, 'app', 'the Dockerfile with the classic builder');
     if (r2) ok(r2.join(' ') === wantImg.join(' '), '15 the image (the classic builder, DOCKER_BUILDKIT=0): the same, no .env, no data/ (SEC1)', bad(r2).join(' ') || r2.length + ' files');
     fs.unlinkSync(path.join(ctx, '.dockerignore'));
@@ -1660,7 +1683,7 @@ function checkDocker() {
     const r3 = build(path.join(ctx, 'server', 'Dockerfile'), true, 'app', 'the Dockerfile with no ignore file');
     if (r3) {
         ok(wantImg.every((f) => r3.indexOf(f) >= 0) && !r3.some((f) => /\.env|\/data\/|hud\.js|apps\/|tools\/|Dockerfile|\.md$/.test(f)) &&
-            r3.every((f) => /^app\/(server\/receiver\.js$|server\/lib\/|server\/cams\/|server\/tg\/|shared\/rec_format\.js$|shared\/runs\.js$|shared\/cams_pack\.js$)/.test(f)),
+            r3.every((f) => /^app\/(server\/receiver\.js$|server\/lib\/|server\/cams\/|server\/tg\/|server\/web\/dist\/|shared\/rec_format\.js$|shared\/runs\.js$|shared\/cams_pack\.js$)/.test(f)),
             '15 ... even with no ignore file at all: the Dockerfile itself copies only what runs, never .env, data/ or the docs (SEC1)', r3.filter((f) => !/^app\/(server\/receiver\.js$|server\/lib\/|server\/cams\/|server\/tg\/|shared\/)/.test(f)).join(' '));
     }
 }

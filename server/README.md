@@ -94,6 +94,12 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 **Отключить ключ** (например, продали машину): «Машины и сопряжение» → «Отключить ключ».
 
+**Вид страниц.** С 0.33.0 сайт показывает новый вид («Приборка»): поездки, рекорды, камеры, RaceBox, машины и Telegram
+на телефоне, планшете и ноутбуке. Адреса прежние. Прежний вид — ссылка «Прежний вид» внизу меню (или `?old=1` в адресе):
+сайт запомнит выбор, вернуться — «Новый вид» в шапке (`?old=0`). Если образ собран без страницы, сайт сам показывает
+прежний вид. Страница собирается при `docker compose up -d --build` (первый раз — около минуты и ~400 МБ памяти
+сверх работающих контейнеров); в образ попадает только готовая страница (~1 МБ).
+
 **Резервная копия.** Поездки, отчёты, свои камеры и привязка Telegram — это папка `data/`, пароль и токен бота —
 файл `.env`. Копируйте их, например:
 ```sh
@@ -307,9 +313,11 @@ Never a TLS-1.3-only ("modern") profile: the car's Node 8 has OpenSSL 1.0.2.
 
 ## Security
 
-- The page: Basic auth (put it behind HTTPS only), no script, a strict Content-Security-Policy, nothing cached; its
-  buttons are POSTs checked to come from the page itself (Sec-Fetch-Site / Origin). 20 wrong passwords from one
-  address lock it out for 15 minutes.
+- The page: Basic auth (put it behind HTTPS only), a strict Content-Security-Policy, nothing cached; its buttons are
+  POSTs checked to come from the page itself (Sec-Fetch-Site / Origin). 20 wrong passwords from one address lock it
+  out for 15 minutes. The new look (server/web) runs one script and one style sheet of its own, fonts bundled, nothing
+  from another site (its CSP: script, style, font and fetch from this site only); its data (`/ui/api/*`, GET only) never
+  carries a coordinate but the «на карте» link. The old pages (`?old=1`) have no script at all.
 - The car: a key made on the car, approved by you on /cars with a 6-digit code while you have opened pairing. The
   server stores only the key's SHA-256.
 - Ids from the car must match strict patterns, so a path never leaves `data/`; every value shown is escaped.

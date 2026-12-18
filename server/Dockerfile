@@ -8,7 +8,22 @@
 # runs, the image never holds .env, data/ or the docs. The context is cut down to the same seven by
 # server/Dockerfile.dockerignore (BuildKit) and by the repo root's .dockerignore (the classic builder: DOCKER_BUILDKIT=0,
 # docker-compose v1, a Docker without buildx, which reads only that one).
-FROM node:24-alpine
+# NODE_IMAGE: node:24-alpine on the server; a local build with what is already pulled, e.g.
+#   docker build --pull=false --build-arg NODE_IMAGE=node:22-bookworm-slim -f server/Dockerfile .
+ARG NODE_IMAGE=node:24-alpine
+
+# The owner's web page (server/web: React, Tailwind, shadcn/ui), built here: only its dist/ goes into the image.
+FROM ${NODE_IMAGE} AS web
+WORKDIR /web
+COPY server/web/package.json server/web/package-lock.json ./
+RUN npm ci --no-audit --no-fund --loglevel=error
+COPY server/web/index.html server/web/vite.config.ts server/web/tsconfig.json server/web/components.json ./
+COPY server/web/public/ ./public/
+COPY server/web/src/ ./src/
+# the droplet has 2 GB and no swap, with the other containers running: keep the build's heap small
+RUN NODE_OPTIONS=--max-old-space-size=512 npm run build
+
+FROM ${NODE_IMAGE}
 
 ENV NODE_ENV=production
 WORKDIR /app
@@ -19,6 +34,7 @@ COPY --chown=root:root server/tg/ /app/server/tg/
 COPY --chown=root:root shared/rec_format.js /app/shared/rec_format.js
 COPY --chown=root:root shared/runs.js /app/shared/runs.js
 COPY --chown=root:root shared/cams_pack.js /app/shared/cams_pack.js
+COPY --from=web --chown=root:root /web/dist /app/server/web/dist
 
 # the image's own "node" user (uid 1000); the data folder on the host must belong to it (README: chown -R 1000:1000 data)
 USER node

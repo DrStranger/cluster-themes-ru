@@ -12,6 +12,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Legend, TimeChart, type Axis } from './trip-charts';
 import { GgPicture, TrackLegend, TrackPicture } from './trip-pictures';
+import { RbDownloads, qClass } from './racebox';
 
 function Report({ d }: { d: Trip }) {
   const r = d.report;
@@ -272,6 +273,23 @@ export default function TripPage() {
       )}
 
       <Report d={d} />
+
+      {d.racebox && d.racebox.length > 0 && (
+        <Section title="RaceBox" sub="Сессии RaceBox, сверенные с этой поездкой">
+          {d.racebox.map((x) => (
+            <div key={x.id} className="border-hair flex flex-wrap items-center gap-x-5 gap-y-2 border-b py-3">
+              <Link to={'/racebox/' + x.car + '/' + x.id} className="fig text-[20px] hover:underline">
+                {x.span}
+              </Link>
+              <span className="text-faint font-mono text-[12px]">{x.hz ?? '—'} Гц</span>
+              <span className={qClass(x.q)}>{x.qRu}</span>
+              <span className="ml-auto">
+                <RbDownloads links={x.links} short />
+              </span>
+            </div>
+          ))}
+        </Section>
+      )}
 
       <Section title="Графики" sub="Линия — наибольшее значение за отрезок; наведите или коснитесь, чтобы увидеть от и до.">
         <div>

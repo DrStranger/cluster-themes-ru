@@ -1,19 +1,20 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router';
-import { CarFront, Camera, Route, Send, Trophy } from 'lucide-react';
+import { CarFront, Camera, Route, Send, Timer, Trophy } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AppInfo } from '@/lib/types';
 
 export const AppCtx = createContext<{ app: AppInfo | null; refreshApp: () => void }>({ app: null, refreshApp: () => {} });
 export const useApp = () => useContext(AppCtx);
 
-type Item = { to: string; label: string; icon: typeof Route; end?: boolean; badge?: number; need?: 'cams' | 'reports' };
+type Item = { to: string; label: string; icon: typeof Route; end?: boolean; badge?: number; need?: 'cams' | 'reports' | 'racebox' };
 
 function items(app: AppInfo | null): Item[] {
   const all: Item[] = [
     { to: '/', label: 'Поездки', icon: Route, end: true },
     { to: '/records', label: 'Рекорды', icon: Trophy, need: 'reports' },
     { to: '/cams', label: 'Камеры', icon: Camera, need: 'cams' },
+    { to: '/racebox', label: 'RaceBox', icon: Timer, need: 'racebox' },
     { to: '/tg', label: 'Telegram', icon: Send, need: 'reports' },
     { to: '/cars', label: 'Машины', icon: CarFront, badge: app?.pending || 0 },
   ];
@@ -55,7 +56,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           ))}
         </nav>
         <div className="text-faint px-6 py-5 text-xs">
-          <a href="/" className="hover:text-foreground">
+          <a href="/?old=1" className="hover:text-foreground">
             Прежний вид
           </a>
           {app?.version ? <span className="ml-2 font-mono">{app.version}</span> : null}
@@ -65,7 +66,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* phone and tablet: the brand on top */}
       <header className="bg-background sticky top-0 z-30 flex h-12 items-center border-b px-4 lg:hidden">
         <Brand />
-        <a href="/" className="text-faint ml-auto text-xs">
+        <a href="/?old=1" className="text-faint ml-auto text-xs">
           Прежний вид
         </a>
       </header>
@@ -82,7 +83,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           {nav.map((i) => (
             <NavLink key={i.to} to={i.to} end={i.end} aria-label={i.label}>
               {({ isActive }) => (
-                <span className={cn('relative flex flex-col items-center gap-1 pt-2.5 pb-2 text-[10.5px]', on(i, isActive) ? 'text-white' : 'text-faint')}>
+                <span className={cn('relative flex flex-col items-center gap-1 pt-2.5 pb-2 text-[10px]', on(i, isActive) ? 'text-white' : 'text-faint')}>
                   {on(i, isActive) && <span className="bg-primary absolute top-0 left-1/2 h-[2px] w-6 -translate-x-1/2" />}
                   <i.icon className="size-[20px]" strokeWidth={1.6} />
                   {i.label}

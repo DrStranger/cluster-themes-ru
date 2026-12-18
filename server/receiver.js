@@ -25,7 +25,7 @@ const { Limits } = require('./lib/limits');
 const Ingest = require('./lib/ingest');
 const Pages = require('./lib/pages');
 
-const VERSION = '0.32.0';
+const VERSION = '0.33.0';
 const TRIP_PATH = /^\/t\/([a-z0-9][a-z0-9-]{0,31})\/([A-Za-z0-9][A-Za-z0-9-]{5,63})(\.csv|\.gpx)?$/;
 const LOG_PATH = /^\/cars\/([a-z0-9][a-z0-9-]{0,31})\/logs\/([A-Za-z0-9._-]{1,100})$/;
 const API = {
@@ -208,6 +208,9 @@ async function start(opts) {
             await H.drain(req, cfg.formBodyMax);
             return H.sendHtml(res, 405, ui.page('Нельзя', '<h1>Так нельзя</h1>'), { allow: 'GET' });
         }
+        // the new page on the old pages' paths when it is built (lib/ui_web.js; ?old=1 keeps the old ones)
+        const scr = ctx.uiScreen ? ctx.uiScreen(req, res, url) : null;
+        if (scr) return scr;
         if (p === '/') return ui.list(req, res, url);
         if (p === '/cars') return ui.cars(req, res, url);
         for (const mod of ctx.mods) {

@@ -13,10 +13,12 @@ import CarsPage from '@/pages/cars';
 import RecordsPage from '@/pages/records';
 import TelegramPage from '@/pages/telegram';
 import CamsPage from '@/pages/cams';
+import RaceboxPage from '@/pages/racebox';
 import NotFound from '@/pages/not-found';
 
 // the charts are the heavy part: loaded with the trip page only
 const TripPage = lazy(() => import('@/pages/trip'));
+const RaceboxFilePage = lazy(() => import('@/pages/racebox-file'));
 
 function App() {
   const [app, setApp] = useState<AppInfo | null>(null);
@@ -36,7 +38,7 @@ function App() {
   return (
     <AppCtx.Provider value={{ app, refreshApp }}>
       <TooltipProvider delayDuration={200}>
-        <BrowserRouter basename="/ui">
+        <BrowserRouter>
           <AppShell>
             {!app ? (
               <Loading />
@@ -49,6 +51,8 @@ function App() {
                   <Route path="/records" element={<RecordsPage />} />
                   <Route path="/tg" element={<TelegramPage />} />
                   <Route path="/cams" element={<CamsPage />} />
+                  <Route path="/racebox" element={<RaceboxPage />} />
+                  <Route path="/racebox/:car/:id" element={<RaceboxFilePage />} />
                   <Route path="*" element={<NotFound />} />
                 </Routes>
               </Suspense>

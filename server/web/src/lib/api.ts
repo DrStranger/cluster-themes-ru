@@ -20,6 +20,22 @@ export async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> 
 }
 
 /**
+ * A POST of the page as the old page sends it (a form, or a file as multipart): -> where the answer redirects (the
+ * old page's address with ?m=<code>), as a path and its code.
+ */
+export async function postTo(path: string, body: URLSearchParams | FormData): Promise<{ path: string; m: string | null }> {
+  const r = await fetch(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: body instanceof FormData ? undefined : { 'content-type': 'application/x-www-form-urlencoded' },
+    body: body instanceof FormData ? body : body.toString(),
+  });
+  if (!r.ok) throw new HttpError(r.status);
+  const u = new URL(r.url);
+  return { path: u.pathname, m: u.searchParams.get('m') };
+}
+
+/**
  * A button of the page: the very form the old page posts (/cars/approve, /tg/code, ...), checked by the server as
  * before. The answer redirects to the old page with ?m=<code>; that code is all we take from it.
  */

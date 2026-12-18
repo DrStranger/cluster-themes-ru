@@ -10,8 +10,12 @@
 !shared/rec_format.js
 !shared/runs.js
 !shared/cams_pack.js
+!server/web
 # never the secrets, the data or anything local
 server/.env
 server/.env.*
 server/data
 **/node_modules
+server/web/dist
+server/web/dev
+server/web/*.md

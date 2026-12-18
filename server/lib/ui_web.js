@@ -1,21 +1,28 @@
 'use strict';
 /**
- * ui_web.js - the owner's new web page (server/web: React, Tailwind, shadcn/ui), a receiver module (receiver.js
+ * ui_web.js - the owner's web page (server/web: React, Tailwind, shadcn/ui), a receiver module (receiver.js
  * MODULE_FILES). Behind the same Basic login as the old pages:
  *
- *   /ui/, /ui/<screen>     the page (dist/index.html): one script and one style sheet of its own, nothing from elsewhere
- *   /ui/assets/<file>      its built files (names carry a hash: cached for a year)
+ *   /, /t/<car>/<trip>, /cars, /records, /tg, /cams, /racebox, /racebox/<car>/<id>
+ *                          the page (dist/index.html) when it is built; ?old=1 gives the old pages instead (kept in a
+ *                          cookie until ?old=0), and without dist/ the old pages are all there is. The downloads (.csv,
+ *                          .gpx, .vbo, logs) and every POST stay the old pages' (receiver.js asks screen() first).
+ *   /ui/assets/<file>      its built files (names carry a hash: cached for a year); /ui/<screen> -> /<screen>
  *   /ui/api/app            the frame: version, time zone, which modules there are, pairings waiting
- *   /ui/api/trips?p=N      the trips, newest first; disk use
+ *   /ui/api/trips?p=N      the trips, newest first; disk use; the month; km per day for two weeks
  *   /ui/api/trip?car=&trip=[&more=1]   one trip: its numbers, the charts' columns, the G-G grid, the track (in metres
- *                          from its own corner: no latitude or longitude, only the first point for «на карте»), the report
+ *                          from its own corner: no latitude or longitude, only the first point for «на карте»), the
+ *                          report, the RaceBox files that cover it
  *   /ui/api/thumbs?car=&trips=a,b   the list's little pictures: speed (48 points) and the track's shape (0..100, no coordinates)
  *   /ui/api/cars?m=        pairing and the cars' keys; m: the message after a button, as /cars?m=
  *   /ui/api/records        «Рекорды»;   /ui/api/tg?m=   «Telegram» (both from the reports module, lib/report_web.js)
+ *   /ui/api/cams?m=        «Камеры» (lib/cams_web.js, cams_page.js data(): the old page's words and fields)
+ *   /ui/api/racebox?m=, /ui/api/racebox/file?car=&id=&m=   «RaceBox» (lib/racebox_web.js): the files, one file
  *
- * GET only. The page's buttons post the very forms of the old pages (/cars/*, /tg/*), checked there as before
- * (receiver.js: same origin, form-encoded); the page then reads the message code from where that answer redirects.
- * Without dist/ (not built) /ui/ says how to build it and the old pages go on as they are.
+ * GET only. The page's buttons post the very forms of the old pages (/cars/*, /tg/*, /cams/*, /racebox/*), checked
+ * there as before (receiver.js: same origin; form-encoded, or the RaceBox file as multipart); the page then reads the
+ * message code from where that answer redirects. dist/ is RECV_WEB_DIR, else server/web/dist under NODE_ENV=production
+ * (the image): a checkout's own build never turns the old pages' checks into the new page's.
  */
 const fs = require('fs');
 const path = require('path');
@@ -33,18 +40,61 @@ const TYPES = {
     '.txt': 'text/plain; charset=utf-8'
 };
 const FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const SCREEN_RE = /^\/ui(\/(t\/[a-z0-9][a-z0-9-]{0,31}\/[A-Za-z0-9][A-Za-z0-9-]{5,63}|cars|records|tg|cams)?)?\/?$/;
+// the page's screens: the same paths as the old pages (not their downloads: .csv, .gpx, .vbo)
+const SCREENS = '(t\\/[a-z0-9][a-z0-9-]{0,31}\\/[A-Za-z0-9][A-Za-z0-9-]{5,63}|cars|records|tg|cams|racebox|racebox\\/[a-z0-9][a-z0-9-]{0,31}\\/rb\\d{8}T\\d{6}-[0-9a-f]{6})';
+const ROOT_RE = new RegExp('^\\/(' + SCREENS + ')?$');
+const UI_RE = new RegExp('^\\/ui(\\/(' + SCREENS + ')?)?\\/?$');
+const OLD_COOKIE = 'cc_view';
 const COLS = 600;                       // the charts' columns
 const TRACK_MAX = 3000;                 // the track's points at most
 const COLORS = ['#3b82f6', '#ef4444', '#22c55e', '#f59e0b', '#a855f7', '#14b8a6', '#ec4899', '#64748b'];
 const NOT_CHARTED = new Set(['lat', 'lon', 'gnss_lat', 'gnss_lon']);
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 
+const round = (v, dec) => (isNum(v) ? Math.round(v * Math.pow(10, dec)) / Math.pow(10, dec) : null);
+const decOf = (k) => { const c = F.BY_KEY[k]; return c && isNum(c.dec) ? Math.min(3, c.dec) : (/^g_/.test(k) ? 3 : 2); };
+
+/** A fold's column of one key: { v } when every column's min is its max, else { lo, hi }; brk: the columns a gap starts. */
+function columnOf(fold, key) {
+    const s = fold.get(key);
+    if (!s || !s.n) return null;
+    const d = decOf(key);
+    const lo = [], hi = [], brk = [];
+    let same = true;
+    for (let i = 0; i < fold.w; i++) {
+        lo.push(round(s.lo[i], d));
+        hi.push(round(s.hi[i], d));
+        if (lo[i] !== hi[i]) same = false;
+        if (s.brk[i]) brk.push(i);
+    }
+    return same ? { v: lo, brk } : { lo, hi, brk };
+}
+
+/**
+ * GPS points ([t, lat, lon, ., kmh], as trips.js and racebox.js keep them) as a track in metres from its south-west
+ * corner: the shape, the speed and the time from t0, never where it was; osm: the first point, for «на карте» only.
+ */
+function metresTrack(pts, t0, src) {
+    const tp = (pts || []).filter((p) => Array.isArray(p) && isNum(p[1]) && isNum(p[2]));
+    if (tp.length < 2) return null;
+    let la0 = Infinity, la1 = -Infinity, lo0 = Infinity, lo1 = -Infinity;
+    tp.forEach((p) => { la0 = Math.min(la0, p[1]); la1 = Math.max(la1, p[1]); lo0 = Math.min(lo0, p[2]); lo1 = Math.max(lo1, p[2]); });
+    const kx = 111320 * Math.cos((la0 + la1) / 2 * Math.PI / 180), ky = 110540;
+    const step = Math.max(1, Math.ceil(tp.length / TRACK_MAX));
+    const a = tp[0];
+    return {
+        src: src || null, w: Math.round((lo1 - lo0) * kx), h: Math.round((la1 - la0) * ky),
+        pts: tp.filter((p, i) => i % step === 0 || i === tp.length - 1).map((p) => [Math.round((p[2] - lo0) * kx), Math.round((p[1] - la0) * ky), isNum(p[4]) ? Math.round(p[4]) : null, isNum(p[0]) ? p[0] - t0 : 0]),
+        osm: 'https://www.openstreetmap.org/?mlat=' + a[1].toFixed(6) + '&mlon=' + a[2].toFixed(6) + '#map=15/' + a[1].toFixed(6) + '/' + a[2].toFixed(6)
+    };
+}
+
 function make(ctx) {
     const { cfg, store, keys } = ctx;
-    const dist = path.resolve(ctx.env && ctx.env.RECV_WEB_DIR ? String(ctx.env.RECV_WEB_DIR) : path.join(__dirname, '..', 'web', 'dist'));
-    const built = () => fs.existsSync(path.join(dist, 'index.html'));
-    ctx.uiLink = built();
+    const env = ctx.env || {};
+    const dist = env.RECV_WEB_DIR ? path.resolve(String(env.RECV_WEB_DIR)) : env.NODE_ENV === 'production' ? path.join(__dirname, '..', 'web', 'dist') : null;
+    const built = () => !!dist && fs.existsSync(path.join(dist, 'index.html'));
+    ctx.uiLink = built();          // the old pages' header: «Новый вид» (/?old=0) only when there is one
     const mod = (name) => (ctx.mods || []).find((m) => m.name === name) || null;
     const clock = T.tzClock(cfg.tz);
 
@@ -86,8 +136,6 @@ function make(ctx) {
     /* ---------------- the data ---------------- */
 
     const json = (res, obj) => H.sendJson(res, 200, obj);
-    const round = (v, dec) => (isNum(v) ? Math.round(v * Math.pow(10, dec)) / Math.pow(10, dec) : null);
-    const decOf = (k) => { const c = F.BY_KEY[k]; return c && isNum(c.dec) ? Math.min(3, c.dec) : 2; };
     const unitOf = (k) => { const c = F.BY_KEY[k]; return c ? (PG.UNITS[c.unit] !== undefined ? PG.UNITS[c.unit] : c.unit) : ''; };
     const labelOf = (k) => (F.BY_KEY[k] ? F.BY_KEY[k].ru : k);
 
@@ -102,7 +150,7 @@ function make(ctx) {
     function app(req, res) {
         json(res, {
             version: ctx.version || null, tz: cfg.tz, built: built(),
-            modules: { cams: !!mod('cams'), reports: !!mod('reports') },
+            modules: { cams: !!(mod('cams') && mod('cams').data), reports: !!mod('reports'), racebox: !!mod('racebox') },
             pending: keys.pendingList().length, pairOpen: keys.windowLeft() > 0
         });
     }
@@ -162,20 +210,6 @@ function make(ctx) {
                 Object.keys(sum.gg || {}).forEach((c) => { gg[c] = (gg[c] || 0) + sum.gg[c]; });
             }
         }
-        const series = (key) => {
-            const s = fold.get(key);
-            if (!s || !s.n) return null;
-            const d = decOf(key);
-            const lo = [], hi = [], brk = [];
-            let same = true;
-            for (let i = 0; i < COLS; i++) {
-                lo.push(round(s.lo[i], d));
-                hi.push(round(s.hi[i], d));
-                if (lo[i] !== hi[i]) same = false;
-                if (s.brk[i]) brk.push(i);
-            }
-            return same ? { v: lo, brk } : { lo, hi, brk };
-        };
         const charted = new Set();
         const chart = (title, unit, list, h) => {
             const ser = list.map((x, i) => {
@@ -204,23 +238,17 @@ function make(ctx) {
             }
         });
         const data = {};
-        (more ? rest : Array.from(charted)).forEach((k1) => { const s = series(k1); if (s) data[k1] = s; });
+        (more ? rest : Array.from(charted)).forEach((k1) => { const c = columnOf(fold, k1); if (c) data[k1] = c; });
         if (more) return json(res, { t0, t1, cols: COLS, others: others.filter(Boolean), data });
 
         const off = v.timeKnown ? v.start - t0 : null;
         // the track in metres from its south-west corner: the shape and the speed, never where it was
-        let track = null;
-        const tp = pts.filter((p) => p && isNum(p[1]) && isNum(p[2]));
-        if (tp.length >= 2) {
-            let la0 = Infinity, la1 = -Infinity, lo0 = Infinity, lo1 = -Infinity;
-            tp.forEach((p) => { la0 = Math.min(la0, p[1]); la1 = Math.max(la1, p[1]); lo0 = Math.min(lo0, p[2]); lo1 = Math.max(lo1, p[2]); });
-            const kx = 111320 * Math.cos((la0 + la1) / 2 * Math.PI / 180), ky = 110540;
-            track = {
-                src: usePos ? 'pos' : 'gnss', w: Math.round((lo1 - lo0) * kx), h: Math.round((la1 - la0) * ky),
-                pts: tp.map((p) => [Math.round((p[2] - lo0) * kx), Math.round((p[1] - la0) * ky), isNum(p[4]) ? Math.round(p[4]) : null, p[0] - t0]),
-                bands: S.BANDS.map((b) => [isFinite(b[0]) ? b[0] : null, b[1]]),
-                osm: 'https://www.openstreetmap.org/?mlat=' + tp[0][1].toFixed(6) + '&mlon=' + tp[0][2].toFixed(6) + '#map=15/' + tp[0][1].toFixed(6) + '/' + tp[0][2].toFixed(6)
-            };
+        const track = metresTrack(pts, t0, usePos ? 'pos' : 'gnss');
+        if (track) track.bands = S.BANDS.map((b) => [isFinite(b[0]) ? b[0] : null, b[1]]);
+        const rb = mod('racebox');
+        let racebox = [];
+        if (rb && rb.data) {
+            try { racebox = rb.data.trip(car, tripId); } catch (e) { ctx.log.error('ui_trip_racebox', { msg: String(e && (e.code || e.message) || e) }); }
         }
         const reports = mod('reports');
         let report = null;
@@ -241,7 +269,7 @@ function make(ctx) {
             },
             t0, t1, off, cols: COLS, charts, others: others.filter(Boolean).map((c) => ({ title: c.title, unit: c.unit, n: c.series.length })), data,
             gg: Object.keys(gg).length ? { n: T.GG_N, range: T.GG_RANGE, cells: gg } : null,
-            track, report,
+            track, report, racebox,
             files: { csv: base + '.csv', excel: base + '.csv?excel=1', gpx: track ? base + '.gpx' : null }
         });
     }
@@ -328,6 +356,55 @@ function make(ctx) {
         });
     }
 
+    async function cams(req, res, url) {
+        const c = mod('cams');
+        if (!c || !c.data) return H.sendJson(res, 404, { error: 'no_cams' });
+        return json(res, await c.data.cams(url.searchParams.get('m')));
+    }
+
+    function raceboxList(req, res, url) {
+        const r = mod('racebox');
+        if (!r || !r.data) return H.sendJson(res, 404, { error: 'no_racebox' });
+        return json(res, r.data.list(url.searchParams.get('m')));
+    }
+
+    /** One RaceBox file: its words from racebox_web.js; the charts' columns and the track (in metres) made here. */
+    async function raceboxFile(req, res, url) {
+        const r = mod('racebox');
+        if (!r || !r.data) return H.sendJson(res, 404, { error: 'no_racebox' });
+        const f = await r.data.file(url.searchParams.get('car') || '', url.searchParams.get('id') || '', url.searchParams.get('m'));
+        if (!f) return H.sendJson(res, 404, { error: 'not_found' });
+        const fold = new S.Fold(f.t0, f.t1, COLS);
+        if (f.series) fold.addSeries(f.series);
+        if (f.carSeries) fold.addSeries(f.carSeries);
+        const defs = [
+            { title: 'Скорость', unit: 'км/ч', series: [{ key: 'rb_kmh', label: 'RaceBox' }, { key: 'car_kmh', label: 'Машина (после сверки)' }] },
+            { title: 'Перегрузки RaceBox', unit: 'g', series: [{ key: 'g_long', label: 'Продольные' }, { key: 'g_lat', label: 'Боковые' }] }
+        ];
+        const charts = defs.map((c) => ({ title: c.title, unit: c.unit, h: null, series: c.series.filter((x) => fold.has(x.key)).map((x, i) => Object.assign({ color: COLORS[i], dash: false }, x)) })).filter((c) => c.series.length);
+        const data = {};
+        charts.forEach((c) => c.series.forEach((x) => { const col = columnOf(fold, x.key); if (col) data[x.key] = col; }));
+        const out = Object.assign({}, f, { series: undefined, carSeries: undefined, track: metresTrack(f.track, f.t0, 'racebox'), off: 0, cols: COLS, charts, data });
+        return json(res, out);
+    }
+
+    /**
+     * receiver.js asks this first for a GET of a screen's path: the page when it is built (and the owner has not asked
+     * for the old one), else null and the old page answers. ?old=1 / ?old=0 set and clear the wish in a cookie.
+     */
+    function screen(req, res, url) {
+        if (!built() || !ROOT_RE.test(url.pathname)) return null;
+        const q = url.searchParams.get('old');
+        if (q === '1') {
+            res.setHeader('set-cookie', OLD_COOKIE + '=old; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly');
+            return null;
+        }
+        if (q === '0') res.setHeader('set-cookie', OLD_COOKIE + '=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly');
+        else if (new RegExp('(?:^|;\\s*)' + OLD_COOKIE + '=old(?:;|$)').test(String(req.headers.cookie || ''))) return null;
+        return index(req, res);
+    }
+    ctx.uiScreen = screen;
+
     async function fromReports(res, fn, arg) {
         const r = mod('reports');
         if (!r || !r.data) return H.sendJson(res, 404, { error: 'no_reports' });
@@ -341,7 +418,10 @@ function make(ctx) {
         '/ui/api/thumbs': thumbs,
         '/ui/api/cars': cars,
         '/ui/api/records': (req, res) => fromReports(res, 'records'),
-        '/ui/api/tg': (req, res, url) => fromReports(res, 'tg', url.searchParams.get('m'))
+        '/ui/api/tg': (req, res, url) => fromReports(res, 'tg', url.searchParams.get('m')),
+        '/ui/api/cams': cams,
+        '/ui/api/racebox': raceboxList,
+        '/ui/api/racebox/file': raceboxFile
     };
 
     function page(p) {
@@ -351,8 +431,8 @@ function make(ctx) {
         if (m) return (req, res) => asset(req, res, m[1], 'assets');
         m = /^\/ui\/([^/]+\.(svg|png|ico|webmanifest|txt))$/.exec(p);
         if (m) return (req, res) => asset(req, res, m[1], '');
-        if (p === '/ui') return (req, res) => H.redirect(res, '/ui/');
-        if (SCREEN_RE.test(p)) return index;
+        // the page lives on the old pages' paths now: /ui/<screen> is a bookmark of step A
+        if (UI_RE.test(p)) return (req, res) => (built() ? H.redirect(res, '/' + p.replace(/^\/ui\/?/, '').replace(/\/$/, '')) : index(req, res));
         return null;
     }
 

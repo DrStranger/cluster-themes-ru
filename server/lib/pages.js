@@ -96,7 +96,7 @@ function make(ctx) {
         return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
             '<meta name="robots" content="noindex"><title>' + esc(title) + '</title><style>' + CSS + '</style>' + (extraHead || '') + '</head><body>' +
             '<header><a href="/">Поездки</a>' + (ctx.nav || []).map((n) => '<a href="' + esc(n.href) + '">' + esc(n.label) + '</a>').join('') +
-            '<a href="/cars">Машины и сопряжение</a>' + (ctx.uiLink ? '<a href="/ui/">Новый вид</a>' : '') + '</header><main>' + body + '</main></body></html>';
+            '<a href="/cars">Машины и сопряжение</a>' + (ctx.uiLink ? '<a href="/?old=0">Новый вид</a>' : '') + '</header><main>' + body + '</main></body></html>';
     }
 
     function notFound(res) {

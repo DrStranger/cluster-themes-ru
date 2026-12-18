@@ -9,6 +9,12 @@ licence (10), and merges it into a base kept on your own server (data/cams). Non
 base and the packs made from it are for your own car only: do not publish them. Every pack carries the attribution
 of the sources it holds (its "attr" and "lic" fields), and the page «Камеры» lists them with their licences.
 
+The web page (server/web, built into the image as server/web/dist) bundles, unchanged: React and React DOM, React
+Router, Recharts, Radix UI, lucide-react, class-variance-authority, clsx, tailwind-merge (MIT; lucide-react ISC), the
+shadcn/ui components it copies (MIT) and Tailwind CSS (MIT); the fonts PT Sans, PT Sans Narrow and PT Mono by ParaType
+(SIL Open Font License 1.1), through @fontsource. Their licence texts are in each package (server/web/node_modules,
+after npm ci) and their versions in server/web/package-lock.json.
+
 The checks (tools/cams_check.js) use small trimmed samples of the same sources, downloaded on 16.12.2026, in
 tools/fixtures/cams/; tools/fixtures/cams/SOURCES.md gives each file's address, date and how it was cut.
 

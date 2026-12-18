@@ -4,7 +4,7 @@ export type AppInfo = {
   version: string | null;
   tz: string;
   built: boolean;
-  modules: { cams: boolean; reports: boolean };
+  modules: { cams: boolean; reports: boolean; racebox: boolean };
   pending: number;
   pairOpen: boolean;
 };
@@ -121,6 +121,7 @@ export type Trip = {
   gg: { n: number; range: number; cells: Record<string, number> } | null;
   track: Track | null;
   report: Report | null;
+  racebox: RbHit[];
   files: { csv: string; excel: string; gpx: string | null };
 };
 
@@ -167,4 +168,91 @@ export type Tg = {
   burned?: boolean;
   blocked?: boolean;
   sent?: { at: number | null; kind: 'test' | 'trip'; ok: boolean; why: string | null }[];
+};
+
+export type Msg = { code: string; tone: string; text: string } | null;
+export type Line = { tone: string; text: string };
+
+export type Cams = {
+  message: Msg;
+  lines: Line[];
+  attention: { text: string; held?: { source: string; cc: string; held: string } }[];
+  files: string[];
+  dups: Line | null;
+  footer: string[];
+  countries: {
+    cc: string;
+    ru: string;
+    mode: string;
+    mobile: boolean;
+    fetch: boolean;
+    total: number;
+    hidden: number;
+    types: { fixed: number; red_light: number; average_section: number; mobile_zone: number; zone: number };
+    sources: string;
+    fresh: string;
+    legal: string;
+    legalRu: string;
+    note: string;
+  }[];
+  sources: { id: string; ru: string; lic: string; link: string; file: boolean; last: string; count: number; merged: number; added: number; on: boolean }[];
+  marks: {
+    id: string;
+    when: string;
+    kind: string;
+    kindRu: string;
+    kmh: number | null;
+    lat: number;
+    lon: number;
+    near: string;
+    accept: null | { hide: true } | { kinds: { k: string; ru: string }[]; t: string; p: string; v: string; d: string; c: string };
+  }[];
+  marksTotal: number;
+  manual: { id: string; type: string; typeRu: string; unofficial: boolean; maxspeed: number; dir: string; cc: string; ccRu: string; note: string; lat: number; lon: number }[];
+  manualTotal: number;
+  hidden: { mark: string; typeRu: string; maxspeed: number; ccRu: string; lat: number; lon: number }[];
+  packs: { set: string; serial: number | null; count: number | null; size: string; built: string }[];
+  choices: { types: { k: string; ru: string }[]; modes: { mo: string; ru: string }[]; countries: { cc: string; ru: string }[] };
+};
+
+export type RbLinks = { to: string; openlap: string; vbo: string; src?: string };
+export type RbHit = { car: string; id: string; span: string; hz: number | null; q: string; qRu: string; links: RbLinks };
+
+export type RbList = {
+  message: Msg;
+  cars: string[];
+  uploadMb: number;
+  ready: boolean;
+  nodir: boolean;
+  files: { car: string; id: string; span: string; t0: number; dur: string; hz: number | null; name: string; matching: boolean; trips: { q: string; qRu: string }[]; links: RbLinks }[];
+};
+
+export type RbFile = {
+  car: string;
+  id: string;
+  message: Msg;
+  span: string;
+  name: string;
+  kind: string;
+  mb: string;
+  from: string;
+  to: string;
+  dur: string;
+  n: number;
+  hz: string;
+  stats: { gaps: number; max_kmh: number | null; km: number | null; g_lat: number | null; g_brake: number | null; g_acc: number | null; sats: number | null };
+  warnings: string[];
+  match: {
+    state: 'none' | 'empty' | 'ok';
+    stale: boolean;
+    rows: { trip: string; tripThere: boolean; start: string; q: string; qRu: string; why: string | null; lag: string; drift: string; fit: string; speedo: string }[];
+  };
+  links: RbLinks;
+  t0: number;
+  t1: number;
+  off: number;
+  cols: number;
+  charts: Chart[];
+  data: Record<string, Column>;
+  track: Track | null;
 };
