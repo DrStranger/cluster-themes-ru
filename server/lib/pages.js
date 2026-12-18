@@ -74,6 +74,17 @@ function ranges(list) {
     return list.slice(0, 5).map((r) => (r[0] === r[1] ? String(r[0]) : r[0] + '–' + r[1])).join(', ') + (list.length > 5 ? ', …' : '');
 }
 
+/** The messages of /cars after a button (?m=), shared with the new page (lib/ui_web.js). */
+const MSG = {
+    open: 'Сопряжение открыто на 10 минут.',
+    expired: 'Сопряжение закрылось: 10 минут прошли.',
+    closed: 'Сопряжение закрыто.',
+    approved: 'Машина подключена. Сопряжение закрыто.',
+    rejected: 'Запрос отклонён.',
+    revoked: 'Ключ отключён: машина с ним больше ничего не отправит.',
+    gone: 'Этого запроса уже нет: код истёк или уже принят.'
+};
+
 function make(ctx) {
     const { cfg, store, keys } = ctx;
     const clock = T.tzClock(cfg.tz);
@@ -85,7 +96,7 @@ function make(ctx) {
         return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
             '<meta name="robots" content="noindex"><title>' + esc(title) + '</title><style>' + CSS + '</style>' + (extraHead || '') + '</head><body>' +
             '<header><a href="/">Поездки</a>' + (ctx.nav || []).map((n) => '<a href="' + esc(n.href) + '">' + esc(n.label) + '</a>').join('') +
-            '<a href="/cars">Машины и сопряжение</a></header><main>' + body + '</main></body></html>';
+            '<a href="/cars">Машины и сопряжение</a>' + (ctx.uiLink ? '<a href="/ui/">Новый вид</a>' : '') + '</header><main>' + body + '</main></body></html>';
     }
 
     function notFound(res) {
@@ -277,15 +288,6 @@ function make(ctx) {
 
     /* ---------------- /cars ---------------- */
 
-    const MSG = {
-        open: 'Сопряжение открыто на 10 минут.',
-        expired: 'Сопряжение закрылось: 10 минут прошли.',
-        closed: 'Сопряжение закрыто.',
-        approved: 'Машина подключена. Сопряжение закрыто.',
-        rejected: 'Запрос отклонён.',
-        revoked: 'Ключ отключён: машина с ним больше ничего не отправит.',
-        gone: 'Этого запроса уже нет: код истёк или уже принят.'
-    };
 
     async function cars(req, res, url) {
         const pend = keys.pendingList();
@@ -371,4 +373,4 @@ function make(ctx) {
     return { list, trip, csv, gpx, cars, action, logFile, notFound, page };
 }
 
-module.exports = { make, esc, bytes, dur, plural, ranges, UNITS, CHARTS };
+module.exports = { make, esc, bytes, dur, plural, ranges, UNITS, CHARTS, MSG };

@@ -38,7 +38,7 @@ const ACTIONS = new Set(['open', 'close', 'approve', 'reject', 'revoke']);
 
 /**
  * The receiver's modules (server/CONTRACT, base B1): the camera base (lib/cams_web.js) and the trip reports with
- * Telegram (lib/report_web.js). Each file, when it is there, exports make(ctx) -> (a Promise of) a spec:
+ * Telegram (lib/report_web.js), and the new web page under /ui/ (lib/ui_web.js, server/web). Each file, when it is there, exports make(ctx) -> (a Promise of) a spec:
  *   name        'cams' | 'reports'
  *   api         { '/api/v1/...': { GET | POST: (req, res, ip) => Promise } }   the car's routes (Bearer: ctx.api.authCar)
  *   page(p)     -> handler(req, res, url) | null                               GET pages behind the owner's Basic auth
@@ -46,10 +46,11 @@ const ACTIONS = new Set(['open', 'close', 'approve', 'reject', 'revoke']);
  *                                                                              form-encoded, at most formBodyMax bytes
  *   nav         [{ href, label }]                                              links in the page header
  *   tripBox(car, trip, view) -> Promise of HTML for the trip page ('' for none; a throw is logged, the page still shows)
+ *   data        { trip, records, tg }: the same as data for the new page (reports only; lib/ui_web.js reads it)
  *   start(), close() -> Promise                                                after listening / before stopping
  * A file that is not there is skipped (a worktree that builds one of them); one that is there and throws stops the start.
  */
-const MODULE_FILES = ['lib/cams_web.js', 'lib/report_web.js'];
+const MODULE_FILES = ['lib/cams_web.js', 'lib/report_web.js', 'lib/ui_web.js'];
 
 async function loadModules(ctx) {
     for (const f of MODULE_FILES) {
@@ -88,7 +89,7 @@ async function start(opts) {
     const keys = await new Keys(cfg, store, log).load();
     const limiter = new A.Limiter(cfg);
     const limits = new Limits(cfg);
-    const ctx = { cfg, log, store, keys, limiter, limits, env: o.env || process.env, mods: [], nav: [] };
+    const ctx = { cfg, log, store, keys, limiter, limits, env: o.env || process.env, mods: [], nav: [], version: VERSION };
     const api = Ingest.make(ctx);
     const ui = Pages.make(ctx);
     ctx.api = api;

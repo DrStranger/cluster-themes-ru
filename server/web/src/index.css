@@ -1,0 +1,182 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource/pt-sans/cyrillic-400.css";
+@import "@fontsource/pt-sans/latin-400.css";
+@import "@fontsource/pt-sans/cyrillic-700.css";
+@import "@fontsource/pt-sans/latin-700.css";
+@import "@fontsource/pt-sans-narrow/cyrillic-400.css";
+@import "@fontsource/pt-sans-narrow/latin-400.css";
+@import "@fontsource/pt-sans-narrow/cyrillic-700.css";
+@import "@fontsource/pt-sans-narrow/latin-700.css";
+@import "@fontsource/pt-mono/cyrillic-400.css";
+@import "@fontsource/pt-mono/latin-400.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Cat Clusters, «Приборка»: the page reads like the car's own centre screen at night. Matte black, white figures in
+ * a narrow face, hairlines instead of boxes, one blue for what matters (the car page's blue), amber for warnings. No
+ * gradients, no glow, no glass: the numbers carry the page.
+ */
+:root {
+  --radius: 0.25rem;
+  --background: #0b0c0e;
+  --foreground: #e8eaed;
+  --card: #0b0c0e;
+  --card-foreground: #e8eaed;
+  --popover: #121417;
+  --popover-foreground: #e8eaed;
+  --primary: #2f7bff;
+  --primary-foreground: #ffffff;
+  --secondary: #16181b;
+  --secondary-foreground: #e8eaed;
+  --muted: #16181b;
+  --muted-foreground: #8b9098;
+  --faint: #5d636b;
+  --accent: #15171a;
+  --accent-foreground: #ffffff;
+  --destructive: #ff5a4e;
+  --border: #1d2024;
+  --hair: #16181b;
+  --input: #2a2e33;
+  --ring: #2f7bff;
+  --warn: #f0a830;
+  --ok: #3ddc84;
+  --chart-grid: #1a1d21;
+}
+
+@theme inline {
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-hair: var(--hair);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-warn: var(--warn);
+  --color-ok: var(--ok);
+  --color-chart-grid: var(--chart-grid);
+  --font-sans: "PT Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-narrow: "PT Sans Narrow", "PT Sans", ui-sans-serif, sans-serif;
+  --font-mono: "PT Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/60;
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+    color-scheme: dark;
+    background: var(--background);
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    min-height: 100dvh;
+    font-feature-settings: "tnum" 1, "lnum" 1;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--primary) 45%, transparent);
+  }
+}
+
+@layer components {
+  /* the label over a figure: small spaced capitals, as the cluster writes them */
+  .label {
+    font-size: 10.5px;
+    line-height: 1;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  /* a figure: the narrow face, white, tabular */
+  .fig {
+    font-family: var(--font-narrow);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums lining-nums;
+    color: #fff;
+    line-height: 0.9;
+  }
+  .fig .u,
+  .u {
+    font-family: var(--font-sans);
+    font-weight: 400;
+    font-size: 13px;
+    color: var(--faint);
+    margin-left: 0.35em;
+    letter-spacing: 0;
+  }
+  /* a tag: an outlined word in capitals (blue: news, amber: a warning) */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 9.5px;
+    line-height: 1;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    padding: 3px 5px;
+    border: 1px solid currentColor;
+    color: var(--primary);
+    white-space: nowrap;
+  }
+  .tag-warn {
+    color: var(--warn);
+  }
+  .tag-ok {
+    color: var(--ok);
+  }
+  .tag-dim {
+    color: var(--muted-foreground);
+  }
+  /* a block of the page: a hairline above, its label in the corner */
+  .block {
+    border-top: 1px solid var(--border);
+    padding-top: 18px;
+  }
+  .rise {
+    animation: rise 0.35s ease-out both;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}

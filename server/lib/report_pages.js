@@ -55,7 +55,8 @@ function make(o) {
 
     /* ---------------- the trip page's box ---------------- */
 
-    async function tgLine(rep) {
+    /** The Telegram line of a report, plain text (the trip page escapes it; the new page's JSON carries it as is). */
+    async function tgText(rep) {
         const q = rep.queued;
         if (!q || typeof q.id !== 'string') {
             return 'Сообщение в Telegram: не отправлялось' + (SKIP_RU[rep.tg_skip] ? ' (' + SKIP_RU[rep.tg_skip] + ')' : '') + '.';
@@ -65,10 +66,11 @@ function make(o) {
         let s = null;
         for (let i = list.length - 1; i >= 0; i--) if (list[i] && list[i].id === q.id) { s = list[i]; break; }
         if (s && s.ok === true && isNum(s.at)) return 'Сообщение в Telegram: отправлено ' + text.hm(s.at) + '.';
-        if (s && s.ok === false) return 'Сообщение в Telegram: не отправлено (' + esc(FAIL_RU[s.code] || 'ошибка') + ').';
+        if (s && s.ok === false) return 'Сообщение в Telegram: не отправлено (' + (FAIL_RU[s.code] || 'ошибка') + ').';
         if (await rs.inQueue(q.id)) return 'Сообщение в Telegram: ждёт отправки.';
         return 'Сообщение в Telegram: передано мосту ' + (isNum(q.at) ? text.hm(q.at) : '') + '.';
     }
+    const tgLine = async (rep) => esc(await tgText(rep));
 
     async function tripBox(car, trip, view) {
         const rep = await rs.readReport(car, trip);
@@ -239,7 +241,106 @@ function make(o) {
         H.sendHtml(res, 200, ui.page('Telegram', b, refresh));
     }
 
-    return { tripBox, records, tg };
+    /* ---------------- the same, as data for the new page (lib/ui_web.js) ---------------- */
+
+    /** A run as data: the numbers and the words the tables show. */
+    function runData(car, r, rec) {
+        return {
+            kind: r.kind, label: X.KIND_RU[r.kind] || r.kind, t_s: isNum(r.t_s) ? r.t_s : null, at: isNum(r.at) ? r.at : (isNum(r.sort) ? r.sort : null),
+            trip: typeof r.trip === 'string' ? r.trip : null, tripThere: typeof r.trip === 'string' ? store.index.has(car + '/' + r.trip) : false,
+            gear: [isNum(r.gear_start) && r.gear_start >= 1 && r.gear_start <= 10 ? r.gear_start : null, isNum(r.gear_end) && r.gear_end >= 1 && r.gear_end <= 10 ? r.gear_end : null],
+            ambient_c: isNum(r.ambient_c) ? r.ambient_c : null, oil_c: isNum(r.oil_c) ? r.oil_c : null,
+            mode: [r.drive_mode, r.program].filter((x) => typeof x === 'string' && x).join(' / ') || null,
+            max_g: isNum(r.max_g_long) ? r.max_g_long : null, car: r.source === 'car', inexact: r.quality !== 'ok', record: !!rec
+        };
+    }
+
+    /** The «Отчёт» box as data: state none (not yet: the last segment or waitH hours), computing, or ok. */
+    async function tripData(car, trip, view) {
+        const rep = await rs.readReport(car, trip);
+        const ready = o.readiness(view, cfg.now(), o.waitH);
+        if (!rep || rep.v !== 1) return { state: ready ? 'computing' : 'wait', waitH: o.waitH };
+        const runs = Array.isArray(rep.runs) ? rep.runs : [];
+        const bestOk = {};
+        ['0-100', '80-120'].forEach((k) => { bestOk[k] = C.bestRun(runs, k, true); });
+        const ty = rep.tyres || {};
+        const W = ['fl', 'fr', 'rl', 'rr'];
+        const anyTyre = ['start', 'end', 'med'].some((k) => ty[k] && W.some((w) => isNum(ty[k][w])));
+        const pick = (obj) => (obj ? W.reduce((a, w) => { a[w] = isNum(obj[w]) ? obj[w] : null; return a; }, {}) : null);
+        return {
+            state: 'ok',
+            stale: !o.sameSegs(rep.basis, o.basisOf(view)) ? 'segs' : !o.sameBasis(rep.basis, o.basisOf(view)) ? 'rules' : null,
+            partial: rep.complete === 'partial',
+            warnings: (rep.warnings || []).map((w) => X.warnText(w)),
+            runs: runs.slice(0, 30).map((r) => runData(car, r, (rep.records || []).indexOf(r.kind) >= 0 && bestOk[r.kind] === r)),
+            runsMore: Math.max(0, runs.length - 30),
+            notes: { inexact: runs.some((r) => r.quality !== 'ok'), car: runs.some((r) => r.source === 'car') },
+            tyres: anyTyre ? { start: pick(ty.start), med: pick(ty.med), end: pick(ty.end), delta: pick(ty.delta) } : null,
+            tg: await tgText(rep)
+        };
+    }
+
+    async function recordsData() {
+        const cars = await rs.cars();
+        const out = [];
+        for (const car of cars) {
+            const rec = await rs.readRecords(car);
+            if (!rec || rec.v !== 1) continue;
+            const top = rec.top || {};
+            const list = (k) => (Array.isArray(top[k]) ? top[k] : []).map((r) => runData(car, r, false));
+            const at = (x) => (x ? { v: isNum(x.v) ? x.v : null, trip: x.trip || null, tripThere: typeof x.trip === 'string' && store.index.has(car + '/' + x.trip), at: isNum(x.at) ? x.at : null } : null);
+            const ix = await rs.index(car);
+            const W = ['fl', 'fr', 'rl', 'rr'];
+            const pick = (obj) => (obj ? W.reduce((a, w) => { a[w] = isNum(obj[w]) ? obj[w] : null; return a; }, {}) : null);
+            out.push({
+                car,
+                top: { '0-100': list('0-100'), '80-120': list('80-120') },
+                last: (Array.isArray(rec.last) ? rec.last : []).map((r) => runData(car, r, false)),
+                other: {
+                    max_kmh: at(rec.max_kmh), g_lat: at(rec.g_lat),
+                    g_brake: rec.g_brake ? Object.assign(at(rec.g_brake), { v: isNum(rec.g_brake.v) ? Math.abs(rec.g_brake.v) : null }) : null,
+                    longest: rec.longest ? { v: isNum(rec.longest.dist_km) ? rec.longest.dist_km : null, trip: rec.longest.trip || null, tripThere: typeof rec.longest.trip === 'string' && store.index.has(car + '/' + rec.longest.trip), at: isNum(rec.longest.at) ? rec.longest.at : null } : null
+                },
+                tyres: (await rs.tyres(car)).slice(-5).reverse().map((h) => {
+                    const e = ix.trips[h.trip] || {};
+                    return { trip: h.trip, tripThere: store.index.has(car + '/' + h.trip), at: isNum(e.start) ? e.start : (isNum(h.sort) ? h.sort : null), med: pick(h.med), delta: pick(h.delta) };
+                })
+            });
+        }
+        return { cars: out, empty: EMPTY, carNote: CAR_NOTE };
+    }
+
+    /** «Telegram» as data; m: the message code after a button (as /tg?m=). */
+    async function tgData(m) {
+        const now = cfg.now();
+        const st = await rs.readTgStatus();
+        const out = { message: Object.prototype.hasOwnProperty.call(MSG, m) ? MSG[m] : null, dirOk: !!o.dirsOk().tg, nodir: MSG.nodir, on: !!(st && st.on === true) };
+        if (!out.on) {
+            out.why = st && st.why === 'bad_token' ? 'bad_token' : 'off';
+            return out;
+        }
+        out.stale = !isNum(st.at) || now - st.at > PULSE_STALE_MS ? { since: isNum(st.at) ? st.at : null } : null;
+        out.connecting = !out.stale && st.why === 'connecting';
+        out.bot = typeof st.bot === 'string' && /^[A-Za-z0-9_]{3,64}$/.test(st.bot) ? st.bot : null;
+        const chat = await rs.readTgChat();
+        const bound = chat && chat.chat_id !== null && chat.chat_id !== undefined;
+        out.bound = bound ? { tail: String(Math.abs(Number(chat.chat_id)) || '').slice(-4), since: isNum(chat.bound_at) ? chat.bound_at : null } : null;
+        if (!bound) {
+            const c = o.code();
+            const burned = !!(c && isNum(st.burned_n) && st.burned_n === c.n);
+            out.code = c && !burned ? { code: c.code, left_min: Math.max(1, Math.ceil((c.exp - now) / 60000)), link: out.bot ? 'https://t.me/' + encodeURIComponent(out.bot) + '?start=' + c.code : null } : null;
+            out.burned = burned;
+        }
+        out.blocked = st.last_err === 'blocked';
+        const sent = await rs.readTgSent();
+        out.sent = (sent && Array.isArray(sent.sent) ? sent.sent.slice(-5).reverse() : []).filter((x) => x && typeof x === 'object').map((x) => ({
+            at: isNum(x.at) ? x.at : null, kind: typeof x.id === 'string' && x.id.indexOf('test-') === 0 ? 'test' : 'trip', ok: x.ok === true,
+            why: x.ok === true ? null : (FAIL_RU[x.code] || 'ошибка')
+        }));
+        return out;
+    }
+
+    return { tripBox, records, tg, data: { trip: tripData, records: recordsData, tg: tgData } };
 }
 
 module.exports = { make, SKIP_RU, FAIL_RU, MSG, PULSE_STALE_MS, EMPTY, CAR_NOTE };

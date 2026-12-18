@@ -11,3 +11,5 @@ __pycache__/
 # the trip recorder's receiver on a server: its secrets and its trips
 server/.env
 server/data/
+server/data-dev/
+server/web/node_modules/

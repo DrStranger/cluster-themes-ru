@@ -279,3 +279,24 @@ the records, `/tg` Telegram. Its POSTs (`/cars/open`, `close`, `approve`, `rejec
 `unbind`, `test`) must come from the page itself: `Sec-Fetch-Site: same-origin`, or an `Origin` naming this host,
 else 403; a module's form is `application/x-www-form-urlencoded` of at most 4096 bytes. The merged CSV's header is `utc_ms,time,mono_ms,fresh,` then every format-1 column in order, then
 later columns sorted by name; `fresh` is re-numbered for that header.
+
+### The new web page (`/ui/`, same Basic auth)
+
+The page in `server/web` (React, Tailwind, shadcn/ui), built into `server/web/dist` and served by `lib/ui_web.js`:
+`/ui/` and its screens (`/ui/t/<car>/<trip>`, `/ui/cars`, `/ui/records`, `/ui/tg`, `/ui/cams`) answer `index.html`
+with its own CSP (scripts, fonts and `fetch` from this site only, no inline script, never framed);
+`/ui/assets/<file>` are its hashed files, cached for a year. Without `dist/` `/ui/` answers 503 saying how to build it
+and the old pages above go on unchanged (their header gets a «Новый вид» link only when `dist/` is there).
+
+It reads JSON, GET only (`RECV_WEB_DIR` moves `dist/` elsewhere):
+
+| Path | What |
+|---|---|
+| `/ui/api/app` | version, `RECV_TZ`, which modules there are, pairings waiting |
+| `/ui/api/trips?p=N` | the trips page by page, newest first; disk use; the month; km per day for 14 days |
+| `/ui/api/trip?car=&trip=[&more=1]` | one trip: its figures, the charts' 600 columns, G-G, the report, the track in metres from its own corner (the only coordinates: the first point in the «на карте» link); `more=1`: the other sensors' charts |
+| `/ui/api/thumbs?car=&trips=a,b` | the list's pictures, up to 50 trips: 48 speeds and the track's shape in 0..100 (no coordinates) |
+| `/ui/api/cars?m=`, `/ui/api/tg?m=` | pairing and keys; Telegram; `m`: the message code a button's redirect carries |
+| `/ui/api/records` | the records |
+
+Its buttons post the very forms above (same checks); the page reads the `m` code from where the answer redirects.

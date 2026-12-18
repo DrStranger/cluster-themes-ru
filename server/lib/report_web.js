@@ -438,6 +438,7 @@ async function make(ctx) {
         actions: { prefix: '/tg/', names: ['code', 'unbind', 'test'], run: (req, res, name) => action(req, res, name) },
         nav: [{ href: '/records', label: 'Рекорды' }, { href: '/tg', label: 'Telegram' }],
         tripBox: (car, trip, view) => pages.tripBox(car, trip, view),
+        data: pages.data,               // the same as data for the new page (lib/ui_web.js)
         async start() { schedule(firstMs); },
         async close() {
             closed = true;
