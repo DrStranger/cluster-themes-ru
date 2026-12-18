@@ -12,6 +12,9 @@ previews.js inflates them.
     uv run -q --with pillow python -I tools/previews.py panel 8078
     uv run -q --with pillow python -I tools/previews.py hud 8078
     uv run -q --with pillow python -I tools/previews.py hud@480x240 8078
+    # only the layouts named (ids, comma-separated): only their pictures are shot and written, the rest stay as they are
+    python3 -I tools/previews.py hud 8078 auto
+    python3 -I tools/previews.py hud@480x240 8078 auto
 
 hud@480x240 (docs/F_SERIES_HUD.md 13): the F-series HUD of an F40 (480x240): the same HUD engine and h_ settings, with
 the bench's HUD at 480x240 (BENCH_HUD=480x240, or the tool switches it with POST /api/bench/hud and back afterwards).
@@ -21,7 +24,9 @@ fitted), saved as hud/previews/<name>@480x240.json: big and small cut round the 
 The hud target checks the bench's HUD is 800x480 the same way.
 
 The target picks the engine's settings (c_ for the cluster, h_ for the HUD: c_hudLayout, h_hudLayout, ...) and the
-bench page's view (?view=<target>). The bench's settings are put back afterwards. The raw shots are kept in
+bench page's view (?view=<target>). The bench's settings are put back afterwards. A layout that shows next to nothing
+with the common values gets its own (STATE): the HUD's Auto (0.34.0) shows its oil row at 45 C, else its card would be
+an empty picture. The raw shots are kept in
 ../design/previews-src/cat_clusters/<target>/ (PREVIEWS_RAW=<folder> puts them elsewhere).
 """
 import base64
@@ -51,6 +56,9 @@ SIGNALS = {'rpm': 4200, 'speed': 98, 'gear': 3, 'oil': 95, 'coolant': 90, 'boost
            'fuelL': 38, 'range': 310, 'ambient': 18, 'tyreP': 2.4, 'tyreT': 30, 'gLat': 0.42, 'gLong': -0.3,
            # a made-up song for the Vector layouts' music panel (the bench feeds it as the head unit's now playing)
            'mediaTitle': 'Demo Song', 'mediaArtist': 'Artist Name', 'mediaElapsed': 83, 'mediaTotal': 250}
+# a layout's own values over SIGNALS, where the common ones show nothing of it: Auto (0.34.0) draws its cold-oil row (the
+# oil can, the bar, the figure) only under 80 C; one light row, so its picture stays small (the package's size)
+STATE = {'auto': {'oil': 45, 'coolant': 60}}
 # picture sizes in device px (the page is drawn at logical px and scaled about 1.165 on the car's screen)
 SIZES = {
     'panel': {'src': (1920, 720), 'crop': (0, 0, 1920, 720), 'big': (888, 333), 'small': (280, 105)},
@@ -115,13 +123,19 @@ def pack(img, size):
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in PREFIX:
-        raise SystemExit('usage: previews.py <%s> <bench port>' % '|'.join(sorted(PREFIX)))
+    if len(sys.argv) not in (3, 4) or sys.argv[1] not in PREFIX:
+        raise SystemExit('usage: previews.py <%s> <bench port> [layout,layout,...]' % '|'.join(sorted(PREFIX)))
     target, port = sys.argv[1], int(sys.argv[2])
     p, engine, suffix = PREFIX[target], ENGINE[target], SUFFIX.get(target, '')
     spec = json.load(open(os.path.join(ROOT, 'apps', APP, 'app.json')))
     sz = SIZES[target]
     layouts = [o[0] for o in next(s for s in spec['settings'] if s['key'] == p + 'hudLayout')['options'] if o[0] not in SKIP]
+    if len(sys.argv) == 4:           # only these (the others' pictures are not shot and not rewritten)
+        only = [x for x in sys.argv[3].split(',') if x]
+        unknown = [x for x in only if x not in layouts]
+        if not only or unknown:
+            raise SystemExit('not a layout of %s: %s' % (target, ', '.join(unknown) or '(none named)'))
+        layouts = [x for x in layouts if x in only]
     data = os.path.join(ROOT, 'bench', '.data', APP, 'settings.json')
     saved = json.load(open(data)) if os.path.exists(data) else {}
     defaults = {s['key']: s.get('default') for s in spec['settings']}
@@ -145,6 +159,7 @@ def main():
     was = hud_size(port, HUD_SIZE[target]) if target in HUD_SIZE else None
     try:
         for name in layouts:
+            post(port, '/signals', {'mode': 'manual', 'values': dict(SIGNALS, **STATE.get(name, {}))})
             post(port, '/setting', {'key': p + 'hudLayout', 'value': name})
             time.sleep(4)
             png = os.path.join(raw, name + '.png')

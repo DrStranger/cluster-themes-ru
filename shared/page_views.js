@@ -576,33 +576,43 @@ const gmeter = {
     hint: () => '',
     draw(p, cv, v, bottom) {
         const src = (p.E.cluster && p.E.cluster.hud) || (p.E.hud && p.E.hud.hud);
-        const g = src && src.gState ? src.gState() : null, lw = 820;
+        const g = src && src.gState ? src.gState() : null, lw = 820, hw = (lw - 12) / 2;
         let y = 56;
-        const chipRow = (text, key, fmt) => {
+        // 0.34.0: Track's G-ball (the cluster's own c_gBall): in SPORT / always / never, and a note on what happens now
+        const ce = p.E.cluster && p.E.cluster.hud && p.item(p.E.cluster, 'gBall') ? p.E.cluster : null;
+        if (ce) {
+            const cur = p.get(ce, 'gBall');
+            p.glass(cv, X, y, lw, 68, false);
+            p.tx(cv, L('G-ball'), X + 20, y + 42, 24, C.text, { maxW: 210 });
+            p.chips(cv, X + 240, y + 8, [['sport', L('in SPORT')], ['always', L('always')], ['never', L('never')]].map((o) => (
+                { text: o[1], on: o[0] === cur, run: () => p.set(ce, 'gBall', o[0]), key: 'opt:gBall:' + o[0] })), { gap: 8 });
+            y = p.note(cv, X, 150, gBallNote(p, ce), lw, { lines: 2 }) - 14;
+        }
+        // the scale and the trail: a list each, side by side (room for the G-ball's row)
+        const pickOf = (key, text, fmt) => {
             const s = p.sitem(key);
             if (!s) return;
-            p.glass(cv, X, y, lw, 68, false);
-            p.tx(cv, text, X + 20, y + 42, 24, C.text, { maxW: 170 });
-            const cur = p.sget(key);
-            p.chips(cv, X + 200, y + 8, (s.options || []).map((o) => ({ text: fmt(o[0]), on: o[0] === cur, run: () => p.sset(key, o[0]), key: 'opt:' + key + ':' + o[0] })), { gap: 8 });
-            y += 76;
+            const cur = p.sget(key), at = key === 'gRange' ? X : X + hw + 12;
+            p.pickRow(cv, at, y, hw, text, fmt(cur), () => p.pick({ title: text, options: (s.options || []).map((o) => [o[0], fmt(o[0])]), value: cur,
+                set: (x) => p.sset(key, x) }), 'set:' + key);
         };
-        chipRow(L('Scale'), 'gRange', (x) => PT.num(x, 1) + ' g');
-        chipRow(L('Trail'), 'gTrail', (x) => (x ? L('{0} s', x) : L('off')));
-        const hw = (lw - 12) / 2, lat = p.sget('gFlipLat') === true, lon = p.sget('gFlipLong') === true;
+        pickOf('gRange', L('Scale'), (x) => PT.num(x, 1) + ' g');
+        pickOf('gTrail', L('Trail'), (x) => (x ? L('{0} s', x) : L('off')));
+        y += 72;
+        const lat = p.sget('gFlipLat') === true, lon = p.sget('gFlipLong') === true;
         p.toggleRow(cv, X, y, hw, L('Swap left and right'), lat, () => p.sset('gFlipLat', !lat), 'set:gFlipLat');
-        y = p.toggleRow(cv, X + hw + 12, y, hw, L('Braking on top'), lon, () => p.sset('gFlipLong', !lon), 'set:gFlipLong') + 8;
+        y = p.toggleRow(cv, X + hw + 12, y, hw, L('Braking on top'), lon, () => p.sset('gFlipLong', !lon), 'set:gFlipLong');
         // the bests this drive (the car's left / right: gFlipLat turns its sign round)
         // (Reset in the card's top right: the five figures get the whole width, "Торможение" needs it)
-        p.glass(cv, X, y, lw, 170, false);
+        p.glass(cv, X, y, lw, 150, false);
         p.label(cv, X + 20, y + 36, L('BEST OF THIS DRIVE, g'), lw - 240);
         const b = g ? g.best : null;
         const cols = [[L('Left'), b && (lat ? b.right : b.left)], [L('Right'), b && (lat ? b.left : b.right)], [L('Accel'), b && b.accel], [L('Braking'), b && b.brake], [L('Peak'), b && b.total]];
         const pitch = (lw - 40) / cols.length;
         cols.forEach((c, i) => {
             const x = X + 20 + i * pitch;
-            p.tx(cv, c[1] > 0 ? PT.num(c[1], 2) : '--', x, y + 116, 28, i === 4 ? '#ffffff' : C.text, { font: 'bold', maxW: pitch - 12 });
-            p.tx(cv, c[0], x, y + 148, 20, C.dim, { maxW: pitch - 12 });
+            p.tx(cv, c[1] > 0 ? PT.num(c[1], 2) : '--', x, y + 98, 28, i === 4 ? '#ffffff' : C.text, { font: 'bold', maxW: pitch - 12 });
+            p.tx(cv, c[0], x, y + 130, 20, C.dim, { maxW: pitch - 12 });
         });
         p.button(cv, X + lw - 16 - 180, y + 10, 180, 56, L('Reset'), () => { p.live.forEach((e) => { if (e.hud.resetG) e.hud.resetG(); }); p.kick(); }, 'g:reset');
         // right: the meter as the layout draws it, live
@@ -613,6 +623,23 @@ const gmeter = {
         p.tx(cv, now, cx, cy + r + 40, 24, g && g.live ? C.text : C.dim, { align: 'center', font: 'bold', maxW: rw });
     },
 };
+/**
+ * 0.34.0: the G-ball's note (the cluster's engine, hud.js gBallState()): the first that holds of never, always out of
+ * Track, always, SPORT's theme not Track, a mode the car sends that we don't know, no mode from the car yet, SPORT now,
+ * else the mode now (COMFORT, also for one not known; ECO PRO) and what SPORT will do.
+ */
+function gBallNote(p, ce) {
+    const st = ce.hud.gBallState ? ce.hud.gBallState() : null;
+    if (!st) return '';
+    if (st.set === 'never') return L('Track as before: music or the trip.');
+    if (st.set === 'always' && st.theme !== 'track') return L('The ball is only in the Track theme. Now: {0}.', p.themeName(ce, st.theme || 'off'));
+    if (st.set === 'always') return L('The ball is in Track always, instead of music and the trip.');
+    if (st.sportTheme !== 'track') return L('In SPORT your theme is {0}: the ball is only in Track.', p.themeName(ce, st.sportTheme || 'off'));
+    if (!st.seen && st.raw) return L('The car sends a drive mode we do not know. If there is no ball in SPORT, pick "always".');
+    if (!st.seen) return L('The car has not said its drive mode yet. If there is no ball in SPORT, pick "always".');
+    if (st.mode === 'sport') return L('SPORT now: the ball is in Track instead of music and the trip.');
+    return L('{0} now. The ball shows in Track in SPORT; if not, pick "always".', st.mode === 'eco' ? 'ECO PRO' : 'COMFORT');
+}
 /** The page's copy of the G-meter shader (shaders.js gmeter): bezel, rings, envelope, trail, dot. */
 function gPreview(p, cv, cx, cy, r, g) {
     const max = g.max, step = max > 1.2 ? 0.5 : 0.25, k = (r - 6) / max;
@@ -867,8 +894,11 @@ function tiles(p) {
     if (p.sget('warnBoost') > 0) w.push(L('boost {0}', warnText(p, 'warnBoost', p.sget('warnBoost'))));
     w.push(L('cut-off {0}', PT.int(p.sget('redline'))));
     out.push({ id: 'alerts', icon: 'alert', title: L('Warnings and lights'), value: w.join(' · '), run: () => p.open({ v: 'alerts' }) });
-    const tr = p.sget('gTrail');
-    out.push({ id: 'gmeter', icon: 'gmeter', title: L('G-meter'), value: L('range {0} g', PT.num(p.sget('gRange'), 1)) + ' · ' + (tr ? L('trail {0} s', tr) : L('no trail')), run: () => p.open({ v: 'gmeter' }) });
+    const tr = p.sget('gTrail'), gb = c && p.item(c, 'gBall') ? p.get(c, 'gBall') : null;
+    // 0.34.0: with the cluster's engine the G-ball's choice first (the trail is in the view)
+    const range = L('range {0} g', PT.num(p.sget('gRange'), 1));
+    const gval = gb ? [gb === 'always' ? L('ball always') : gb === 'never' ? L('no ball') : L('ball in SPORT'), range].join(' · ') : range + ' · ' + (tr ? L('trail {0} s', tr) : L('no trail'));
+    out.push({ id: 'gmeter', icon: 'gmeter', title: L('G-meter'), value: gval, run: () => p.open({ v: 'gmeter' }) });
     out.push({ id: 'car', icon: 'car', title: L('Car and units'), value: [p.sget('units') === 'us' ? L('mph') : L('km/h'), L('tank {0} L', p.sget('tankLitres'))].join(' · '), run: () => p.open({ v: 'car' }) });
     out.push({ id: 'demo', icon: 'play', title: L('Demo'), value: L('a drive and BMW warnings, while parked'), run: () => p.open({ v: 'demo' }) });
     return out;

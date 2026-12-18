@@ -905,14 +905,17 @@ The format of `bench/scenarios/<id>.json`, where `<id>` matches `/^[a-z0-9_]+$/`
   "nav": "off" | "turn" | "roundabout" | "lanes" | "then" | "uturn" | "woc" | "woc_roundabout",          // optional
   "map": true | false,                           // optional
   "alert": "off" | "amber" | "red" | "both",     // optional
-  "woc": { "<status field>": "<string>" | <number>, ... } }   // optional (0.32): laid over the fake Maps on cluster's
+  "woc": { "<status field>": "<string>" | <number>, ... },  // optional (0.32): laid over the fake Maps on cluster's
                                                  // status (bench/fake-waze.js reads <dir>/extra.json); absent: none
+  "cam": "<preset>" }                            // optional (0.33): a speed camera, one of bench/run-app.js CAM_PRESETS
+                                                 // (a-z _, e.g. "point_a"); absent: none
 ```
 
 The server reads the folder at start and on each `GET /api/scenarios`. A file that fails the schema is skipped, with a
 log error. Exactly one file has `default: true`.
 
-These are the seven files exactly (the seventh, `map_lost`, came with 0.32's «Карта»):
+These are the ten files exactly (the seventh, `map_lost`, came with 0.32's «Карта»; the eighth, `cams`, came with 0.33's speed
+cameras; the ninth, `gball`, with 0.34's G-ball; the tenth, `hud_route`, with 0.34's smart HUD):
 
 ```json
 {"id":"pictures","title":"Как на картинках","hint":"Те же цифры, что на картинках тем: 3-я передача, 98 км/ч, 4200 об/мин","order":1,"default":true,
@@ -953,6 +956,23 @@ These are the seven files exactly (the seventh, `map_lost`, came with 0.32's «�
  "signals":{"rpm":750,"speed":0,"gear":0,"oil":90,"coolant":90,"boost":0,"torque":25,"fuelL":38,"range":310,"ambient":18,"tyreP":2.3,"tyreT":20,"gLat":0,"gLong":0,"program":""},
  "drive":"comfort","nav":"off","map":false,"alert":"off",
  "woc":{"cluster":1,"hud":1,"hud_state":"idle","hud_why":"stream_lost","hud_reason":"Stream lost: the stream arrives with nothing decoded since 00:00:00","reason":"Stream lost"}}
+```
+```json
+{"id":"cams","title":"Камера","hint":"Камера скорости впереди: 60, едем 64 — янтарь (BENCH_FAKE_CAM point_a)","order":8,
+ "signals":{"speed":64,"rpm":2100,"gear":5,"oil":96,"coolant":90,"boost":0.2,"torque":120,"gLat":0,"gLong":0,"program":""},
+ "cam":"point_a"}
+```
+```json
+{"id":"gball","title":"Шар перегрузок","hint":"SPORT: шар вместо музыки, поворот каждые 3,5 с; «Comfort» вернёт музыку","order":9,
+ "signals":{"speed":{"wave":"sine","min":60,"max":90,"period":8000},"rpm":{"wave":"sine","min":3000,"max":5000,"period":8000},"gear":3,"oil":100,"coolant":92,"boost":0.8,"torque":300,"fuelL":40,"range":320,"ambient":15,"tyreP":2.5,"tyreT":35,
+   "gLat":{"wave":"sine","min":-0.85,"max":0.85,"period":7000},"gLong":{"wave":"sine","min":-0.7,"max":0.4,"period":7000,"phase":0.25},"program":"S"},
+ "drive":"sport","music":true,"nav":"off","map":false,"alert":"off"}
+```
+```json
+{"id":"hud_route","title":"Без маршрута","hint":"«Карта на HUD: только с маршрутом», маршрута нет: на HUD раскладка Cat Clusters; мотор холодный — «Авто» покажет масло","order":10,
+ "signals":{"rpm":800,"speed":0,"gear":0,"oil":45,"coolant":60,"boost":0,"torque":30,"fuelL":38,"range":310,"ambient":12,"tyreP":2.3,"tyreT":12,"gLat":0,"gLong":0,"program":""},
+ "drive":"comfort","music":false,"nav":"off","map":false,"alert":"off",
+ "woc":{"cluster":0,"hud":1,"hud_map_when":"route","hud_state":"off","hud_why":"no_route","hud_card":"no_map","hud_cam":"absent"}}
 ```
 
 **What the UI says** (B).

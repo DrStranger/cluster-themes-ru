@@ -39,6 +39,11 @@
  *   7. Words: every hud_why and restart code in Russian and English; the card's C.6.1 order row by row (patchd's status
  *      held or from a peek); no phrase of three words or more of Maps on cluster's own, Russian or English, case and
  *      punctuation aside (MAPS_APP_DIR: its locales; skipped without).
+ *   8. (0.34, CONTRACT-034 §C.10 MH1-MH11) «Карта на HUD», Maps on cluster 0.19's hud_map_when: the exact bytes of
+ *      woc.hudWhen() to the render alone, none to patchd; nothing without the render's socket, from a render without the
+ *      field, for the value it shows already, for a value it does not take; nothing at all in 30 min of a status coming
+ *      and going without a press; «спрошенное» shown 3 s at most; after a CarPlay restart's done with no route: noRoute,
+ *      not «не вернулась»; the card's line for no_route (green); the three new hud_why codes in both languages.
  */
 const fs = require('fs');
 const os = require('os');
@@ -120,7 +125,7 @@ class FakeRender {
             hud_x: 0, hud_y: 0, hud_width_asked: 0, hud_x_asked: 0, hud_y_asked: 0, hud_keep_shown: 0, hud_turn_card: 1, hud_card: 'on', hide_bmw_guidance: 0 };
         this.reset();
     }
-    reset() { this.st = Object.assign({}, this.base); this.connects = []; this.closes = []; this.live = 0; this.maxLive = 0; this.owner = null; this.busyAll = false; this.lines = []; this.data = ''; this.busyData = ''; this.socks = []; this.quiet = false; }
+    reset() { this.st = Object.assign({}, this.base); this.connects = []; this.closes = []; this.live = 0; this.maxLive = 0; this.owner = null; this.busyAll = false; this.lines = []; this.data = ''; this.busyData = ''; this.socks = []; this.quiet = false; this.holdHudMap = false; }
     start() {
         try { fs.unlinkSync(SOCK.ctl); } catch (e) { /* none */ }
         this.srv = net.createServer((c) => {
@@ -162,6 +167,8 @@ class FakeRender {
         }
         if (m.cmd === 'turn_card' && typeof m.hud === 'string') s.hud_turn_card = n(m.hud);
         if (m.cmd === 'guide') s.hide_bmw_guidance = m.hide;
+        // 0.34 (Maps on cluster 0.19): the HUD map always or only with a route, kept by the render (unless a check holds it)
+        if (m.cmd === 'hud_map' && (m.when === 'always' || m.when === 'route') && !this.holdHudMap) s.hud_map_when = m.when;
         this.push();
     }
     line() { return JSON.stringify(Object.assign({ ev: 'status' }, this.st)) + '\n'; }
@@ -1217,10 +1224,137 @@ function licence() {
     ok(enTheirs.size > 50 && !en.length, T + ': none of our ' + enMine.length + ' English strings is one of Maps on cluster\'s English (' + enTheirs.size + ') of 3 words or more', J(en));
 }
 
+/* ---------------- 8. «Карта на HUD» (0.34, Maps on cluster 0.19) ---------------- */
+async function smartHud() {
+    const T = '8 «Карта на HUD»';
+    const ROUTE = '{"cmd":"hud_map","when":"route"}\n', ALWAYS = '{"cmd":"hud_map","when":"always"}\n';
+    // MH1: the bytes, the render alone; MH9: the asked value shown until the status has it, 3 s at most
+    R.reset(); P.reset();
+    R.st.hud_map_when = 'always';
+    let wc = await link();
+    let r0 = R.data.length, p0 = P.data.length;
+    const a = wc.hudWhen('route');
+    await pass(700, 100);
+    const got1 = [R.data.slice(r0), P.data.slice(p0), wc.shown('hud_map_when')];
+    r0 = R.data.length; p0 = P.data.length;
+    const b = wc.hudWhen('always');
+    await pass(700, 100);
+    const got2 = [R.data.slice(r0), P.data.slice(p0), wc.shown('hud_map_when')];
+    ok(a === true && b === true && got1[0] === ROUTE && got2[0] === ALWAYS && got1[1] === '' && got2[1] === '' && got1[2] === 'route' && got2[2] === 'always',
+        T + ' MH1: «Только с маршрутом» ' + J(ROUTE) + ', «Всегда» ' + J(ALWAYS) + ' to the render alone, not a byte to patchd; the status then says it', J([a, b, got1, got2]));
+    R.holdHudMap = true;
+    r0 = R.data.length;
+    wc.hudWhen('route');
+    const at0 = wc.shown('hud_map_when');
+    await pass(2500, 250);
+    const at25 = wc.shown('hud_map_when');
+    await pass(700, 100);
+    const at32 = wc.shown('hud_map_when');
+    ok(R.data.slice(r0) === ROUTE && at0 === 'route' && at25 === 'route' && at32 === 'always', T + ' MH9: the value asked shown until the status has it, 3 s at most, then the status\'s', J([at0, at25, at32]));
+    R.holdHudMap = false;
+    // MH4: the value the status shows already; MH5: values the render does not take
+    r0 = R.data.length; p0 = P.data.length;
+    const same = wc.hudWhen('always');
+    const odd = [wc.hudWhen('x'), wc.hudWhen(1), wc.hudWhen(null), wc.hudWhen('ROUTE'), wc.hudWhen()];
+    await pass(500, 100);
+    ok(same === false && R.data.length === r0 && P.data.length === p0, T + ' MH4: the value the status shows already: nothing sent', J([same, R.data.slice(r0)]));
+    ok(odd.every((x) => x === false) && R.data.length === r0 && P.data.length === p0, T + ' MH5: hudWhen(\'x\'), (1), (null), (\'ROUTE\'), (): false, nothing sent', J(odd));
+    // MH3: a render without the field (0.18 and older)
+    delete R.st.hud_map_when; R.push();
+    await pass(500, 100);
+    r0 = R.data.length;
+    const old = [wc.hudWhen('route'), wc.hudWhen('always')];
+    await pass(500, 100);
+    ok(old.every((x) => x === false) && R.data.length === r0, T + ' MH3: a render without hud_map_when (0.18): nothing sent', J(old));
+    wc.close();
+    await pass(1200, 200);
+    // MH2: the render's socket not ours (the old app's page holds it; «Карта» not on top), while waze.js's file says the
+    // field: nothing, false
+    const fileSays = { st: Waze._statusOf(Object.assign({}, R.base, { hud_map_when: 'always' })), stAt: mono() };
+    const mh2 = [];
+    for (const how of ['busy', 'not on top']) {
+        R.reset(); P.reset();
+        R.st.hud_map_when = 'always';
+        R.busyAll = how === 'busy';
+        const lines = [];
+        wc = new WocCtl({ log: { info: (x) => lines.push(x), warn: (x) => lines.push(x), error: (x) => lines.push(x) }, waze: () => fileSays, hub: null,
+            motion: { demo: () => false, stage: () => 'P', gear: () => 0 } });
+        wc.want({ ctl: how === 'busy', patch: true, view: true });
+        await pass(800, 100);
+        fileSays.stAt = mono();
+        const r = [wc.shown('hud_map_when'), wc.can('render').ok, wc.hudWhen('route'), wc.hudWhen('always')];
+        await pass(500, 100);
+        mh2.push([how, r, R.data.length, R.busyData.length, P.data.length]);
+        wc.close();
+        await pass(1200, 200);
+    }
+    ok(mh2.every((x) => x[1][0] === 'always' && x[1][1] === false && x[1][2] === false && x[1][3] === false && x[2] === 0 && x[3] === 0 && x[4] === 0),
+        T + ' MH2: the render\'s socket not ours (busy; «Карта» not on top), its file saying the field: false, not a byte to either socket', J(mh2));
+    // MH8: a CarPlay restart done, and no route (the HUD map only with one): noRoute, not «не вернулась»
+    R.reset(); P.reset();
+    Object.assign(R.st, { hud: 1, hud_state: 'off', hud_why: 'no_route', hud_map_when: 'route', hud_card: 'no_map', hud_cam: 'absent' });
+    wc = await link();
+    wc.rs = { phase: 'done', at: mono(), mine: true };
+    wc._watchBack();
+    await pass(2500, 250);
+    const ph1 = wc.rs && wc.rs.phase;
+    await pass(62000, 2000);
+    const ph2 = wc.rs && wc.rs.phase;
+    ok(ph1 === 'noRoute' && ph2 === 'noRoute' && wc.lines.some((l) => /no route after the CarPlay restart/.test(l)) && !wc.lines.some((l) => /did not come back/.test(l)),
+        T + ' MH8: after the restart\'s done, the status no_route: phase noRoute within 3 s, still noRoute after 60 s (not notBack)', J([ph1, ph2]));
+    // ... and a route then: the map back within the minute is «Карта вернулась»
+    wc.rs = { phase: 'done', at: mono(), mine: true };
+    wc._watchBack();
+    await pass(2500, 250);
+    R.set({ hud_why: '', hud_state: 'showing' });
+    await pass(2500, 250);
+    ok(wc.rs && wc.rs.phase === 'back', T + ' MH8: noRoute, then a route and the map within the minute: «Карта вернулась»', J(wc.rs));
+    wc.close();
+    await pass(1200, 200);
+    // MH6: 30 min of the status coming and going (no_route, route_soon, '', stream_lost) with «Карта» open: nothing sent
+    R.reset(); P.reset();
+    Object.assign(R.st, { hud_map_when: 'route', hud_why: 'no_route' });
+    const w = await world(T + ' MH6', { render: { hud_map_when: 'route', hud_why: 'no_route' } });
+    try {
+        await openMap(w);
+        const rl = R.lines.length, pl = P.lines.length;
+        const seq = ['no_route', 'route_soon', '', 'stream_lost', 'route_wait', 'shared'];
+        for (let i = 0; i < 180; i++) { R.set({ hud_why: seq[i % seq.length] }); await pass(10000, 5000); }
+        const sent = R.lines.slice(rl).concat(P.lines.slice(pl));
+        ok(!sent.length, T + ' MH6: 30 min of hud_why coming and going with «Карта» open, no press: not a byte to either socket', J(sent.slice(0, 4)));
+    } finally { done(w); }
+    // MH10: the card's line (C.5): no route on the HUD, green; with the map in the theme, after the theme's words
+    i18n.forceLanguage('ru');
+    const card = (o) => {
+        const c = new WocCtl({ log: { info() {}, warn() {}, error() {} }, waze: () => null });
+        c.files = { at: Infinity, reading: false, marker: null, installed: true };
+        c.ctl.sock = { write() { return true; }, end() {}, destroy() {} }; c.ctl.owner = true; c.ctl.st = Waze._statusOf(o); c.ctl.stAt = mono();
+        const p = { woc: c, E: { cluster: { id: 'cluster', hud: { activeName: 'track' } } }, themeName: (e, v) => (v === 'track' ? 'Track' : v), mapInfo: () => ({ ok: true, text: '' }) };
+        const ln = PM.cardLine(p);
+        c.close();
+        return ln;
+    };
+    const base = { state: 'idle', target: 'map', hosted: 1, reason: '', cluster: 0, hud: 1, hud_state: 'off', hud_map_when: 'route' };
+    const c1 = card(Object.assign({}, base, { hud_why: 'no_route' }));
+    const c2 = card(Object.assign({}, base, { hud_why: 'route_wait' }));
+    const c3 = card(Object.assign({}, base, { hud_why: 'route_soon' }));
+    const c4 = card(Object.assign({}, base, { state: 'showing', cluster: 1, hud_why: 'no_route' }));
+    ok(c1.text === 'на HUD: нет маршрута, карта будет с маршрутом' && c1.tone === 'green' && c2.text === 'на HUD: проверяем, есть ли маршрут (до минуты)' && c2.tone === 'green' &&
+        c3.text === 'на HUD: маршрут есть, карта сейчас будет' && c3.tone === 'green' && c4.text === 'в теме Track · на HUD: нет маршрута, карта будет с маршрутом' && c4.tone === 'green',
+        T + ' MH10: the card: the cluster off and no route «на HUD: нет маршрута, карта будет с маршрутом» (and the other two codes), green; in the theme «в теме Track · на HUD: …»', J([c1, c2, c3, c4]));
+    // MH11: the three new hud_why codes, Russian and English
+    const codes = { no_route: ['нет маршрута, карта будет с маршрутом', 'no route, the map comes with one'], route_wait: ['проверяем, есть ли маршрут (до минуты)', 'checking for a route (a minute at most)'],
+        route_soon: ['маршрут есть, карта сейчас будет', 'a route runs, the map is coming'] };
+    const bad = Object.keys(codes).filter((k) => { i18n.forceLanguage('ru'); const ru = PT.hudWhy(k); i18n.forceLanguage('en'); const en = PT.hudWhy(k); return ru !== codes[k][0] || en !== codes[k][1]; });
+    ok(!bad.length, T + ' MH11: hud_why no_route, route_wait, route_soon in Russian and English, our own words', bad.join(' '));
+    i18n.forceLanguage('en');
+}
+
 /* ---------------- the whole run ---------------- */
 async function main() {
     await R.start(); await P.start();
-    const steps = [['1', statusFile], ['2', ctlSocket], ['3', patchSocket], ['4', pairs], ['5', rules], ['5s', speedSamples], ['6', restart], ['7', words], ['7c', cardOrder], ['7l', licence]];
+    const steps = [['1', statusFile], ['2', ctlSocket], ['3', patchSocket], ['4', pairs], ['5', rules], ['5s', speedSamples], ['6', restart], ['7', words], ['7c', cardOrder], ['7l', licence],
+        ['8', smartHud]];
     for (const st of steps) {
         if (ONLY && ONLY.indexOf(st[0]) < 0) continue;
         try { await st[1](); } catch (e) { ok(false, 'step ' + st[0] + ' ran', e && e.stack ? e.stack.split('\n').slice(0, 4).join(' | ') : String(e)); }
@@ -1228,6 +1362,10 @@ async function main() {
     // over the whole run: never what Cat Clusters must not send
     const never = EVERY.filter((x) => /"cmd":"(aa-[a-z-]+|capture-[a-z]+|profile[a-z-]*|logs)"/.test(x[1]) || /systemctl/.test(x[1]) || /"profile"\s*:/.test(x[1]));
     ok(never.length === 0, 'the whole run (' + EVERY.length + ' lines): no aa-*, capture-*, profile*, logs or systemctl to either', J(never.slice(0, 5)));
+    // MH7 (0.34): «Карта на HUD» is the render's alone: patchd never sees hud_map, its lines stay the 0.32 list (C.4.1)
+    const pd = EVERY.filter((x) => x[0] === 'patchd'), c41 = /"cmd":"(cluster|hud|hud-size|hud-pos|hud-keep-shown|apply|revert|reboot|carplay-restart|status)"/;
+    ok(!pd.some((x) => /hud_map/.test(x[1])) && pd.every((x) => c41.test(x[1])), 'the whole run MH7: patchd got ' + pd.length + ' lines, each of C.4.1 0.32\'s list, never hud_map',
+        J(pd.filter((x) => /hud_map/.test(x[1]) || !c41.test(x[1])).slice(0, 4)));
     ok(!ERRORS.length, 'no error logged by the page, the engines or the map link', ERRORS.slice(0, 6).join(' | '));
     await R.stop(); await P.stop();
     const dt = HRTIME(T0);

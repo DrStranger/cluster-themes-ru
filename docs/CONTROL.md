@@ -1,4 +1,4 @@
-# Talking to Maps on cluster (Cat Clusters 0.32 «Карта», 0.33 «Камеры»)
+# Talking to Maps on cluster (Cat Clusters 0.32 «Карта», 0.33 «Камеры», 0.34 «Карта на HUD»)
 
 Maps on cluster (waze-on-cluster) is a separate app with its own licence (GPL). Cat Clusters (MIT) works with it
 only through the sockets and files it offers: no code, comment, text or picture of it is in this repo. What follows
@@ -27,8 +27,13 @@ owner each change, and a render that stops closes the socket. Otherwise it is wa
 From the render's status line we keep (waze.js `_mapOf`; strings cut short, numbers and 0/1 checked, anything else
 dropped): `cluster`, `hud`, `hud_width_pct` (in effect), `hud_max_pct`, `hud_x`, `hud_y` (in effect),
 `hud_width_asked`, `hud_x_asked`, `hud_y_asked` (the settings), `hud_keep_shown`, `hud_turn_card`, `hud_card`,
-`hud_why`, `hud_others`, `hide_bmw_guidance`; and, only when the line has `mirror` (a render that can copy CarPlay's
-screen into the theme's window), `source` and the `mirror*` fields.
+`hud_why`, `hud_others`, `hide_bmw_guidance`; `hud_cam` (Maps on cluster 0.18 and newer: its word on the speed camera
+under its HUD arrow, §6; null without the field), `hud_map_when` (0.19 and newer: `always`, or `route` for the HUD map only
+while a navigation guides, §5a; `''` without the field); and, only when the line has `mirror` (a render that can copy
+CarPlay's screen into the theme's window), `source` and the `mirror*` fields. With `hud_map_when` `route` and the HUD map
+on, `hud_why` has three more codes, none of them a fault: `no_route` (no route: nothing of the render's on the HUD),
+`route_wait` (the render does not know yet whether a route runs, a minute at most after it starts: nothing on the HUD
+either) and `route_soon` (a route runs: the map comes in 3 s).
 
 ## 2. What Cat Clusters sends
 
@@ -46,6 +51,7 @@ To the render (`ctl.sock`), the values as strings except `guide`'s `hide`, as th
 | Over BMW's windows | `{"cmd":"hud","hud_keep_shown":"1"}` |
 | The turn arrow on the HUD | `{"cmd":"turn_card","hud":"1"}` |
 | Hide BMW's turn arrow | `{"cmd":"guide","hide":1}` |
+| Карта на HUD: Всегда / Только с маршрутом (0.34; Maps on cluster 0.19) | `{"cmd":"hud_map","when":"always"}` / `{"cmd":"hud_map","when":"route"}` |
 | The theme's window: the phone's map / a copy of CarPlay | `{"cmd":"mirror","mode":"off"}` / `{"cmd":"mirror","mode":"carplay"}` |
 | Crop | `{"cmd":"mirror","crop":"map"}` / `"map_cards"` / `"full"` |
 | Larger, smaller, no zoom | `{"cmd":"mirror","zoom":"+1"}` / `"-1"` / `"0"` |
@@ -110,6 +116,9 @@ drops either connection.
 `busy` null and `restart.state` not `restarting`.
 
 - **A pair**: `ctl.sock` ours, `patch.sock` held, `ps.own_settings === false`. **The render alone**: `ctl.sock` ours.
+  «Карта на HUD» (0.34) is the render's alone, as the HUD's turn arrow: the row is there only while the render's status
+  has `hud_map_when` (Maps on cluster 0.19 and newer), and a press sends its line only when the status says the other
+  value (the asked value is shown until a status has it, 3 s at most). Nothing goes to patchd for it, ever.
 - **Включить карту**: idle, no `ps.pending` and no `M`, `ps.conflict` not starting with `built in` or `not supported`,
   and the patch is not in place (`original`, `unknown`, `error`), or out of date (`patched` with a `mode` other than
   `avb`, a non-null `safe`, or `mapurl` `outdated`; the button then says «Обновить карту»), or `removed: "user"`, or
@@ -175,6 +184,36 @@ or a call is on. Its fork's `patch/PATCH.md` ("Activation") has the command's ow
   at most. The log has `map: carplay-restart asked (lever P|unknown, 0 km/h)` and a line for each answer, never a
   position.
 
+## 5a. HUD map only with a route (Maps on cluster 0.19)
+
+Maps on cluster 0.19 keeps a setting of its own, `hud_map_when`: `always` (the default, the HUD map whenever the HUD is
+on, as up to 0.18) or `route` (the HUD map only while a navigation guides). Cat Clusters sets it from «Карта» › «Карта
+на HUD» with the one line of §2 and reads it back from the status (§1).
+
+**What the render promises with `route`** (its side, in our words): without a route nothing of its own is on the HUD,
+neither the map nor its card (the turn arrow and the camera's plate under it live only on its HUD map); the status says
+`no_route`, or `route_wait` while it cannot tell yet. When a route starts the status says `route_soon` for at least 3 s
+before the map comes, and the status file is written at once when this changes. When the route ends the map stays
+30 s, and then goes before the status says `no_route`. A camera never brings the map: only the route does.
+
+**What Cat Clusters does** (`shared/hud_auto.js`, `hud.js` `_wocHeld` / `_wocCheck`): `smart` is the render's fresh status
+with `hud_map_when` `route` and `hud` 1; `free` is `smart` with `hud_why` `no_route` or `route_wait`. While `smart` and not
+`free`, the HUD engine draws nothing at all, whatever layout is picked; otherwise it draws as before. It hears the status
+from the cluster engine's `waze.js` at once (`onHud`, the file read once a second) and every second from its claim timer;
+the layers go in the call that hears it, and every rebuild reads the status first (the HUD's own switch turned on mid-route
+draws nothing). So at a route's start the layout goes within about 1.1 s of the status, and the map comes at 3 s: the glass
+shows only BMW's own speed and sign in between (about 2-3 s, and the HUD's target may be let go for a moment then). At a
+route's end the map goes first, then the status says `no_route`, then the layout is built again (1-3 s). A map lost while
+the route runs (`stream_lost`, `frozen`, a slot taken …) is not free: the HUD stays BMW's own and «Вернуть карту на HUD»
+brings the map back (the main screen says the map's reason then, not «HUD: карта»). The HUD engine's own switch off or the
+layout «Нет» leaves the HUD to BMW, as before. «Авто» is a HUD layout like any other (picked by «Поставить «Авто»» or
+anywhere else). The speed camera follows the same rule: under the render's arrow while its map is up, in our layout's
+directions window without a route, and on the cluster only while our engine has stepped aside and the map is not up yet, or
+is lost; never a second client on the HUD. Without a route `hud_cam` normally says `absent` or `stale`: Cat Clusters writes
+a camera into `hud_extras.json` only while the render draws it (§6), so that is no fault.
+
+With Maps on cluster 0.18 or older there is no `hud_map_when`: no row, no stepping aside, everything as in 0.33.
+
 ## 6. `hud_extras.json` v1 (from Cat Clusters 0.33 and woc 0.18)
 
 Cat Clusters 0.33 writes `/dev/shm/cat-clusters/hud_extras.json` for Maps on cluster 0.18 to draw the speed camera in a
@@ -208,7 +247,7 @@ With `cam` `""` every `cam_*` is written empty or 0 and the tone `n`. At most 51
   folder: nothing written, and the camera goes to our own HUD layout at once; a failed write moves it there at once when
   the last good file holds no camera (a camera's first write), else once that file is older than its `ttl_ms`
   (`down()`), so a write that fails in the middle of a camera and works on the next 250 ms tick moves nothing. Without our layout the page says «папка занята другим приложением» or «не могу записать файл для
-  «Карт на приборах»» in amber; with it, «в макете …». The file goes through `.<pid>.tmp` in
+  «Карт на приборах»» in amber; with it, «в раскладке …». The file goes through `.<pid>.tmp` in
   that folder, chmod 0644, a rename. At most once in 500 ms; while a camera shows, written again every 1000 ms (a new
   `t_mono`); the camera gone: one write with `cam` `""`, then nothing. Removed at the exit and with «Камеры:
   предупреждать» off. Written only while Maps on cluster draws the camera (its route below); otherwise `cam` `""`.
@@ -224,7 +263,13 @@ With `cam` `""` every `cam_*` is written empty or 0 and the tone `n`. At most 51
   `hud_why` `""` or `shared`, `hud_cam` there and not `no_room`, and the file written), else our own HUD layout in its
   directions window, else nowhere (the page says why). A file that cannot be written is tried again with each write of a
   camera; Maps on cluster takes the camera back once it is written. Never a new HUD client for a camera. Where both
-  change, up to 1.5 s with no plate or with two (the status comes once a second).
+  change, up to 1.5 s with no plate or with two (the status comes once a second). With «Карта на HUD: Только с
+  маршрутом» (§5a) the render draws it only while its map is up: at `no_route` and `route_wait` our layout does (its
+  directions window), at `route_soon` (the seconds before the map), while the map is lost on a route, and with `hud_cam`
+  `no_room` nobody does on the HUD (our engine has stepped aside: `wocHeld`; the page says it grey for the seconds before
+  the map, amber for a lost map and for no room); the camera is on the cluster all the same. The seconds before the map
+  are `route_soon`, `no_picture`, and `no_renderer` while `hud_state` is `starting` (just after the map comes on, the
+  render's new HUD feed is not linked yet); `no_renderer` in `error` (the render away for long) is a lost map.
 
 ## 7. Licences
 

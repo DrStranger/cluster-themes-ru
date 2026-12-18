@@ -168,6 +168,9 @@ const RU = {
     'boost {0}': 'наддув {0}',
     'cut-off {0}': 'отсечка {0}',
     'range {0} g': 'шкала {0} g',
+    'ball in SPORT': 'шар в SPORT',
+    'ball always': 'шар всегда',
+    'no ball': 'без шара',
     'trail {0} s': 'след {0} с',
     'no trail': 'без следа',
     'tank {0} L': 'бак {0} л',
@@ -284,6 +287,18 @@ const RU = {
     'Check the cut-off against the stock rev counter.': 'Отсечку сверьте со штатным тахометром.',
 
     /* P7 G-meter */
+    'G-ball': 'Шар перегрузок',
+    'in SPORT': 'в SPORT',
+    'always': 'всегда',
+    'never': 'никогда',
+    'The car has not said its drive mode yet. If there is no ball in SPORT, pick "always".': 'Машина пока не сообщила режим езды. Если в SPORT шара нет, выберите «всегда».',
+    'The car sends a drive mode we do not know. If there is no ball in SPORT, pick "always".': 'Машина присылает незнакомый режим езды. Если в SPORT шара нет, выберите «всегда».',
+    'SPORT now: the ball is in Track instead of music and the trip.': 'Сейчас SPORT: шар в Track вместо музыки и поездки.',
+    '{0} now. The ball shows in Track in SPORT; if not, pick "always".': 'Сейчас {0}. Шар появится в Track в SPORT; если нет — выберите «всегда».',
+    'The ball is in Track always, instead of music and the trip.': 'Шар в Track всегда, вместо музыки и поездки.',
+    'Track as before: music or the trip.': 'Track как раньше: музыка или поездка.',
+    'In SPORT your theme is {0}: the ball is only in Track.': 'В SPORT у вас тема {0}: шар есть только в Track.',
+    'The ball is only in the Track theme. Now: {0}.': 'Шар есть только в теме Track. Сейчас: {0}.',
     'Scale': 'Шкала',
     'Trail': 'След',
     'Swap left and right': 'Поменять лево и право',
@@ -751,6 +766,7 @@ const TAGS = {
         redline: 'shift lights and shift score', minimal: 'round BMW speed', shiftonly: 'shift lights and gear',
         boost: 'boost and its peak', warmup: 'oil, coolant, intake', track: 'shift lights and G-meter',
         cruise: 'range and trip', retro: 'amber digits', mview: 'rev band and speed', vector: 'shift lights and music',
+        auto: 'cold oil, lights at full throttle, runs, tyres',
     },
 };
 Object.assign(RU, {
@@ -780,12 +796,14 @@ Object.assign(RU, {
     'amber digits': 'янтарные цифры',
     'rev band and speed': 'обороты полосой и скорость',
     'shift lights and music': 'лампы и музыка',
+    'cold oil, lights at full throttle, runs, tyres': 'холодное масло, лампы при полном газе, разгон, шины',
 });
 /** The theme's (layout's) name: 'off' -> the stock words, 'same' -> as in the normal mode, else its Latin name. */
 function themeName(target, v, fallback) {
     const t = tgt(target);
     if (v === 'off') return L(t === 'hud' ? 'Stock BMW HUD' : 'Stock BMW cluster');
     if (v === 'same') return L('Same as the drive mode');
+    if (t === 'hud' && v === 'auto') return L('Auto');          // 0.34.0: the HUD's Auto layout, a word (as off), «Авто»
     return NAMES[t][v] || (fallback != null ? String(fallback) : String(v));
 }
 /** The theme's one-line description ('' for one it does not know: a layout of the data folder's own). */
@@ -904,6 +922,10 @@ const HUD_WHY = {
     under_alert: 'under a BMW warning',
     waiting: 'waiting its turn',
     stalled: 'the stream stalled',
+    // 0.34: Maps on cluster 0.19 with its HUD map only for routes (hud_map_when route): none on the HUD, no fault
+    no_route: 'no route, the map comes with one',
+    route_wait: 'checking for a route (a minute at most)',
+    route_soon: 'a route runs, the map is coming',
 };
 // a CarPlay restart's refusal or failure (patchd's code), the owner's words; its own reason goes under them
 const RESTART_CODE = {
@@ -990,6 +1012,24 @@ Object.assign(RU, {
     'Restore the map': 'Вернуть карту',
     'Update Maps on cluster or reconnect the phone': 'Обновите «Карты на приборах» или переподключите телефон',
     'Show on': 'Показывать на',
+    // 0.34 «Карта на HUD» (Maps on cluster 0.19), the HUD's Auto layout, the HUD engine stepping aside for the map
+    'Map on the HUD': 'Карта на HUD',
+    'Only with a route': 'Только с маршрутом',
+    'Without a route: BMW\'s own HUD': 'Без маршрута — штатный HUD BMW',
+    'Without a route: BMW\'s HUD, no cameras': 'Без маршрута — штатный HUD, без камер',
+    'Without a route: no cameras on the HUD': 'Без маршрута камер на HUD нет',
+    'Without a route: as in Themes by mode': 'Без маршрута — как в «Темах по режимам»',
+    'Without a route: the Auto layout': 'Без маршрута — раскладка «Авто»',
+    'Without a route: the {0} layout': 'Без маршрута — раскладка {0}',
+    'Use Auto': 'Поставить «Авто»',
+    'on the HUD: {0}': 'на HUD: {0}',
+    'No route now: the map comes back with one': 'Маршрута нет: карта вернётся с маршрутом',
+    'The map has the HUD now: a route runs': 'Сейчас на HUD карта: идёт маршрут',
+    'the map': 'карта',
+    'Auto': 'Авто',
+    'no route, the map comes with one': 'нет маршрута, карта будет с маршрутом',
+    'checking for a route (a minute at most)': 'проверяем, есть ли маршрут (до минуты)',
+    'a route runs, the map is coming': 'маршрут есть, карта сейчас будет',
     'the cluster': 'Приборке',
     'the cluster and HUD': 'Приборке и HUD',
     'nowhere': 'Нигде',
@@ -1126,6 +1166,62 @@ Object.assign(RU, {
     'the picture taking crashed': 'съёмка экрана упала',
     'the picture taking crashed too often': 'съёмка экрана падала слишком часто',
     'out of resources': 'мало ресурсов',
+});
+// What's new (page_news.js, 0.34): the main screen's line, More's button, the view; the notes of each version
+Object.assign(RU, {
+    'What\'s new': 'Что нового',
+    'Updated to {0} · What\'s new': 'Обновлено до {0} · Что нового',
+    'Installed: {0}. This page is always in {1}.': 'Установлена {0}. Эта страница всегда в {1}.',
+    'WHAT TO DO': 'ЧТО ДЕЛАТЬ',
+    'Nothing to do: just drive.': 'Ничего делать не нужно — просто ездите.',
+    // 0.34
+    'G-ball in SPORT, the {0} HUD layout': 'шар перегрузок в SPORT, раскладка HUD «{0}»',
+    'A G-ball in Track: in SPORT it takes the place of the music or the trip': 'Шар перегрузок в Track: в SPORT встаёт сам вместо музыки или поездки',
+    'No ball in SPORT? Pick always: {0}': 'Нет шара в SPORT — выберите «всегда»: {0}',
+    'On the ball: a trail, this drive\'s peaks and the last corner\'s g': 'На шаре след, пики этой поездки и перегрузка последнего поворота',
+    'The cluster, Track theme, bottom left': 'Приборы, тема Track, внизу слева',
+    'A new HUD layout, {0}: oil while cold, lights and gear at full throttle, the run result, tyre pressure': 'Новая раскладка HUD «{0}»: масло на холодном, лампы и передача при полном газе, итог разгона, давление шин',
+    'On the main screen: the HUD card, its arrows or its picture': 'На главном экране: карточка HUD, стрелки или картинка',
+    'The HUD map can show only while a route runs (by default {0}, as before)': 'Карту на HUD можно показывать только с маршрутом (по умолчанию {0}, как раньше)',
+    '{0} · needs Maps on cluster {1}': '{0} · нужны «Карты на приборах» {1}',
+    'This page: what\'s new after every update': 'Эта страница: что нового после каждого обновления',
+    'For the HUD icons ({0}): on a drive turn on SPORT, COMFORT, ECO PRO, the indicators, Auto Hold, cruise; parked, take a photo of:': 'Для значков на HUD ({0}): в пути включите SPORT, COMFORT, ECO PRO, поворотники, Auto Hold, круиз; на стоянке сфотографируйте:',
+    // 0.33 (the speed cameras)
+    'speed cameras on the cluster and the HUD': 'камеры скорости на приборах и HUD',
+    'Speed cameras on the cluster and the HUD: the limit\'s sign and the metres to the camera': 'Камеры скорости на приборах и HUD: знак лимита и метры до камеры',
+    'On the main screen: the {0} card between {1} and {2}': 'На главном экране: карточка {0} между {1} и {2}',
+    'Colour: grey within the limit, amber faster, red much faster': 'Цвет: серый — в лимите, янтарный — быстрее, красный — намного быстрее',
+    'Red from ({0} km/h by default): {1}': 'Порог красного (по умолчанию {0} км/ч): {1}',
+    'On the HUD: under Google\'s map arrow, else in the HUD layout\'s directions window': 'На HUD — под стрелкой карты Google, иначе в окне подсказок раскладки HUD',
+    'Under the map: needs Maps on cluster {0}': 'Под картой — нужны «Карты на приборах» {0}',
+    'A base of places only, no radar, no sound: Serbia and its neighbours, Europe with your server': 'Только база мест, без радара и звука: без сервера — Сербия и соседи, с сервером — Европа',
+    'Bosnia and North Macedonia are off, the law unclear: {0}': 'Босния и Северная Македония выключены, закон неясен: {0}',
+    'Germany, Switzerland, Turkey: banned; Liechtenstein: taken as the same; off': 'Германия, Швейцария, Турция — запрещено, Лихтенштейн — считаем так же: выключено',
+    'Going there: turn them off before the border: {0}': 'Едете туда — выключите до границы: {0}',
+    'Drive a minute, stop, open {0}: {1} means it works': 'Проехать минуту, остановиться, открыть {0}: {1} — всё работает',
+    'waiting: drive another minute; none: take a photo of {0}': '«ждём» — проехать ещё минуту; «нет» — сфотографируйте {0}',
+    // 0.32
+    'the {0} card, the HUD map brought back': 'карточка {0}, возврат карты на HUD',
+    'The {0} card: all of the Google map\'s settings in one place': 'Карточка {0}: все настройки карты Google в одном месте',
+    'On the main screen': 'На главном экране',
+    'Where the map shows: the cluster, the HUD or both; its size and place on the HUD': 'Где показывать карту: на приборах, на HUD или там и там; её размер и место на HUD',
+    'The {0} button when the map is gone from the HUD': 'Кнопка {0}, если карта с HUD пропала',
+    'Parked, lever in P: {0}': 'На стоянке, рычаг в P: {0}',
+    'CarPlay restarts on its own: dark for 15-20 seconds, iDrive does not restart': 'CarPlay перезапускается отдельно: гаснет на 15-20 секунд, iDrive не перезагружается',
+    'The button needs Maps on cluster {0}': 'Для кнопки нужны «Карты на приборах» {0}',
+    'In the Store': 'В Store',
+    'The HUD map is gone: parked, in P, {0}': 'Пропала карта с HUD: на стоянке, в P — {0}',
+    'Did not come back: switch the car off and on.': 'Не вернулась — выключите и включите машину.',
+    // 0.31
+    '0-100 and 80-120 by themselves': 'разгоны 0-100 и 80-120 сами',
+    '0-100 and 80-120 are timed by themselves on every drive, no buttons': 'Разгоны 0-100 и 80-120 меряются сами в каждой поездке, без кнопок',
+    'On the cluster: a card for 6 seconds after the run': 'На приборах: карточка на 6 секунд после разгона',
+    'The card has the time and the best for the mode: SPORT, COMFORT, ECO PRO': 'В карточке время и рекорд для режима: SPORT, COMFORT, ECO PRO',
+    'Shown while this is on: {0}': 'Видна, если включено: {0}',
+    'A signal probe: what the car really sends (for the developer)': 'Проба сигналов: что на самом деле шлёт машина (для разработчика)',
+    'The settings are not lost when a write is cut short': 'Настройки не сбрасываются, если запись файла оборвалась',
+    'By itself: a spare copy is kept': 'Само: хранится запасная копия',
+    'Nothing to do: the runs are timed by themselves.': 'Ничего делать не нужно: разгоны меряются сами.',
 });
 /** The HUD map's hud_why in words (others: the other apps on the HUD, for 'shared'); an unknown code as it is. */
 function hudWhy(code, others) {
@@ -1295,12 +1391,18 @@ Object.assign(RU, {
     'On the HUD: not shown': 'На HUD: не показываю',
     'On the HUD: drawn by Maps on cluster': 'На HUD: рисуют «Карты на приборах»',
     'On the HUD: Maps on cluster gets no data': 'На HUD: «Карты на приборах» не видят данных',
-    'On the HUD: in the {0} layout': 'На HUD: в макете {0}',
+    'On the HUD: in the {0} layout': 'На HUD: в раскладке {0}',
     'On the HUD: update Maps on cluster to 0.18': 'На HUD: обновите «Карты на приборах» до 0.18',
     'On the HUD: turn on Turn directions in More › HUD look': 'На HUD: включите «Подсказки поворотов» в «Ещё › Вид HUD»',
     'On the HUD: the folder belongs to another app': 'На HUD: папка занята другим приложением',
     'On the HUD: cannot write the file for Maps on cluster': 'На HUD: не могу записать файл для «Карт на приборах»',
     'On the HUD: nowhere: the HUD is off and has no map': 'На HUD: негде — HUD выключен, карты на нём нет',
+    // 0.34 smart HUD: our HUD stepped aside for Maps on cluster's map (cams_show.js route none: smart, noRoom, mapLost)
+    'On the HUD: Maps on cluster\'s map now': 'На HUD: сейчас карта «Карт на приборах»',
+    'On the HUD: no room under Maps on cluster\'s map': 'На HUD: нет места под картой «Карт на приборах»',
+    'On the HUD: the map is lost, no camera on the HUD': 'На HUD: карта пропала — камеры на HUD нет',
+    'on · the map has the HUD now': 'вкл. · на HUD сейчас карта',
+    'On: the map has the HUD now': 'Вкл.: на HUD сейчас карта',
     'Data: OpenStreetMap contributors, ODbL licence; the countries\' open data': 'Данные: участники OpenStreetMap, лицензия ODbL; открытые данные стран',
     // the view «Камеры: страны»
     'Cameras: countries': 'Камеры: страны',

@@ -27,7 +27,8 @@
  *   const w = new Watch({ file, log })
  *   w.tone(corner, tgt, p, t, role) -> the colour for the pressure (AMBER, 'hot' or role)
  *   w.tick(now, { seq, tripMs, demo, blocked, psi, corners: { FL: { tgt, p, t } ... } })   once a second: learning, the card
- *   w.note(now) -> the card { kind, red, head, title, sub } while it shows, else null
+ *   w.note(now) -> the card { kind, red, head, title, sub, hud } while it shows, else null (hud, 0.34.0: "TYRE FL 2.1/2.5",
+ *                  psi "TYRE FL 30/36": the HUD's Auto layout's line, hud_auto.js)
  *   w.logTarget(tgt, t)   a target came: its first values and each change, with the tyres' temperatures (20 lines)
  * Plain Node 8, never throws.
  */
@@ -38,6 +39,8 @@ const K0 = 273.15;
 const AMBER_AT = 0.15, RED_AT = 0.3, HYST = 0.05;          // bar under the target
 const LEARN_DT = 15, LEARN_DTGT = 0.1, SAME_TGT = 0.05;   // C, bar, bar
 const CARD_FROM_MS = 60000, CARD_TO_MS = 600000, CARD_MS = 8000;
+// 0.34.0: the card's pressure on the HUD (Latin fonts): 2.1 (bar) or 30 (psi), a dot as the HUD's numbers
+const hudFmt = (bar, psi) => (psi ? String(Math.round(bar * 14.5038)) : bar.toFixed(1));
 const AMBER = [255, 176, 0, 255];
 const CORNERS = ['FL', 'FR', 'RL', 'RR'];
 const NAMES = { FL: 'Передняя левая', FR: 'Передняя правая', RL: 'Задняя левая', RR: 'Задняя правая' };
@@ -155,7 +158,9 @@ class Watch {
         k.at = now;
         k.done = true;
         k.note = { kind: 'tyres', red: worst.def >= RED_AT, head: 'ШИНЫ', title: 'Давление ниже нормы',
-            sub: NAMES[worst.c] + ': ' + fmt(worst.p, o.psi) + ' из ' + fmt(worst.tgt, o.psi) + (o.psi ? ' psi' : ' бар') };
+            sub: NAMES[worst.c] + ': ' + fmt(worst.p, o.psi) + ' из ' + fmt(worst.tgt, o.psi) + (o.psi ? ' psi' : ' бар'),
+            // 0.34.0: the HUD's Auto layout says it in Latin, a dot for the decimal, as the HUD's numbers (hud_auto.js)
+            hud: 'TYRE ' + worst.c + ' ' + hudFmt(worst.p, o.psi) + '/' + hudFmt(worst.tgt, o.psi) };
         this.log.info('tyre card: ' + worst.c + ' ' + worst.p.toFixed(2) + ' of ' + worst.tgt.toFixed(2) + ' bar (' + worst.def.toFixed(2) + ' under, at 20 C or as it is)');
     }
 

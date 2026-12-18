@@ -34,7 +34,8 @@
  * Its "reason" starting "Stream lost" (stream_health.cpp: the service, restarted in the middle of the phone's stream,
  * missed its one keyframe, or its decoder gave up) is said as such: only reconnecting the phone brings that map back. The
  * HUD map's state ("hud_state"; "hud_why" and "hud_reason" from waze-on-cluster 0.16.10) is kept for the developer
- * details (hudInfo()), never judged here.
+ * details (hudInfo()), never judged here. 0.34: onHud(), set by main.js, is called (on the next turn) whenever the HUD map's
+ * hud, hud_why or hud_map_when changes, so the HUD engine steps aside for Maps on cluster 0.19's map at once (hud.js _wocCheck).
  * Never sent from here: "cluster" (would turn the map off), "guide" (saved by the tool), and nothing to patch.sock: the
  * «Карта» section (0.32, page_map.js) does that through woc_ctl.js, only on the owner's press, and reads the map's own
  * fields of this one file reader (_mapOf: where the map shows, the HUD map's size and place, the copy's state).
@@ -78,6 +79,8 @@ class Waze {
         this.sending = false;
         this.nextTry = 0;
         this.problem = null;         // 'busy' | an error text, from the last send
+        this.onHud = null;           // 0.34 smart HUD: called (setImmediate) when the HUD map's hud, hud_why or hud_map_when changed (main.js)
+        this.hudKey = null;          // ... the last of the three seen
         this.moved = false;          // we put it on the panel (so we put it back)
         this.ignored = 0;            // "start panel" sends taken in a row while the map stayed where it was
         this.hostMode = null;        // the service hosts from layers (true), it doesn't (false), not known yet (null)
@@ -220,7 +223,8 @@ class Waze {
      * widest that HUD shows), hud_x, hud_y (where it is), hud_width_asked, hud_x_asked, hud_y_asked (the settings),
      * hud_keep_shown, hud_turn_card, hide_bmw_guidance (0 | 1), hud_why, hud_card, hud_others (strings); hud_cam (0.33.0,
      * woc 0.18's word on the speed camera under its HUD arrow: on, none, stale, absent, bad, no_map, no_room; null when the
-     * line has no such field: an older Maps on cluster, shared/cams_show.js); mirror: only when
+     * line has no such field: an older Maps on cluster, shared/cams_show.js); hud_map_when (0.34.0, Maps on cluster 0.19's HUD map
+     * "always" or only with a "route": the «Карта на HUD» row and the HUD engine's smart mode; '' without it); mirror: only when
      * the line has "mirror" (a render that can copy CarPlay's screen): { mode, state, why, screen, crop, crop_now, zoom,
      * dx, dy, fps, rate, source }, else null.
      */
@@ -232,7 +236,7 @@ class Waze {
             cluster: bit(j.cluster), hud: bit(j.hud), hud_width_pct: num(j.hud_width_pct), hud_max_pct: num(j.hud_max_pct), hud_x: num(j.hud_x), hud_y: num(j.hud_y),
             hud_width_asked: num(j.hud_width_asked), hud_x_asked: num(j.hud_x_asked), hud_y_asked: num(j.hud_y_asked), hud_keep_shown: bit(j.hud_keep_shown),
             hud_turn_card: bit(j.hud_turn_card), hide_bmw_guidance: bit(j.hide_bmw_guidance), hud_why: str(j.hud_why, 24), hud_card: str(j.hud_card, 16),
-            hud_others: str(j.hud_others, 80), hud_cam: typeof j.hud_cam === 'string' ? j.hud_cam.slice(0, 16) : null, mirror: null,
+            hud_others: str(j.hud_others, 80), hud_cam: typeof j.hud_cam === 'string' ? j.hud_cam.slice(0, 16) : null, hud_map_when: str(j.hud_map_when, 8), mirror: null,
         };
         if (typeof j.mirror === 'string') {
             m.mirror = { mode: str(j.mirror, 12), state: str(j.mirror_state, 12), why: str(j.mirror_why, 16), screen: str(j.mirror_screen, 12), crop: str(j.mirror_crop, 24),
@@ -258,6 +262,9 @@ class Waze {
     _update(s) {
         this.st = s;
         this.stAt = s ? mono() : 0;      // when it was read (the steady clock): woc_ctl.js takes the newer of this and its socket's
+        // 0.34 smart HUD: the HUD engine hears at once when Maps on cluster's HUD map comes or goes (main.js sets onHud)
+        const k = s && s.map ? s.map.hud + '|' + s.map.hud_why + '|' + s.map.hud_map_when : '';
+        if (k !== this.hudKey) { this.hudKey = k; if (typeof this.onHud === 'function') setImmediate(() => { try { this.onHud(); } catch (e) { /* the engine guards itself */ } }); }
         if (s && s.target === 'map' && !this.wanted && this.moved) this._setMoved(false);   // it's back
         if (s && s.target === 'panel' && this.problem) this.problem = null;
         if (s && s.target === 'panel') this.ignored = 0;

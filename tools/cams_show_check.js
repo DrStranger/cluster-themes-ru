@@ -51,6 +51,13 @@
  *  17. The review of 18.12: the camera box at night (its grey head and frame dimmed, the amber too), a grey frame in every
  *      theme under the limit, our own HUD's night colour never amber under the limit, «130» 14 px tall in the smallest
  *      sign, Italy off with it_bz and «Только зона», the update's pointer, «Обычные и зоны».
+ *  18. (0.34 smart HUD, CONTRACT-034 §C.6 п. 5, §C.10) Our HUD engine stepped aside for Maps on cluster's map
+ *      (camsCanShow() 'wocHeld'): the route none with 'smart' (route_soon, no_picture, no_renderer while the HUD state is
+ *      'starting': the map comes), 'mapLost' (a route runs, the map went: stream_lost, frozen, slot_stock; no_renderer in
+ *      'error'), 'noRoom' (the map up, the tall card does not fit), 'write' (the map up, the file not written: 0.33's
+ *      amber, not 'smart'), 'foreign' (another app's folder, also before the map), woc (the map up, the file written);
+ *      no_route on Auto: own, its name and id 'auto' (the page: «в раскладке Авто»); the file cam "" once the route
+ *      leaves woc for smart, noRoom or mapLost; the log's 'cams: HUD: none (…)'.
  *
  * Node 8 or later, no dependencies. Nothing of the repo is written.
  */
@@ -855,6 +862,87 @@ async function file() {
     ok(!threw && ex6.code() === 'notdir' && ex7.code() === 'ENOSPC', '7 the folder a file: «notdir»; the disk full: «ENOSPC»; never a throw', J([ex6.code(), ex7.code(), String(threw)]));
 }
 
+/* ---------------- 18. the smart HUD (0.34): our HUD engine stepped aside for Maps on cluster's map ---------------- */
+async function smartHud() {
+    const held = () => ({ ok: false, why: 'wocHeld' });
+    const M = (o) => Object.assign({ hud: 1, hud_why: '', hud_cam: 'absent', hud_map_when: 'route' }, o || {});
+    const R = (map, o) => {
+        o = o || {};
+        const st = { state: 'showing', map };
+        if (o.hudSt) st.hud = o.hudSt;          // waze.js _statusOf's hud: { state, why, reason } (hud_state …)
+        const m = model({ extras: o.extras || null, hooks: { waze: () => ({ st, stAt: mono() }), hud: o.hud || held } });
+        return m.show.route(true);
+    };
+    const rows = [
+        ['route_soon', M({ hud_why: 'route_soon' }), 'none', 'smart'], ['no_picture (just On, no frame yet)', M({ hud_why: 'no_picture' }), 'none', 'smart'],
+        ['the map up, hud_cam absent (no camera yet), no file writer', M({ hud_cam: 'absent' }), 'woc'],
+        ['stream_lost while a route runs', M({ hud_why: 'stream_lost' }), 'none', 'mapLost'], ['frozen', M({ hud_why: 'frozen' }), 'none', 'mapLost'],
+        ['slot_stock', M({ hud_why: 'slot_stock' }), 'none', 'mapLost'], ['no_phone_stream', M({ hud_why: 'no_phone_stream' }), 'none', 'mapLost'],
+        ['the map up, hud_cam no_room', M({ hud_cam: 'no_room' }), 'none', 'noRoom'],
+    ];
+    const bad = rows.filter((x) => { const r = R(x[1]); return r.r !== x[2] || (x[3] && r.why !== x[3]); }).map((x) => x[0] + ': ' + J(R(x[1])));
+    ok(!bad.length, '18 smart HUD, the route while our HUD stepped aside (camsCanShow wocHeld): route_soon and no_picture smart, the map up woc, stream_lost / frozen / slot_stock / no_phone_stream mapLost, no_room noRoom', bad.join('; '));
+    // just On: the new HUD feed's link to the render is not up yet, the status says no_renderer with the HUD state 'starting'
+    // for a moment: the map comes (smart, grey); a render away for long (state 'error') or no HUD state: a lost map (amber)
+    const nr = (state) => R(M({ hud_why: 'no_renderer' }), state === undefined ? {} : { hudSt: { state, why: 'no_renderer', reason: '' } });
+    const rS = nr('starting'), rE = nr('error'), rN = nr(undefined);
+    ok(rS.r === 'none' && rS.why === 'smart' && rE.r === 'none' && rE.why === 'mapLost' && rN.r === 'none' && rN.why === 'mapLost',
+        '18 smart HUD: no_renderer just after On (HUD state starting): smart, not mapLost; the render away for long (error) or no HUD state: mapLost', J([rS, rE, rN]));
+    // the file not written while the map is up (the disk full): write, with its code, not smart; another app's folder before the map: foreign
+    const full = Object.assign({}, fs, { writeFileSync: () => { const e = new Error('no access'); e.code = 'EACCES'; throw e; } });
+    const exW = new HudExtras({ dir: path.join(TMP, 's18w'), fs: full, log: { info() {}, warn() {} } });
+    exW.put({ cam: 'point', cam_type: 'fixed', cam_lim: 60, cam_m: 350, cam_avg: 0, cam_over: 0, cam_tone: 'n' }, mono());
+    const rw = R(M({ hud_cam: 'on' }), { extras: exW });
+    const dF = path.join(TMP, 's18f'); fs.mkdirSync(dF, 0o755);
+    const st = fs.lstatSync(dF), fo = Object.create(st); Object.defineProperty(fo, 'uid', { value: st.uid + 1 });
+    const exF = new HudExtras({ dir: dF, fs: Object.assign({}, fs, { lstatSync: (q) => (q === dF ? fo : fs.lstatSync(q)) }), log: { info() {}, warn() {} } });
+    exF.put({ cam: 'point', cam_type: 'fixed', cam_lim: 60, cam_m: 350, cam_avg: 0, cam_over: 0, cam_tone: 'n' }, mono());
+    const rf = R(M({ hud_why: 'route_soon' }), { extras: exF });
+    ok(rw.r === 'none' && rw.why === 'write' && rw.file === 'EACCES' && rf.r === 'none' && rf.why === 'foreign',
+        '18 smart HUD: the map up and the file not written: write (EACCES), 0.33\'s amber, not smart; another app\'s folder at route_soon: foreign', J([rw, rf]));
+    // no route: our layout again, Auto by its id (the page names it «Авто»)
+    const auto = { ok: true, name: 'Auto', id: 'auto' };
+    const ra = R(M({ hud_why: 'no_route', hud_state: 'off' }), { hud: () => auto });
+    i18n.forceLanguage('ru');
+    const wRu = pageCams.hudWords({ cams: null }, ra, { on: true, where: 'both' }, null);
+    i18n.forceLanguage('en');
+    const wEn = pageCams.hudWords({ cams: null }, ra, { on: true, where: 'both' }, null);
+    ok(ra.r === 'own' && ra.name === 'Auto' && ra.id === 'auto' && wRu[0] === 'На HUD: в раскладке Авто' && wEn[0] === 'On the HUD: in the Auto layout',
+        '18 smart HUD: no_route on Auto: own, name Auto, id auto; the page «На HUD: в раскладке Авто» (not the option\'s Latin)', J([ra, wRu[0], wEn[0]]));
+    // the page's words for the three: smart grey, noRoom and mapLost amber
+    i18n.forceLanguage('ru');
+    const ww = ['smart', 'noRoom', 'mapLost'].map((why) => pageCams.hudWords({ cams: null }, { r: 'none', why }, { on: true, where: 'hud' }, null));
+    i18n.forceLanguage('en');
+    ok(ww[0][0] === 'На HUD: сейчас карта «Карт на приборах»' && ww[0][1] === '#8a96a8' && ww[1][0] === 'На HUD: нет места под картой «Карт на приборах»' && ww[1][1] === '#f0a830' &&
+        ww[2][0] === 'На HUD: карта пропала — камеры на HUD нет' && ww[2][1] === '#f0a830', '18 smart HUD: the page says smart in grey, noRoom and mapLost in amber', J(ww));
+    // the file: a camera under Maps on cluster's arrow (woc), then the route leaves woc: one cam "" (the plate goes), the log's lines
+    const cases = [['smart', M({ hud_why: 'route_soon', hud_cam: 'on' })], ['noRoom', M({ hud_cam: 'no_room' })], ['mapLost', M({ hud_why: 'stream_lost', hud_cam: 'on' })]];
+    const bad2 = [];
+    for (const c of cases) {
+        const d = path.join(TMP, 's18-' + c[0]);
+        const ex = new HudExtras({ dir: d, log: { info() {}, warn() {} } });
+        const lines = [];
+        const fake = { st: { state: 'showing', map: M({ hud_cam: 'on' }) }, stAt: mono() };
+        const svc = { st: camSt({ cam: { m: 400, warn: 500, lim: 60 }, speed: 70 }), status() { return svc.st; }, view() { return null; } };
+        const show = new CamsShow({ cams: svc, settings: store({ camsWhere: 'hud' }), log: { info: (m) => lines.push(m), warn: (m) => lines.push(m) }, extras: ex, pageText: PT,
+            hooks: { stage: () => 'D', demo: () => false, waze: () => fake, hud: held } });
+        show.start();
+        await settle(600);
+        fake.stAt = mono();
+        const f = path.join(d, 'hud_extras.json');
+        const before = show.route(false).r, had = fs.existsSync(f) && /"cam":"point"/.test(fs.readFileSync(f, 'utf8'));
+        fake.st = { state: 'showing', map: c[1] };
+        for (let i = 0; i < 11; i++) { fake.stAt = mono(); await settle(1000); }      // waze.js reads the file once a second
+        fake.stAt = mono();
+        const r = show.route(false), after = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+        show.stop();
+        const routeLines = lines.filter((l) => /^cams: HUD: /.test(l));
+        if (before !== 'woc' || !had || r.r !== 'none' || r.why !== c[0] || !/"cam":""/.test(after) || routeLines.join('|') !== 'cams: HUD: Maps on cluster|cams: HUD: none (' + c[0] + ')' ||
+            lines.some((l) => /\d{2,}\s*(m|km)\b|lat|lon/.test(l))) bad2.push(c[0] + ': ' + J([before, had, r, after.slice(0, 120), routeLines]));
+    }
+    ok(!bad2.length, '18 smart HUD: a camera under Maps on cluster\'s arrow, then route_soon / no_room / a lost map: the file\'s cam "" (no plate), the route none, the log «cams: HUD: none (smart|noRoom|mapLost)» as 0.33\'s lines', bad2.join('; '));
+}
+
 /* ---------------- 8. budgets ---------------- */
 async function budgets() {
     const w = await T.makeWorld({ name: 'cams budgets', lang: 'ru', lever: 'D', hud: '480x240', values: { c_byMode: false, c_hudLayout: 'track', h_byMode: false, h_hudLayout: 'daily' } });
@@ -1208,7 +1296,7 @@ function rmTree(p) {
 }
 const PARTS = [['1 model', modelChecks], ['2 precedence', precedence], ['3 cluster', cluster], ['4 map head', mapHead], ['5 own HUD', ownHud], ['6 route', route],
     ['7 file', file], ['8 budgets', budgets], ['9 demo', camsDemo], ['11 countries', countries], ['12 trips', trips], ['13 fold', fold], ['14 fault', fault], ['15 R3', pageR3],
-    ['17 review', review], ['10 log', logCheck], ['16 previews', previews]];
+    ['17 review', review], ['18 smart HUD', smartHud], ['10 log', logCheck], ['16 previews', previews]];
 (async () => {
     const t0 = mono();
     const only = ARGS.filter((a) => /^\d+$/.test(a)).map(Number);

@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 2,
+  "name": "Auto",
+  "size": [
+    480,
+    240
+  ],
+  "k": 0.6,
+  "_about": "Auto HUD (Cat Clusters 0.34.0): next to nothing while all is well, so BMW's own speed and sign stand alone on the glass; the oil can, the oil bar and its figure along the top while the engine is cold; twelve round shift lights, the gear big and SHIFT for 6 s after a full-throttle stab (the signal probe's detector); one event line on the right (the run just timed, a tyre low on pressure, ENGINE WARM once a drive), in label@15, which has / and the middle dot; the directions near a turn only (nearOnly) over that line, which is empty while they show a turn or the speed camera. Everything shows and hides by showWhen (cold, !fullLoad, fullLoad: shared/hud_auto.js), never by a rebuild. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from shiftonly@480x240.json and warmup@480x240.json. The visible window (x 22..446, y 54..199) and BMW's items are approximate (about 15 px) until a calibration photo (wincal@480x240); everything keeps 6 px inside that window and 6 px off BMW's gear letter, speed-limit sign, the bar under it and its speed, which KOMBI draws over this scene: the top band x 102..440, y 60..129 (to y 134 from x 116) and the right block x 228..440, y 60..193. To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "lights",
+      "type": "lights",
+      "x": 102,
+      "y": 60,
+      "w": 338,
+      "h": 20,
+      "count": 12,
+      "round": true,
+      "class": "overlay",
+      "z": 10,
+      "showWhen": "fullLoad"
+    },
+    {
+      "id": "gear",
+      "type": "text",
+      "z": 10,
+      "x": 140,
+      "y": 82,
+      "w": 72,
+      "h": 45,
+      "text": "{{gearnum}}",
+      "font": "hero@56",
+      "color": "fg",
+      "align": "center",
+      "hotWhen": "now",
+      "glow": true,
+      "class": "overlay",
+      "showWhen": "fullLoad"
+    },
+    {
+      "id": "shift",
+      "type": "text",
+      "z": 10,
+      "x": 216,
+      "y": 88,
+      "w": 60,
+      "h": 27,
+      "text": "{{shiftPrompt}}",
+      "font": "mid@24",
+      "color": "hot",
+      "align": "center",
+      "class": "overlay",
+      "showWhen": "fullLoad"
+    },
+    {
+      "id": "oil_icon",
+      "type": "icon",
+      "z": 10,
+      "x": 116,
+      "y": 62,
+      "w": 22,
+      "h": 22,
+      "icon": "oilcan",
+      "color": "dim",
+      "own": true,
+      "class": "overlay",
+      "showWhen": [
+        "cold",
+        "!fullLoad"
+      ]
+    },
+    {
+      "id": "oil_bar",
+      "type": "meter",
+      "x": 146,
+      "y": 68,
+      "w": 228,
+      "h": 10,
+      "signal": "oil",
+      "min": 20,
+      "max": 130,
+      "segments": 22,
+      "gap": 2,
+      "colors": [
+        [
+          110,
+          175,
+          255,
+          255
+        ],
+        "fg",
+        "hot"
+      ],
+      "at": [
+        0.5454545454545454,
+        0.9545454545454546
+      ],
+      "class": "overlay",
+      "z": 10,
+      "showWhen": [
+        "cold",
+        "!fullLoad"
+      ]
+    },
+    {
+      "id": "oil",
+      "type": "text",
+      "z": 10,
+      "x": 380,
+      "y": 61,
+      "w": 58,
+      "h": 23,
+      "text": "{{oil}}°",
+      "font": "mid@20",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay",
+      "showWhen": [
+        "cold",
+        "!fullLoad"
+      ]
+    },
+    {
+      "id": "event",
+      "type": "text",
+      "z": 10,
+      "x": 236,
+      "y": 134,
+      "w": 200,
+      "h": 20,
+      "text": "{{autoLine}}",
+      "font": "label@15",
+      "color": "fg",
+      "align": "left",
+      "spacing": 1,
+      "runTone": true,
+      "ellipsis": true,
+      "navHide": true,
+      "class": "overlay"
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 236,
+      "y": 116,
+      "w": 200,
+      "h": 76,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20,
+      "nearOnly": true
+    }
+  ]
+}

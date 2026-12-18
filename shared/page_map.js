@@ -14,7 +14,9 @@
  *                              «Обновить карту», «Перезапустить iDrive», «Показывать на», «Карта в теме», «В окне темы»
  *                              (a render that copies CarPlay's screen), «Прятать стрелку BMW»: the actions first, and
  *                              nothing below the page (the notes give way first, then the two optional rows); right,
- *                              the HUD map (size, place, turn arrow, over BMW's windows) and the copy (crop, zoom,
+ *                              the HUD map (0.34: «Карта на HUD» always / only with a route, with Maps on cluster 0.19,
+ *                              and then what the HUD shows without a route, «Поставить «Авто»»; size, place, turn
+ *                              arrow, over BMW's windows) and the copy (crop, zoom,
  *                              shift, frames a second), with chips «HUD · Копия» when both; «Ещё ›» under the title
  *   VIEWS.mapMore              «Карта › Ещё»: CarPlay's patch and Wi-Fi, the CarPlay restart (possible, left, why not)
  *                              and «Перезапустить CarPlay», «Выключить карту», «Обновить состояние», a note
@@ -101,6 +103,8 @@ function cardLine(p) {
         }
         return { text: t, tone: 'green' };
     }
+    // 0.34: Maps on cluster 0.19's HUD map only with a route: none running, not known yet, or the map comes (no fault)
+    if (m.hud === 1 && ['no_route', 'route_wait', 'route_soon'].indexOf(m.hud_why) >= 0) return { text: L('on the HUD: {0}', PT.hudWhy(m.hud_why)), tone: 'green' };
     if (m.hud_why === 'no_phone_stream' || W.state === 'idle' || W.state === 'starting') return { text: L('no map from the phone: start the navigation in CarPlay'), tone: 'grey' };
     const mi = safe(() => p.mapInfo(), { ok: true, text: '' });
     return { text: mi.text, tone: mi.ok === false ? 'amber' : 'grey' };
@@ -205,6 +209,7 @@ function restartSaid(p) {
         case 'done': return [L('CarPlay restarted, waiting for the map…'), '', 'grey'];
         case 'back': tick(p); return [L('The map is back'), '', 'green'];
         case 'notBack': return [L('The map did not come back: switch the car off and on'), '', 'amber'];
+        case 'noRoute': return [L('No route now: the map comes back with one'), '', 'grey'];
         case 'noAnswer': return [L('no answer from Maps on cluster'), '', 'amber'];
         case 'failed': {
             const n = rs.code === 'limit' && typeof rs.possibleAt === 'number' ? secsTo(rs.possibleAt) : null;
@@ -300,7 +305,7 @@ function leftColumn(p, cv, v, bottom) {
     const lostAt = lost(W), cr = ps && ps.carplay_restart && typeof ps.carplay_restart === 'object' ? ps.carplay_restart : null;
     const restore = lostAt && !(rs && rs.phase === 'back') ? (ps && !cr ? 'old' : cr && cr.possible === false ? 'impossible' : 'button') : null;
     const c = restore === 'button' ? can(p, 'restart') : null;
-    const rsw = restore === 'button' || (!restore && rs && ['back', 'notBack', 'noAnswer', 'failed', 'done', 'restarting', 'asking'].indexOf(rs.phase) >= 0) ? restartSaid(p) : null;
+    const rsw = restore === 'button' || (!restore && rs && ['back', 'notBack', 'noRoute', 'noAnswer', 'failed', 'done', 'restarting', 'asking'].indexOf(rs.phase) >= 0) ? restartSaid(p) : null;
     const wy = v.why ? PT.mapWhy(v.why.why, v.why.n) : '';
     const below = restore === 'button' ? (rsw ? rsw : wy || !c.ok ? [wy || why(p, c), '', 'grey'] : null) : rsw;
     // «Включить карту» / «Обновить карту»: allowed, or off while the car is not parked (with why)
@@ -414,9 +419,42 @@ function rightColumn(p, cv, v) {
     else copyBlock(p, cv, w, W, y);
 }
 
+/**
+ * 0.34 «Карта на HUD: Только с маршрутом»: what the HUD shows without a route (the first that applies), and «Поставить
+ * «Авто»» beside it, in one row (C.5). camsHud: the cameras on and shown on the HUD; their window needs our layout's
+ * directions, so without such a layout (none, off, a calibration, «Подсказки поворотов» off) the hint says so.
+ */
+function routeHint(p, cv, y) {
+    const e = p.E.hud, has = !!(e && e.hud);
+    const camsHud = p.kget('camsOn') !== false && p.kget('camsWhere') !== 'cluster';
+    const chosen = has ? p.chosen(e) : null, byMode = has && p.get(e, 'byMode') === true;
+    let hint;
+    if (!has || p.get(e, 'on') === false || chosen === 'off') hint = camsHud ? L('Without a route: BMW\'s HUD, no cameras') : L('Without a route: BMW\'s own HUD');
+    else if (camsHud && (p.get(e, 'navDirections') === 'off' || ['grid', 'wincal'].indexOf(chosen) >= 0)) hint = L('Without a route: no cameras on the HUD');
+    else if (byMode) hint = L('Without a route: as in Themes by mode');
+    else if (chosen === 'auto') hint = L('Without a route: the Auto layout');
+    else hint = L('Without a route: the {0} layout', p.themeName(e, chosen));
+    const btn = has && !byMode && chosen !== 'auto';
+    const bw = btn ? Math.ceil(cv.textWidth(L('Use Auto'), 22, { font: 'bold', literal: true })) + 48 : 0;
+    if (btn) p.button(cv, XR + CW - bw, y, bw, RH, L('Use Auto'), () => { p.chooseLayout(e, p.lookKey(e), 'auto'); }, 'set:hudAuto', { size: 22 });
+    p.tx(cv, hint, XR + 4, y + RH / 2 + 8, 22, C.dim, { maxW: CW - bw - (btn ? 20 : 8) });
+    return y + RH + GAP;
+}
+
 function hudBlock(p, cv, w, W, y) {
     const m = W.map, pair = can(p, 'pair').ok, rend = can(p, 'render').ok;
-    y = say(p, cv, XR, y + 24, L('HUD: {0}', PT.hudWhy(m.hud_why, m.hud_others)), CW, m.hud_why === '' || m.hud_why === 'shared' ? C.live : C.amber) + 2;
+    // 0.34: no route, not known yet, the map coming (Maps on cluster 0.19, «Только с маршрутом»): grey, not a fault
+    const calm = ['no_route', 'route_wait', 'route_soon'].indexOf(m.hud_why) >= 0;
+    y = say(p, cv, XR, y + 24, L('HUD: {0}', PT.hudWhy(m.hud_why, m.hud_others)), CW, m.hud_why === '' || m.hud_why === 'shared' ? C.live : calm ? C.dim : C.amber) + 2;
+    // 0.34 «Карта на HUD» (C.5): only for a render whose status has hud_map_when (0.19); the render keeps it, a press sends it
+    const when = shown(p, 'hud_map_when');
+    if (when === 'always' || when === 'route') {
+        p.pickRow(cv, XR, y, CW, L('Map on the HUD'), when === 'route' ? L('Only with a route') : L('Always'),
+            rend ? () => p.pick({ title: L('Map on the HUD'), options: [['always', L('Always')], ['route', L('Only with a route')]], value: when,
+                set: (x) => { if (x !== when) safe(() => w.hudWhen(x)); p.kick(); } }) : null, 'set:hudMapWhen', RH, { color: rend ? C.blueHi : C.dim });
+        y += RH + GAP;
+        if (when === 'route') y = routeHint(p, cv, y);
+    }
     // the size: steps of 5 from 30 to the widest (85 when not known); 0 is the standard box; the first step from 0: 60 up, 55 down
     const asked = shown(p, 'hud_width_asked'), cur = typeof asked === 'number' ? asked : (shown(p, 'hud_width_pct') || 0);
     const max = Math.min(100, typeof m.hud_max_pct === 'number' && m.hud_max_pct >= 30 ? m.hud_max_pct : 85);

@@ -24,6 +24,12 @@
  *      while a card shows ("showWhen" runCard, the arrival "!runCard"), label@15 with spacing 1, right, "runTone"; the
  *      longest line of every kind, time (the slowest that still gets a card) and ending in its 200 px, every character in
  *      the font, clear of every other text that can show with it, at most 8 layers a connection with the DEMO tag.
+ *   2d. (0.34.0) Auto (auto@480x240.json, auto.json; shared/hud_auto.js): the widgets and their "showWhen" (the lights,
+ *      gear and SHIFT at full load; the oil can, bar and figure while cold and not at full load; the event line and the
+ *      directions always), inside the window less 6 px and off BMW's items, the event line clear of the lights, gear and
+ *      SHIFT, in label@15 (800x480: label) with spacing 1 in a box tall enough, "navHide"; the directions at least 150x57,
+ *      "nearOnly", off with «Подсказки поворотов: выкл.»; one icon (the oil can), no image over another; at most 8
+ *      layers a connection with the DEMO tag at either size. auto@480x240 goes through 2 with the other themes.
  *   4. Units: the client's parseTargets, derived fonts (glyph set, cell height, tabular digits), a baked file winning,
  *      capHeight / minPx, the palette's ink, the proportional geometry, the fit moving a stacked label and value apart
  *      and growing a small nav, a nav's "nearOnly" asking the directions with near.
@@ -91,7 +97,7 @@ function detail(s) { if (VERBOSE) console.log('       ' + s); }
 /* ---------------- what the checks share ---------------- */
 
 const DESIGN = [800, 480], F40 = [480, 240], IDRIVE8 = [353, 203];
-const THEMES = ['track', 'sport', 'redline', 'shiftonly', 'boost', 'mview', 'daily', 'minimal', 'cruise', 'retro', 'vector', 'warmup'];
+const THEMES = ['track', 'sport', 'redline', 'shiftonly', 'boost', 'mview', 'daily', 'minimal', 'cruise', 'retro', 'vector', 'warmup', 'auto'];
 const CAL = ['grid', 'wincal'];
 const IMAGE_TYPES = HudApp.IMAGE_TYPES;
 const BUDGET = HudApp.LAYER_BUDGET;
@@ -380,6 +386,40 @@ function runCardRow() {
     ok(b.most <= BUDGET, 'daily@480x240 with the run card: at most ' + BUDGET + ' layers a connection with the DEMO tag (' + b.counts.join(' + ') + ')');
 }
 
+/* ---------------- 2d. Auto (0.34.0) ---------------- */
+
+function autoLayout() {
+    console.log('# 2d. Auto (0.34.0): the smart HUD\'s layout');
+    const small = readJson(path.join(builtinDir, 'auto@480x240.json')), big = readJson(path.join(builtinDir, 'auto.json'));
+    const by = (l, id) => (l.widgets || []).find((w) => w.id === id);
+    const SW = { lights: 'fullLoad', gear: 'fullLoad', shift: 'fullLoad', oil_icon: ['cold', '!fullLoad'], oil_bar: ['cold', '!fullLoad'], oil: ['cold', '!fullLoad'],
+        event: undefined, nav: undefined };
+    [[small, 'auto@480x240', 'label@15'], [big, 'auto', 'label']].forEach((x) => {
+        const l = x[0], name = x[1], font = x[2];
+        const wrong = Object.keys(SW).filter((id) => { const w = by(l, id); return !w || JSON.stringify(w.showWhen) !== JSON.stringify(SW[id]) || w.class !== 'overlay'; });
+        const extra = (l.widgets || []).filter((w) => !Object.prototype.hasOwnProperty.call(SW, w.id)).map((w) => w.id);
+        ok(!wrong.length && !extra.length && l.name === 'Auto', name + ': its eight widgets, all overlay, "showWhen" as the contract (lights, gear, SHIFT: fullLoad; the oil row: cold and !fullLoad; the event line and the directions: none)',
+            wrong.concat(extra).join(', '));
+        const ev = by(l, 'event'), nav = by(l, 'nav');
+        if (!ev || !nav) return;
+        const clear = ['lights', 'gear', 'shift'].filter((id) => { const w = by(l, id); return w && hit(ev, [w.x, w.y, w.x + w.w, w.y + w.h]); });
+        ok(!clear.length, name + ': the event line clear of the lights, the gear and SHIFT', clear.join(', '));
+        ok(ev.type === 'text' && ev.text === '{{autoLine}}' && ev.font === font && ev.spacing === 1 && ev.h >= (MIN_BOX_H[ev.font] || 20) && ev.navHide === true && ev.runTone === true && ev.align === 'left',
+            name + ': the event line {{autoLine}} in ' + font + ' (it has / and the middle dot), spacing 1, ' + ev.h + ' px tall, left, "navHide", "runTone"', JSON.stringify(ev));
+        ok(nav.type === 'nav' && nav.w >= 150 && nav.h >= 57 && nav.nearOnly === true && nav.toggle === '!navDirections=off' && nav.z === 20,
+            name + ': the directions ' + nav.w + 'x' + nav.h + ' (at least 150x57), "nearOnly", off with «Подсказки поворотов: выкл.», z 20', JSON.stringify(nav));
+        const icons = (l.widgets || []).filter((w) => w.type === 'icon').map((w) => w.id + ':' + w.icon);
+        ok(JSON.stringify(icons) === JSON.stringify(['oil_icon:oilcan']) && JSON.stringify(hudFit.overlaps(l.widgets)) === '[]',
+            name + ': one icon, the oil can (no tyre icon under the directions), no image widget over another', JSON.stringify([icons, hudFit.overlaps(l.widgets)]));
+        const b = budget(l, name === 'auto' ? DESIGN : F40, true);
+        ok(b.most <= BUDGET, name + ': at most ' + BUDGET + ' layers a connection with the DEMO tag (' + b.counts.join(' + ') + ', ' + (b.imageBytes / 1048576).toFixed(2) + ' MiB)');
+    });
+    const geo = visible.hudGeometry(F40), win = geo.window, m = geo.margin;
+    const out = (small.widgets || []).filter((w) => w.x < win.x + m || w.y < win.y + m || w.x + w.w > win.x + win.w - m || w.y + w.h > win.y + win.h - m ||
+        geo.bmw.some((it) => hit(w, [it.box[0] - m, it.box[1] - m, it.box[2] + m, it.box[3] + m]))).map((w) => w.id);
+    ok(!out.length, 'auto@480x240: every widget inside the window less ' + m + ' px and ' + m + ' px off BMW\'s items', out.join(', '));
+}
+
 /* ---------------- 3. the fit ---------------- */
 
 function fitFallback() {
@@ -499,6 +539,7 @@ try {
     handMade();
     etaRow();
     runCardRow();
+    autoLayout();
     fitFallback();
     units();
 } catch (e) { crashed = e; }

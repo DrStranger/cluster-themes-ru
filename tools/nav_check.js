@@ -29,7 +29,8 @@
  *      is there.
  *   6b. (0.30.0) Track's warm-up line in the bottom strip (its sheet still 894x37, under the map window, so seen with it
  *      open; right of BMW's seat-belt light, no Track text under it, its longest lines in its box), no cold_note, the
- *      tyres' "tyreTone", 6 + 8 + 7 + 8 layers (7 + 8 + 7 + 8 with the map's dark layer); the generator says the same.
+ *      tyres' "tyreTone", 6 + 7 + 8 + 8 layers (7 + 7 + 8 + 8 with the map's dark layer; 0.34.0: the G-ball in the music /
+ *      trip box, the tyre heads 148 px); the generator says the same.
  *   7. Every layout's "toggle" names a key its engine sees: the real SettingsView over app.json's settings with
  *      main.js's own and shared lists (the cluster engine never sees a HUD key such as navDirections), or a state
  *      hud.js setting() answers (mapUp, alertUp, alertRed, alertAmber, ribScale).
@@ -45,7 +46,7 @@
  *      no clock or none said yet (--:--, no ARRIVE), the zone set by hand still leading (the arrival by it, as the screen).
  *   9. (0.30.0) "Map at night" on a real engine (Track, a stand-in cluster-render): 100 %: no layer; 80 %: map_dim under
  *      the window's frame on its connection over the whole hole, alpha 0 by day, 0.2 at night (60 %: 0.4) by the minute
- *      timer's uniform alone (no rebuild, the same layers), whatever "Darker at night" says; mapLive kept; 7 + 8 + 7 + 8
+ *      timer's uniform alone (no rebuild, the same layers), whatever "Darker at night" says; mapLive kept; 7 + 7 + 8 + 8
  *      layers, 8 at most with the DEMO tag; none with the map out of the theme. I4 / I6 (the integration): with a real
  *      car_clock.js, the zone set by hand (10012) or the car's +60 alone: the sun at 48, 10 (night at 21:00 local), Track
  *      30 layers, 8 a connection at most; no time known (no clock, or nothing from the car yet): no place, never night.
@@ -447,7 +448,7 @@ const CAR = [535, 350];
         'Track: no text under BMW\'s seat-belt light (x 587..626); the warm-up line right of it, its longest (' + lw.join(' / ') + ' px) in ' + wl.w + ' px', belted.join(' '));
     ok(!W('cold_note') && !L.widgets.some((w) => /\{\{coldNote\}\}/.test(String(w.text || ''))), 'Track: no cold_note (the warm-up line took its job)');
     ok(['FL', 'FR', 'RL', 'RR'].every((c) => W('t' + c + '_p') && W('t' + c + '_p').tyreTone === c), 'Track: each tyre\'s pressure coloured by its corner ("tyreTone")');
-    // the strip row's sheet stays 894x37; the layers as before (one fewer on connection 1 without cold_note) and 7 + 8 + 7 + 8
+    // the strip row's sheet stays 894x37; the layers as before (one fewer on connection 1 without cold_note) and 7 + 7 + 8 + 8
     // with the map's dark layer (map_dim: what _rebuildInner adds at "mapNight" under 100 %)
     const best = (ws) => {
         let b = null;
@@ -465,14 +466,17 @@ const CAR = [535, 350];
     const sheet = plain.plan.find((e) => e.kind === 'sheet' && e.members.some((m) => m.id === 'warm_line'));
     ok(!!sheet && sheet.x === 185 && sheet.y === 672 && sheet.w === 894 && sheet.h === 37 && sheet.members.every((m) => m.stripRow === 'l'),
         'Track: the strip row\'s sheet with the warm-up line stays 185,672 894x37', sheet && [sheet.x, sheet.y, sheet.w, sheet.h, sheet.members.map((m) => m.id).join(' ')].join(' '));
-    ok(plain.counts.join(' + ') === '6 + 8 + 7 + 8' && withDim.counts.join(' + ') === '7 + 8 + 7 + 8',
-        'Track: 6 + 8 + 7 + 8 layers, 7 + 8 + 7 + 8 with the map\'s dark layer (one left for the DEMO tag on the window\'s connection)', plain.counts.join(' + ') + ' / ' + withDim.counts.join(' + '));
+    // 0.34.0: the G-ball (gball on connection 2, its words on 1) and the tyre heads at 148 px (their temperatures in the tyres' sheet)
+    ok(plain.counts.join(' + ') === '6 + 7 + 8 + 8' && withDim.counts.join(' + ') === '7 + 7 + 8 + 8',
+        'Track: 6 + 7 + 8 + 8 layers, 7 + 7 + 8 + 8 with the map\'s dark layer (one left on connection 0 and one on 1)', plain.counts.join(' + ') + ' / ' + withDim.counts.join(' + '));
     const gen = path.resolve(ROOT, '..', 'layouts', 'make_track.py');
     if (fs.existsSync(gen)) {
         const py = fs.readFileSync(gen, 'utf8');
         ok(/'warm_line', 634, 678, 336, 27, '\{\{warmLine\}\}', 'head', 'fg', 'center'/.test(py) && /warmFrom=\['oil', 'gearboxOil'\]/.test(py) && /stripRow='l'/.test(py) &&
-            /'\{\{mapHead\}\}', 340/.test(py) && /'tyreTone': t/.test(py) && /if w\['id'\] == 'speed_unit' and not STOCK:/.test(py) && !/navDirections/.test(py),
-            'layouts/make_track.py makes the same warm_line, map_head ({{mapHead}}, 340), tyreTone and drops cold_note (keep track.json and the script in step)');
+            /'\{\{mapHead\}\}', 340/.test(py) && /'tyreTone': t/.test(py) && /if w\['id'\] == 'speed_unit' and not STOCK:/.test(py) && !/navDirections/.test(py) &&
+            /TYRE_HEAD_W = 160 if STOCK else 148/.test(py) && /def gball_widgets\(\)/.test(py) && /'!gBall=never'/.test(py) &&
+            /SHOW_MEDIA = 'media' if STOCK else \['media', '!gBall'\]/.test(py),
+            'layouts/make_track.py makes the same warm_line, map_head ({{mapHead}}, 340), tyreTone, drops cold_note, and (0.34.0) the G-ball with the 148 px tyre heads (keep track.json and the script in step)');
     } else console.log('skip layouts/make_track.py: not next to this repository');
 })();
 
@@ -578,11 +582,11 @@ async function mapNight() {
         X.store.set('c_mapNight', 60);
         await settle();
         ok(h.widgets.get('map_dim').dimA === 0.4 && h._mapNight() === 0.4, '9: 60 %: alpha 0.4 at night');
-        // the layers: 7 + 8 + 7 + 8 with the DEMO tag (the engine puts the strip row and the tag where they cost least)
+        // the layers: 7 + 7 + 8 + 8 with the DEMO tag (the engine puts the strip row and the tag where they cost least; 0.34.0: the G-ball)
         const counts = {};
         h._layerRefs().forEach((r) => { counts[r.ci] = (counts[r.ci] || 0) + 1; });
         const tag = h.widgets.get('demo_tag'), list = [0, 1, 2, 3].map((i) => counts[i] || 0);
-        ok(list.join(' + ') === '7 + 8 + 7 + 8' && !!tag, '9: Track with the dark layer and the DEMO tag: 7 + 8 + 7 + 8 (8 at most a connection)',
+        ok(list.join(' + ') === '7 + 7 + 8 + 8' && !!tag, '9: Track with the dark layer and the DEMO tag: 7 + 7 + 8 + 8 (8 at most a connection)',
             J([counts, tag && tag.ci, h.shown.filter((w) => w.stripRow).map((w) => w.conn)[0]]));
         X.store.set('c_mapInTheme', false);
         await settle();

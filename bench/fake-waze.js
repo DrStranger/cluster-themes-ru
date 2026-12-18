@@ -7,8 +7,9 @@
  * it has one owner: with --busy N the first N connections get the "busy" status and are closed.
  *
  *   node bench/fake-waze.js bench/.data/waze [--state showing|idle] [--target map|panel] [--busy N]
- *        [--patch [--state original|patched|pending|busy|error] [--own] [--possible 0|1] [--left N]] [--hud-cam <state>]
+ *        [--patch [--state original|patched|pending|busy|error] [--own] [--possible 0|1] [--left N]] [--hud-cam <state>] [--route]
  *   kill -USR1 <pid>   flips the state between showing and idle (the phone's map coming and going)
+ *   kill -USR2 <pid>   (0.34) a route starts, or ends: the navigation guides or not (for «Карта на HUD: Только с маршрутом»)
  *   then run the bench with WAZE_STATUS=<dir>/status.json WAZE_CTL=<dir>/ctl.sock (and WOC_PATCH=<dir>/patch.sock,
  *   WOC_PENDING=<dir>/activation-pending with --patch; the bench's server sets them itself)
  * --state takes either the render's state (showing, idle) or, with --patch, patchd's (original, patched, pending,
@@ -22,6 +23,12 @@
  * The next turn (the 2026-12-15 render's "turn", "turn_exit_deg", "turn_dist", "turn_src", "turn_age_ms"): from
  * <dir>/turn.json { turn, exit_deg, from (m), since (ms), src } (bench/fake-nav.js "woc" writes it), the distance
  * counting down 10 m a second, confirmed every write (age 150 ms); none without the file ("none", -1).
+ * 0.34, Maps on cluster 0.19's «Карта на HUD» (docs/CONTROL.md §5a): every status has "hud_map_when" ("always", or
+ * "route" with --route or after {"cmd":"hud_map","when":"route"}). With "route" and the HUD on, a gate of the bench's own,
+ * written from the protocol's promises (not from the render's code): no route, nothing on the HUD (hud_why no_route,
+ * hud_state off, hud_card no_map, hud_cam absent); a route started (SIGUSR2): route_soon for SOON_MS, then the map;
+ * the route over (SIGUSR2): the map HOLD_MS more, then no_route; a gate change writes the status at once. Switched to
+ * "route" while a route runs and the map shows: the map stays; back to "always": the map at once.
  * --patch: <dir>/patch.sock, a stand-in patchd (any number of clients): its last log line and, 50 ms later, its status
  * at each connection; every line it gets goes to this log; it answers as patchd 0.17 does: the five map settings 500 ms
  * after the last (refused "profile" with --own), apply and revert (busy, then done after 1 s), reboot (refused: a bench
@@ -61,6 +68,37 @@ const map = {
 };
 
 if (hudCam) map.hud_cam = String(hudCam);
+
+// 0.34: the HUD map always or only with a route, and the bench's stand-in gate (see the header)
+const SOON_MS = 3000, HOLD_MS = 30000;
+let hudWhen = flag('route') ? 'route' : 'always';
+let routing = false;                   // the navigation guides (SIGUSR2 flips it)
+let gate = 'off', gateAt = Date.now();  // off (not in route, or the HUD off), none, soon, on, hold
+let wasUp = false;                     // the HUD map was up at the last look (a switch to route keeps it)
+/** The gate's next state now; true when it changed. */
+function gateTick() {
+    const before = gate, now = Date.now();
+    if (hudWhen !== 'route' || map.hud !== 1) gate = 'off';
+    else if (gate === 'off') gate = routing ? (wasUp ? 'on' : 'soon') : 'none';
+    else if (gate === 'none' && routing) gate = 'soon';
+    else if (gate === 'soon' && !routing) gate = 'none';
+    else if (gate === 'soon' && now - gateAt >= SOON_MS) gate = 'on';
+    else if (gate === 'on' && !routing) gate = 'hold';
+    else if (gate === 'hold' && routing) gate = 'on';
+    else if (gate === 'hold' && now - gateAt >= HOLD_MS) gate = 'none';
+    if (gate !== before) { gateAt = now; log('HUD map gate: ' + before + ' -> ' + gate + (routing ? ' (a route runs)' : ' (no route)')); }
+    wasUp = map.hud === 1 && (gate === 'off' ? hudWhen !== 'route' : gate === 'on' || gate === 'hold');
+    return gate !== before;
+}
+/** The map's fields as the gate has them: shut (none, soon) says why, with nothing of the map's on the HUD. */
+function gated(s) {
+    s.hud_map_when = hudWhen;
+    if (gate === 'none' || gate === 'soon') {
+        Object.assign(s, { hud_state: 'off', hud_why: gate === 'soon' ? 'route_soon' : 'no_route', hud_reason: gate === 'soon' ? 'bench: a route, the map in a moment' : 'bench: no route',
+            hud_card: map.hud_turn_card ? 'no_map' : 'off', hud_cam: 'absent' });
+    }
+    return s;
+}
 function hosted() { try { return fs.readFileSync(path.join(dir, 'hosted'), 'utf8').trim() === '1'; } catch (e) { return false; } }
 function extra() {
     try {
@@ -85,14 +123,17 @@ function statusObj() {
     const h = hosted();
     if (h) s.hosted = 1;
     if (h !== wasHosted) { wasHosted = h; log(h ? 'map hosted (status "hosted": 1)' : 'map on its own slot'); }
-    return Object.assign(s, extra());
+    return Object.assign(gated(s), extra());
 }
 function writeStatus() {
     fs.writeFileSync(statusPath + '.tmp', JSON.stringify(statusObj()) + '\n', { mode: 0o644 });
     fs.renameSync(statusPath + '.tmp', statusPath);
 }
 setInterval(writeStatus, 1000);
+gateTick();
 writeStatus();
+// the gate looked at often; its change written at once (the render writes its status then, not on the next second)
+setInterval(() => { if (gateTick()) writeStatus(); }, 250);
 
 /** A render command (flat JSON, strings as the real protocol has them) applied to the map's fields. */
 function renderCmd(m) {
@@ -116,6 +157,11 @@ function renderCmd(m) {
         if (['5', '10', '15'].indexOf(m.fps) >= 0) map.mirror_fps = n(m.fps);
     }
     if (m.cmd === 'start' && ['map', 'sail', 'panel'].indexOf(m.target) >= 0) target = m.target === 'sail' ? 'map' : m.target;
+    if (m.cmd === 'hud_map') {
+        if (m.when === 'always' || m.when === 'route') { hudWhen = m.when; log('HUD map: ' + (m.when === 'route' ? 'only with a route' : 'always')); }
+        else log('hud_map not taken: "when" is always or route');
+    }
+    gateTick();
 }
 
 let owner = null;
@@ -150,9 +196,10 @@ net.createServer((c) => {
     const beat = setInterval(() => { if (owner === c) c.write(JSON.stringify(Object.assign({ ev: 'status' }, statusObj())) + '\n'); else clearInterval(beat); }, 1000);
     c.on('close', () => { clearInterval(beat); if (owner === c) owner = null; log('owner disconnected'); });
     c.on('error', () => {});
-}).listen(sockPath, () => log('listening on ' + sockPath + ', state ' + state + ', target ' + target + (busyLeft ? ', busy for ' + busyLeft : '')));
+}).listen(sockPath, () => log('listening on ' + sockPath + ', state ' + state + ', target ' + target + (busyLeft ? ', busy for ' + busyLeft : '') + ', HUD map ' + hudWhen));
 
 process.on('SIGUSR1', () => { state = state === 'showing' ? 'idle' : 'showing'; log('state -> ' + state); writeStatus(); });
+process.on('SIGUSR2', () => { routing = !routing; log(routing ? 'a route starts (the navigation guides)' : 'the route ends'); gateTick(); writeStatus(); });
 
 /* ---------------- --patch: a stand-in patchd ---------------- */
 if (withPatch) {

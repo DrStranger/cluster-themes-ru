@@ -4,6 +4,57 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 18 2026
 
+- **Cat Clusters 0.34.0: a G-ball in Track, the HUD map only with a route and the Auto layout, «Что нового».** Three
+  things the owner sees: in SPORT Track's music / trip box becomes a G-ball; the HUD can leave the phone's map to Maps
+  on cluster only while a route runs (with Maps on cluster 0.19) and show the new Auto layout otherwise; after each
+  update the page says in plain words what changed and what to do.
+  - **G-ball in Track:** press SPORT and Track's music / trip box turns into a G-meter with a 2 s trail, this drive's
+    grip envelope, the peak sideways, accelerating and braking g, and the peak of the last corner (over 0.3 g for more
+    than 1.5 s). No redraw: the speed never blinks. More › G-meter › G-ball: in SPORT (default), always or never (in
+    SPORT and always switch live; never, or back from it, rebuilds the theme, at the next stop while driving; out of
+    never on the move the box keeps the music / trip until that stop); if the car does not report its drive mode, pick
+    always. The box's figures are this drive's peaks («Пик вбок», «Пик разгона», «Пик торможения»), as on the G-meter
+    page. A BMW warning, a run or tyre card or a speed camera in the box covers the ball while it shows; the ball
+    comes back by itself. Track's tyre headers are a little narrower inside (nothing visible) so the ball costs no
+    extra layer. `shared/g_ball.js` loads at its first use; if it cannot load, Track still builds and goes on, the
+    ball's words empty.
+  - **Smart HUD and the Auto layout:** with Maps on cluster 0.19, «Карта» › «Карта на HUD»: «Всегда» (as before, the
+    default) or «Только с маршрутом». With the second, Maps on cluster's map is on the HUD only while a navigation
+    guides and is announced 3 s ahead (`hud_why` `route_soon`); Cat Clusters' HUD engine steps aside at once whatever
+    layout is chosen (`waze.js` `onHud` → `hud.js` `_wocCheck`; every rebuild reads the status again, so the HUD
+    switched on mid-route draws nothing either), so the HUD never has both, and takes the HUD back when the status
+    says `no_route`. «Без маршрута — …» says what shows instead; «Поставить «Авто»» picks the new layout. A map lost
+    during a route stays BMW's HUD with 0.32's «Вернуть карту на HUD»; the main screen then says «Всё работает, кроме
+    карты: …» with the map's reason (amber, also under the HUD card), not «HUD: карта». The speed camera on the HUD
+    follows the same rule: under Maps on cluster's arrow while its map is up, in our layout's directions window
+    without a route, and only on the cluster for the few seconds before the map (and while a lost map is away);
+    «Камеры» says so in grey for the seconds before the map, not as a fault, and in amber while a lost map is away
+    («карта пропала»). With Maps on cluster 0.18 or older nothing changes. New HUD layout **Auto**
+    (`shared/hud_auto.js`): the oil scale and an oil can while the engine is cold; shift lights, gear and SHIFT for
+    six seconds after a full-throttle stab (0.31's probe detector, `sig_probe` `fullLoadAt()`); one event line in the
+    HUD's label font (it has / and ·): the run result, a tyre low on pressure (`TYRE FL 2.1/2.5`), `ENGINE WARM` once
+    a drive; turn hints and the speed camera near a turn as in Warm-up. While a route starts the glass can show BMW's
+    own HUD for a moment before the map (`route_soon` 3 s ahead; the gap is about 2-3 s). The cameras' page now says
+    «в раскладке …» like the rest of the page (was «в макете …»). `docs/CONTROL.md` §5a.
+  - **«Что нового»** (`shared/page_news.js`): after an update the main screen's top line reads «Обновлено до 0.34 ·
+    Что нового» (blue; after a fault, before the tasks, never over a demo, the cameras' «Показать на приборке» too)
+    until the notes are opened or for five visits at least 10 min apart; More › «Что нового» (top right, the
+    controller's last place there) shows them any time: this version and the three before it (0.34; 0.33, the speed
+    cameras, whose notes are in the app for the first time, with turning them off before the German, Swiss,
+    Liechtenstein and Turkish border; 0.32; 0.31), what changed, where it is, what to do, in plain Russian with
+    English twins; every menu name in them is the page's own. A new install or a wiped data folder shows no line.
+    `data/panel/news.json`, written through a temporary file, fsync and a rename.
+  - **Bench:** the situations «Шар перегрузок» (`bench/scenarios/gball.json`) and «Без маршрута»
+    (`bench/scenarios/hud_route.json`); `bench/fake-waze.js` says `hud_map_when` in every status and takes the
+    `hud_map` command; `--route` starts it on «Только с маршрутом», SIGUSR2 starts and ends a route.
+  - **Checks:** new `tools/gball_check.js` (43) and `tools/hud_auto_check.js` (79), on Node 20 and in Node 8.16.2;
+    `page_check` 416 → 471, `map_check` 213 → 225, `hud_fit_check` 109 → 127, `cams_show_check` 102 → 108,
+    `es2017_check` 318 → 333; `nav_check` 199 (197 in Node 8, which does not see the Track generator next to the
+    repo), `cams_car_check` 254 / 260 as before; every suite on Node 20 and in Node 8.16.2.
+  - **Not yet checked on a car:** whether the F40 sends its drive mode (else «в SPORT» shows no ball: pick «всегда»),
+    the ball's left / right and its scale; the full-throttle detector; the 2-3 s at a route's start with «Только с
+    маршрутом»; how the KOMBI takes one more effect on the cluster.
+
 - **Cat Clusters 0.33.0: speed cameras on the cluster and the HUD, all of Europe from your server.** The warnings come
   only from a database of camera places: without a server, a built-in base of Serbia and its eight neighbours
   (OpenStreetMap); with your own server paired (Receiver 0.31.0 or newer, `RECV_CAMS` on), its `europe` pack, about 38

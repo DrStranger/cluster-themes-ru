@@ -14,6 +14,8 @@
  *                       'skipped' | 'hung' | 'none'; last: at most 40 characters, null without a value
  *   probe.newState()    { Light, VSM }: lazy_watch.js states; probe.retry() (the breaker removed); probe.diag(): a line
  *   probe.onChange(fn)  -> its removal: a row got its first value, a lazy state changed, a minute was summed up
+ *   probe.fullLoadAt()  (0.34.0) the mono ms of the last torque sample in a full-load stab (its start too), or null: the
+ *                       HUD's Auto layout shows its lights and gear for 6 s after it (hud.js loadPeer, hud_auto.js)
  *
  * One pass (subscribed in the constructor): FES statusFESVehicleDynamicSwitchHMI, statusFESDriveDynamics,
  * statusFESDriveStrategy, statusFESDisplay, statusDSCSwitchHMI, statusActualValueTorque2, statusVehicleDynamicEngine,
@@ -314,6 +316,7 @@ class SigProbe {
         this.tqHist = [];                  // [mono ms, Nm] of the last RISE_MS
         this.stab = null;                  // { at, a, rpm, v, peak, peakPct, peakBoost, active, timer }
         this.stabAt = -Infinity;
+        this.loadAt = null;                // 0.34.0: the monotonic ms of the last full-load sample (fullLoadAt, the HUD's Auto)
         this.fl = { n: 0, kick: 0, held: 0 }; this.flTrip = { n: 0, kick: 0, held: 0 };
         // the compared members
         this.fes = {}; this.prog = undefined; this.gbSeen = []; this.ddsGear = undefined;
@@ -438,6 +441,9 @@ class SigProbe {
 
     /** The retry was asked for in this run. */
     retried() { return !!(this.lazy && this.lazy.retried); }
+
+    /** The monotonic ms of the last torque sample in a full-load stab (its start too), or null: the HUD's Auto layout (hud_auto.js). */
+    fullLoadAt() { return isNum(this.loadAt) ? this.loadAt : null; }
 
     /** The developer details' line (Latin). */
     diag() {
@@ -784,6 +790,7 @@ class SigProbe {
     _fullLoad(t) {
         const s = this.stab, tq = this.tq, p = this.tqPct;
         if (s && s.active) {
+            this.loadAt = t;
             if (isNum(tq) && (s.peak === null || tq > s.peak)) s.peak = tq;
             if (isNum(p) && (s.peakPct === null || p > s.peakPct)) s.peakPct = p;
             if (isNum(this.boost) && (s.peakBoost === null || this.boost > s.peakBoost)) s.peakBoost = this.boost;
@@ -803,6 +810,7 @@ class SigProbe {
         const byPct = isNum(p) && p >= FL.PCT;
         if (!byTorque && !byPct) return;
         this.stabAt = t;
+        this.loadAt = t;
         this.stab = { at: t, a: this.gear, rpm: this.rpm, v: this.v, peak: isNum(tq) ? tq : null, peakPct: isNum(p) ? p : null, peakBoost: isNum(this.boost) ? this.boost : null,
             active: true, timer: null, done: false };
         const st = this.stab;

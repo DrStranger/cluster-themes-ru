@@ -23,9 +23,12 @@
  *                                    (why 'demo' | 'noSpeed' | 'moving' | 'notP' | 'hold', n: seconds of standing left)
  *   woc.show(where) / hudSize(pct) / hudPos(x, y) / keepShown(on)   a pair: the render's lines, then patchd's
  *   woc.turnCard(on) / guide(hide) / mirror(field, value)          the render alone (it keeps them itself)
+ *   woc.hudWhen(when)                0.34 «Карта на HUD»: 'always' | 'route' (Maps on cluster 0.19), the render alone, only
+ *                                    when its status has hud_map_when and says another value
  *   woc.apply() / revert() / reboot() / restart() / refresh()      patchd alone, each on the owner's press only
  *   woc.msg, woc.rs                  the last answer to show (gone after 30 s, on leaving the views, or once a status
- *                                    makes it moot), and the CarPlay restart's progress (an end kept 10 min at most)
+ *                                    makes it moot), and the CarPlay restart's progress (an end kept 10 min at most;
+ *                                    0.34: noRoute, the HUD map only with a route and none running)
  *   woc.close()                      at the exit: every socket and timer gone
  *
  * The rules it keeps (the contract's C.2 and C.4):
@@ -82,7 +85,7 @@ const T = {
 };
 /** Refusals of carplay-restart that only patchd's next status can lift (the rest pass by themselves: busy, lock, record). */
 const RS_STAYS = ['confirm', 'lever', 'moving', 'call', 'unsupported', 'pending', 'boot-limit', 'blocked', 'not-patched', 'not-armed', 'error', 'stock'];
-const RS_ENDS = ['noAnswer', 'failed', 'notBack'];
+const RS_ENDS = ['noAnswer', 'failed', 'notBack', 'noRoute'];
 const MAX_LINE = 65536;          // a line longer than this without a newline drops the connection
 const V2 = 'de.bmw.infotainment.vehicle.Vehicle2';
 const MAP_REPLIES = ['cluster-reply', 'hud-reply', 'hud-size-reply', 'hud-pos-reply', 'hud-keep-shown-reply'];
@@ -623,6 +626,19 @@ class WocCtl {
     }
     /** The turn arrow over the HUD map (the render keeps it). */
     turnCard(on) { const v = on ? 1 : 0; const ok = this._render({ cmd: 'turn_card', hud: String(v) }, 'HUD turn arrow ' + (v ? 'on' : 'off')); if (ok) this._ask('hud_turn_card', v); return ok; }
+    /**
+     * 0.34 «Карта на HUD»: Maps on cluster 0.19's HUD map 'always' or only with a 'route' (the render keeps it). Only to a
+     * render whose status has hud_map_when, only a value it does not show already: one press, one line.
+     */
+    hudWhen(when) {
+        if (when !== 'always' && when !== 'route') return false;
+        const now = this.shown('hud_map_when');
+        if (now !== 'always' && now !== 'route') return false;
+        if (now === when) return false;
+        const ok = this._render({ cmd: 'hud_map', when }, 'HUD map ' + (when === 'route' ? 'only with a route' : 'always'));
+        if (ok) this._ask('hud_map_when', when);
+        return ok;
+    }
     /** BMW's own turn box hidden (the render keeps it). */
     guide(hide) { const v = hide ? 1 : 0; const ok = this._render({ cmd: 'guide', hide: v }, 'BMW\'s turn box ' + (v ? 'hidden' : 'shown')); if (ok) this._ask('hide_bmw_guidance', v); return ok; }
     /** The copy of CarPlay's screen: field 'mode' (off | carplay), 'crop', 'zoom', 'shift' or 'fps'. */
@@ -743,7 +759,11 @@ class WocCtl {
             this._rsSet({ phase: 'failed', code: str(cr.code, 24) || 'error', reason: str(cr.reason, 200), at: mono() });
         }
     }
-    /** After «done»: the map back on the HUD (hud_why "" or shared) within 60 s, else not back. */
+    /**
+     * After «done»: the map back on the HUD (hud_why "" or shared) within 60 s, else not back. 0.34: Maps on cluster 0.19
+     * with its HUD map only for routes and none running (hud_why no_route or route_wait): noRoute, the map comes with one
+     * (still watched: back within the 60 s is «Карта вернулась»).
+     */
     _watchBack() {
         clearInterval(this.rsWatch);
         const t0 = mono();
@@ -753,9 +773,17 @@ class WocCtl {
             if (m.hud === 1) return m.hud_why === '' || m.hud_why === 'shared';
             return m.cluster === 1 && W.state === 'showing';
         };
+        const noRoute = () => { const W = this.W(), m = W && W.map; return !!(m && m.hud === 1 && (m.hud_why === 'no_route' || m.hud_why === 'route_wait')); };
         this.rsWatch = setInterval(() => {
             if (this.closed) { clearInterval(this.rsWatch); return; }
-            if (back()) {
+            if (!back() && noRoute()) {
+                if (!(this.rs && this.rs.phase === 'noRoute')) {
+                    this.log.info('map: no route after the CarPlay restart: the HUD map comes with one');
+                    this._rsSet({ phase: 'noRoute', at: mono() });
+                    this._changed();
+                }
+                if (mono() - t0 >= T.BACK_MS) { clearInterval(this.rsWatch); this.rsWatch = null; }
+            } else if (back()) {
                 clearInterval(this.rsWatch); this.rsWatch = null;
                 this.log.info('map: the map came back after the CarPlay restart');
                 this._rsSet({ phase: 'back', at: mono() });
@@ -764,6 +792,7 @@ class WocCtl {
                 if (t && t.unref) t.unref();
             } else if (mono() - t0 >= T.BACK_MS) {
                 clearInterval(this.rsWatch); this.rsWatch = null;
+                if (this.rs && this.rs.phase === 'noRoute') return;      // said already: the map comes with a route
                 this.log.info('map: the map did not come back within 60 s of the CarPlay restart');
                 this._rsSet({ phase: 'notBack', at: mono() });
                 this._changed();

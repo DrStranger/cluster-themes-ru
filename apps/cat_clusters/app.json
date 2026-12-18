@@ -1,8 +1,8 @@
 {
   "id": "cat_clusters",
   "title": "Cat Clusters",
-  "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Maps on cluster's map set from here: where it shows, the HUD map, a lost map brought back. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.33.0",
+  "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track (a G-ball in SPORT), Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Auto, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Speed cameras on the cluster and the HUD from a database of camera places, off where the law bans them: the Balkans built in (not Bosnia or North Macedonia), Europe from your own server. Maps on cluster's map set from here: where it shows, the HUD map (or only with a route), a lost map brought back. After each update the page says in plain words what changed and what to do. Replaces Cluster Themes RU and HUD Widgets RU",
+  "version": "0.34.0",
   "requires": {
     "cluster-render": "0.8.2",
     "cat-clusters-mirror": "0.2.0"
@@ -77,7 +77,10 @@
     "cams_show.js",
     "cam_draw.js",
     "hud_extras.js",
-    "page_cams.js"
+    "page_cams.js",
+    "g_ball.js",
+    "hud_auto.js",
+    "page_news.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -968,6 +971,26 @@
       "default": true
     },
     {
+      "key": "c_gBall",
+      "label": "Cluster: G-ball in Track",
+      "type": "choice",
+      "default": "sport",
+      "options": [
+        [
+          "sport",
+          "In SPORT"
+        ],
+        [
+          "always",
+          "Always"
+        ],
+        [
+          "never",
+          "Never"
+        ]
+      ]
+    },
+    {
       "key": "h_on",
       "label": "HUD: Show a layout",
       "type": "bool",
@@ -986,6 +1009,10 @@
         [
           "daily",
           "Daily"
+        ],
+        [
+          "auto",
+          "Auto"
         ],
         [
           "sport",
@@ -1062,6 +1089,10 @@
           "Daily"
         ],
         [
+          "auto",
+          "Auto"
+        ],
+        [
           "sport",
           "Sport"
         ],
@@ -1122,6 +1153,10 @@
           "Daily"
         ],
         [
+          "auto",
+          "Auto"
+        ],
+        [
           "sport",
           "Sport"
         ],
@@ -1180,6 +1215,10 @@
         [
           "daily",
           "Daily"
+        ],
+        [
+          "auto",
+          "Auto"
         ],
         [
           "sport",

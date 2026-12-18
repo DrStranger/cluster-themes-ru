@@ -110,7 +110,12 @@ function cardLine(p) {
     if (d.src === 'loading') return { text: L('loading the base…'), tone: 'grey' };
     const pos = posOf(v);
     if (pos === 'none' || pos === 'skipped') return { text: L('no position from the car'), tone: 'amber' };
-    if (c.where === 'hud' && routeOf(p).r === 'none') return { text: L('on · nowhere to show on the HUD'), tone: 'amber' };
+    if (c.where === 'hud') {
+        const r = routeOf(p);
+        // 0.34 smart HUD: the seconds before Maps on cluster's map (or under it): not a fault, grey
+        if (r.r === 'none' && r.why === 'smart') return { text: L('on · the map has the HUD now'), tone: 'grey' };
+        if (r.r === 'none') return { text: L('on · nowhere to show on the HUD'), tone: 'amber' };
+    }
     if (pos === 'wait') return { text: L('waiting for the car\'s position'), tone: 'grey' };
     if (d.src === 'base') return { text: L('on · only Serbia and neighbours'), tone: 'green' };
     if (isNum(d.ageDays) && d.ageDays >= 7) return { text: L('on · base not updated since {0}', dateOf(p, d.checked)), tone: 'amber' };
@@ -196,6 +201,7 @@ function stateOf(p, v, c, route) {
     if (d.src === 'loading') return [L('Loading the base…'), C.dim, L('It takes a few seconds.')];
     const pos = posOf(v);
     if (pos === 'none' || pos === 'skipped') return [L('No position from the car'), C.amber, L('No warnings without coordinates.')];
+    if (c.where === 'hud' && route.r === 'none' && route.why === 'smart') return [L('On: the map has the HUD now'), C.dim, hudWords(p, route, c, v)[0]];
     if (c.where === 'hud' && route.r === 'none') return [L('On, but nowhere on the HUD'), C.amber, hudWords(p, route, c, v)[0]];
     if (pos === 'wait') return [L('Waiting for the car\'s position'), C.dim, L('It comes on the move.')];
     return [L('Warning on'), C.live, c.where === 'cluster' ? L('on the cluster only') : c.where === 'hud' ? L('on the HUD only') : L('on the cluster and the HUD')];
@@ -291,7 +297,13 @@ function hudWords(p, route, c, v) {
         if (['stale', 'absent', 'bad'].indexOf(route.hudCam) >= 0 && camUp) return [L('On the HUD: Maps on cluster gets no data'), C.amber];
         return [L('On the HUD: drawn by Maps on cluster'), C.live];
     }
-    if (route.r === 'own') return [L('On the HUD: in the {0} layout', route.name || 'HUD'), C.live];
+    // the layout by its id in the page's words (0.34: «Авто», not the option's Latin «Auto»), else as the engine named it
+    if (route.r === 'own') return [L('On the HUD: in the {0} layout', route.id ? PT.themeName('hud', route.id) : route.name || 'HUD'), C.live];
+    // 0.34 smart HUD (cams_show.js route none, our engine stepped aside for Maps on cluster's map): the seconds before its
+    // map in grey; no room under it, or the map lost while a route runs, in amber
+    if (route.why === 'smart') return [L('On the HUD: Maps on cluster\'s map now'), C.dim];
+    if (route.why === 'noRoom') return [L('On the HUD: no room under Maps on cluster\'s map'), C.amber];
+    if (route.why === 'mapLost') return [L('On the HUD: the map is lost, no camera on the HUD'), C.amber];
     if (route.why === 'oldWoc') return [L('On the HUD: update Maps on cluster to 0.18'), C.amber];
     if (route.why === 'navOff') return [L('On the HUD: turn on Turn directions in More › HUD look'), C.amber];
     if (route.why === 'foreign') return [L('On the HUD: the folder belongs to another app'), C.amber];

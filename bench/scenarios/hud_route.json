@@ -1,0 +1,4 @@
+{"id":"hud_route","title":"Без маршрута","hint":"«Карта на HUD: только с маршрутом», маршрута нет: на HUD раскладка Cat Clusters; мотор холодный — «Авто» покажет масло","order":10,
+ "signals":{"rpm":800,"speed":0,"gear":0,"oil":45,"coolant":60,"boost":0,"torque":30,"fuelL":38,"range":310,"ambient":12,"tyreP":2.3,"tyreT":12,"gLat":0,"gLong":0,"program":""},
+ "drive":"comfort","music":false,"nav":"off","map":false,"alert":"off",
+ "woc":{"cluster":0,"hud":1,"hud_map_when":"route","hud_state":"off","hud_why":"no_route","hud_card":"no_map","hud_cam":"absent"}}

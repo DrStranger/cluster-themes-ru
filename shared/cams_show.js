@@ -18,7 +18,7 @@
  *   show.mapHead()                     Track's map head while a camera is up (Latin, capitals), or null
  *   show.pill()                        our own HUD's picture (route 'own'): cam_draw.js pill()'s p plus urgent, or null
  *   show.fields()                      the file's camera (route 'woc'), or null
- *   show.route(page)                   { r: 'off' | 'woc' | 'own' | 'none', why, hudCam, name, file }; page: as the page tells
+ *   show.route(page)                   { r: 'off' | 'woc' | 'own' | 'none', why, hudCam, name, id, file }; page: as the page tells
  *                                      it (not the lever, not a demo: where it would show)
  *   show.drive(ev)                     'start' / 'end:<why>' from both engines (hud.js onDrive): one drive, one line
  *   show.diag()                        the developer details' line «Cams: …»
@@ -43,8 +43,12 @@
  *   60 s at 20 km/h or more, and no position from the car (none, absent, error, hung, skipped and not joined) or no base.
  * - The HUD (route): off (the cameras off, only the cluster, P, the drive demo), woc (Maps on cluster's fresh status:
  *   its map on the HUD, hud_why '' or 'shared', hud_cam there and not 'no_room', and the file written: it draws the
- *   camera from the file), own (our HUD engine draws a layout with its directions window shown), none (why: 'foreign'
- *   the folder another user's or not a folder, 'write' the file not written, 'oldWoc', 'navOff', 'nowhere'). While the
+ *   camera from the file), own (our HUD engine draws a layout with its directions window shown; name its label, id its
+ *   id), none (why: 'foreign' the folder another user's or not a folder, 'write' the file not written, 'oldWoc', 'navOff',
+ *   'nowhere'; 0.34, our HUD engine stepped aside for Maps on cluster's map, «Только с маршрутом»: camsCanShow() says
+ *   'wocHeld', and the reason is, in this order, 'foreign' / 'write' as above, 'noRoom' (its map on the HUD, the tall
+ *   card does not fit), 'smart' (its map on the HUD, or coming: route_soon, no_picture, no_renderer while the HUD state
+ *   is 'starting') or 'mapLost' (a route runs and the map went: lost stream, frozen, a slot taken)). While the
  *   file cannot be written and Maps on cluster could draw the camera, the route goes on to own or none, and the file is
  *   tried again with each camera's write: woc once it is written. Never a new HUD client for a camera.
  * The log (main.js tags it [cams]): 'cams: show <cluster and HUD|cluster|HUD>' (the start, a change), 'cams: HUD: Maps on
@@ -455,12 +459,13 @@ class CamsShow {
             try { motion = (this.hooks.stage && this.hooks.stage() === 'P') || !!(this.hooks.demo && this.hooks.demo()); } catch (e) { motion = false; }
             if (motion) return { r: 'off', why: 'motion' };
         }
-        let map = null, fresh = false;
+        let map = null, fresh = false, hudState = '';
         try {
             const wz = this.hooks.waze ? this.hooks.waze() : null;
             const st = wz && wz.st;
             fresh = !!st && isNum(wz.stAt) && wz.stAt > 0 && this.mono() - wz.stAt <= WOC_FRESH_MS && this.mono() >= wz.stAt - 1000;
             map = st && st.map ? st.map : null;
+            hudState = st && st.hud && typeof st.hud.state === 'string' ? st.hud.state : '';
         } catch (e) { map = null; }
         const onHud = !!(fresh && map && map.hud === 1 && (map.hud_why === '' || map.hud_why === 'shared'));
         const hudCam = map && typeof map.hud_cam === 'string' ? map.hud_cam : null;
@@ -474,7 +479,16 @@ class CamsShow {
         const file = wocCan ? code : null;
         let h = null;
         try { h = this.hooks.hud ? this.hooks.hud() : null; } catch (e) { h = null; }
-        if (h && h.ok) return { r: 'own', name: h.name || '', file };
+        if (h && h.ok) return { r: 'own', name: h.name || '', id: h.id || '', file };
+        if (h && h.why === 'wocHeld') {   // 0.34 smart HUD: our engine yields to Maps on cluster's map; never a second HUD client
+            // the map coming: route_soon, no_picture (just On, no frame yet), or no_renderer while the HUD state is 'starting'
+            // (just On: the new HUD feed's link to the render is not up yet); a render away for long ('error') is a lost map
+            const coming = !!map && (map.hud_why === 'route_soon' || map.hud_why === 'no_picture' || (map.hud_why === 'no_renderer' && hudState === 'starting'));
+            const why = code === 'foreign' || code === 'notdir' ? 'foreign' : file ? 'write'
+                : onHud && hudCam === 'no_room' ? 'noRoom'
+                : onHud || coming ? 'smart' : 'mapLost';
+            return { r: 'none', why, hudCam, file };
+        }
         let why = 'nowhere';
         if (code === 'foreign' || code === 'notdir') why = 'foreign';
         else if (file) why = 'write';

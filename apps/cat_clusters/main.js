@@ -72,7 +72,7 @@ const ENGINES = {
     cluster: {
         name: 'Cluster', prefix: 'c_', dir: 'panel', hello: 'cat_clusters', tag: '[cluster]',
         own: ['on', 'hudLayout', 'byMode', 'inComfort', 'inSport', 'inEco', 'inHybrid', 'inElectric', 'showBoost', 'mapInTheme',
-            'bmwAlerts', 'keepStrip', 'cameraNotch', 'nightDim', 'badge', 'badgeBMW', 'mapNight'],
+            'bmwAlerts', 'keepStrip', 'cameraNotch', 'nightDim', 'badge', 'badgeBMW', 'mapNight', 'gBall'],   // gBall: 0.34.0, Track's G-ball (c_gBall)
     },
     hud: {
         name: 'HUD', prefix: 'h_', dir: 'hud', hello: 'cat_clusters_hud', tag: '[hud]',
@@ -99,7 +99,7 @@ const CFG = {
     },
     hud: {
         what: 'HUD',
-        look: { name: 'Layouts', style: 'cards', tags: { daily: 'gear · clock · oil', sport: 'rev bar · temps · boost', redline: 'shift lights · shift score', minimal: 'round BMW speed', shiftonly: 'lights · gear', boost: 'boost · peak', warmup: 'oil · coolant · intake', track: 'lights · G-meter', cruise: 'range · trip', retro: 'amber digital', mview: 'rev band · km/h', vector: 'lights · now playing' } },
+        look: { name: 'Layouts', style: 'cards', tags: { daily: 'gear · clock · oil', sport: 'rev bar · temps · boost', redline: 'shift lights · shift score', minimal: 'round BMW speed', shiftonly: 'lights · gear', boost: 'boost · peak', warmup: 'oil · coolant · intake', track: 'lights · G-meter', cruise: 'range · trip', retro: 'amber digital', mview: 'rev band · km/h', vector: 'lights · now playing', auto: 'cold oil · lights at full throttle · runs · tyres' } },
         tabs: ['look', 'readouts', 'position', 'colours', 'alerts', 'gmeter', 'settings'],
         // Engine too: the merged manifest has FES statusVehicleDynamicEngine, which only the cluster app had
         modeCheck: ['HMI', 'MDrive', 'Engine', 'Sport2'],
@@ -320,6 +320,10 @@ function startEngines(base) {
     // Maps on cluster's own next turn (its status file, read by the cluster's waze.js) for the HUD's nav widget too,
     // while BMW's guidance lists none (hud.js _wocTurn)
     if (cluster && hud) hud.wocPeer = cluster;
+    // 0.34 smart HUD: Maps on cluster's status (the cluster's waze.js) tells the HUD engine at once when its HUD map comes or
+    // goes (hud.js _wocCheck); the signal probe's full-load stabs for the HUD's Auto layout (hud.js loadPeer)
+    if (cluster && hud && cluster.waze) cluster.waze.onHud = () => { if (hud.wocPeer) hud._guard('smart HUD', () => hud._wocCheck()); };
+    if (hud && probe) hud.loadPeer = probe;
     // the run timer: the drive at a start from the cluster's engine (else the HUD's; the drive demo's mode is not the
     // car's: its kept one), every finished run to the trip recorder's meta, its timer gone at the exit
     if (runs) {
@@ -363,6 +367,7 @@ function startEngines(base) {
             base.log.error('[sig] signal probe failed to start: ' + (err && err.stack || err));
             // onDrive stays (the cameras' display): its call to the probe goes quiet by itself
             probe = null;
+            if (engines[1].hud) engines[1].hud.loadPeer = null;       // 0.34: the Auto layout's lights without the probe: none
         }
     }
     // Maps on cluster's link for the page's «Карта» (shared/woc_ctl.js, 0.32): made once here, idle until the page shows the

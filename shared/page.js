@@ -12,7 +12,10 @@
  * once, the picture opens the gallery, an on / off switch), the map's card «Карта» (page_map.js, loaded with care, 0.32:
  * it opens «Карта» and «Карта › Ещё»; Maps on cluster's sockets through opts.woc, shared/woc_ctl.js), the cameras' card
  * «Камеры» (page_cams.js, loaded with care, 0.33.0: it opens «Камеры» and «Камеры: страны»; the cameras' display through
- * page.cams or opts.cams, shared/cams_show.js; without page_cams.js the bottom row is 0.32's), and More. More's
+ * page.cams or opts.cams, shared/cams_show.js; without page_cams.js the bottom row is 0.32's), and More. After an
+ * update the line of state reads «Обновлено до … · Что нового» (page_news.js, loaded with care, 0.34: after a fault,
+ * before the tasks, never over a demo; the controller's first place) until the notes are opened or five visits went by;
+ * More's header has «Что нового ›» (the controller's last place there). More's
  * tiles open the sub-pages (page_views.js), the Recorder (page_recorder.js, loaded with care) and Checks
  * (page_checks.js); the last one opens the kit's own settings list.
  *
@@ -58,7 +61,7 @@ const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
 const PHEV_KEY = { hybrid: 'inHybrid', electric: 'inElectric' };
 const CALS = ['grid', 'mapcal', 'wincal'];      // the calibration pictures (More > Checks > Calibration)
 const MODE_NAME = { inComfort: 'COMFORT', inSport: 'SPORT', inEco: 'ECO PRO', inHybrid: 'HYBRID', inElectric: 'ELECTRIC' };
-const TONE = { fault: C.amber, task: C.amber, demo: C.blueHi, wait: C.blueHi, map: C.amber, ok: C.green, off: C.dim };
+const TONE = { fault: C.amber, news: C.blueHi, task: C.amber, demo: C.blueHi, wait: C.blueHi, map: C.amber, ok: C.green, off: C.dim };
 
 // the kit's own chrome (header, bar, Settings sheet) in BMW blue, to match the page
 Object.assign(themes.THEMES.m_tricolour, { sel: C.blue, selText: '#ffffff', accent2: C.blueHi, bg: C.bg });
@@ -91,6 +94,21 @@ function camsPage(log) {
         return m && typeof m.card === 'function' ? m : null;
     } catch (e) {
         try { log.error('page: page_cams.js did not load: ' + (e && e.stack || e)); } catch (x) { /* no log */ }
+        return null;
+    }
+}
+
+/**
+ * «Что нового» (page_news.js, 0.34): the main screen's line after an update, More's «Что нового ›» and the view, loaded
+ * here with care as the map's are: null when it did not load (then no line and no button; the page goes on).
+ */
+function newsPage(log) {
+    try {
+        const m = require('./page_news');
+        if (m && m.VIEWS) Object.keys(m.VIEWS).forEach((k) => { VIEWS[k] = m.VIEWS[k]; });
+        return m && typeof m.load === 'function' ? m : null;
+    } catch (e) {
+        try { log.error('page: page_news.js did not load: ' + (e && e.stack || e)); } catch (x) { /* no log */ }
         return null;
     }
 }
@@ -129,6 +147,11 @@ class Page {
         this.recPage = recorderPage(ctx.log);
         this.mapPage = mapPage(ctx.log);
         this.camsPage = camsPage(ctx.log);
+        // «Что нового»: its state read here, before PageStatus.start() writes checks.json (an earlier page's checks.json
+        // is how an update from before the notes is told from a new install)
+        this.newsPage = newsPage(ctx.log);
+        this.news = null;
+        if (this.newsPage) { try { this.news = this.newsPage.load(ctx); } catch (e) { ctx.log.warn('page: news: ' + e); } }
         this.seen = true;                // the screen is seen (ctx.ui.onVisible 'MAIN'): «Карта» holds its sockets only then
         this.E = {};
         (engines || []).filter(Boolean).forEach((e) => {
@@ -184,6 +207,7 @@ class Page {
             if (name !== 'MAIN') return;
             this.seen = !!v;
             if (!v && this.probe) this.probe.stop();
+            if (!v) this._news('hidden');
             const top = this.top(), def = VIEWS[top.v];
             if (def && def.shown) { try { def.shown(this, top, !!v); } catch (e) { this.ctx.log.warn('page shown ' + top.v + ': ' + e); } }
             if (v && top.v === 'main') this._mapPeek();
@@ -193,6 +217,17 @@ class Page {
         this.render();
     }
     kick() { if (this.loop && this.loop.kick) this.loop.kick(); }
+    /** The main screen's «Что нового» line (page_status.js asks): null when none, or page_news.js did not load. */
+    newsPhrase() { return this._news('phrase') || null; }
+    /** page_news.js fn(this), never a throw into the page (one warning per kind). */
+    _news(fn) {
+        if (!this.newsPage) return null;
+        try { return this.newsPage[fn](this); } catch (e) {
+            const k = '_newsWarned_' + fn;
+            if (!this[k]) { this[k] = true; this.ctx.log.warn('page: news ' + fn + ': ' + e); }
+            return null;
+        }
+    }
     theme() { return this.ctx.theme(); }
 
     /* ---------------- views ---------------- */
@@ -433,7 +468,10 @@ class Page {
     /* ---------- the main screen (ui_spec 3.1) ---------- */
     mainView(cv, bottom) {
         const gpu = this.gpu;
-        this.phraseRow(cv, this.status.phrase({ tasks: gpu }), gpu);
+        const ph = this.status.phrase({ tasks: gpu });
+        this.phraseRow(cv, ph, gpu);
+        // the line «Обновлено до …» seen on the screen: one visit counted (page_news.js seen())
+        if (ph.task === 'news' && gpu && this.seen) this._news('seen');
         const c = this.E.cluster, h = this.E.hud;
         if (c && h && c.hud && h.hud) {
             this.card(cv, c, 16, 102, 852, 318, false);
@@ -466,7 +504,7 @@ class Page {
         const room = w - 40 - (act ? 40 : 12);
         const tw = this.tx(cv, ph.text, x + 38, y + 32, SZ.phrase, ph.tone === 'ok' || ph.tone === 'off' ? C.text : tone, { font: 'bold', maxW: room });
         if (ph.tail && room - tw > 60) this.tx(cv, ph.tail, x + 38 + tw + 12, y + 31, SZ.tail, C.dim, { maxW: room - tw - 12 });
-        if (act) cv.target(x, y - 6, w, 56, () => { ph.run(); this.kick(); }, 'task', 12);
+        if (act) cv.target(x, y - 6, w, 56, () => { ph.run(); this.kick(); }, ph.key || 'task', 12);
     }
 
     /**
@@ -519,6 +557,12 @@ class Page {
         if (hud.screen && hud.screen.yielded) {
             line = isHud ? L('The cluster has the screen: press an arrow or the picture to take it back') : L('The HUD has the screen: press an arrow or the picture to take it back');
             col = C.amber;
+        } else if (isHud && on && hud.wocHeld) {
+            // 0.34 smart HUD: the engine stepped aside for Maps on cluster's map (a route runs): no fault, the layout comes back;
+            // a route whose map went (stream_lost, slot_*, ...) leaves BMW's own HUD on the glass: its reason, in amber
+            const wm = typeof hud.wocMapNow === 'function' ? hud.wocMapNow() : null;
+            if (wm && wm.now === 'lost') { line = L('HUD: {0}', PT.hudWhy(wm.why, wm.others)); col = C.amber; }
+            else { line = L('The map has the HUD now: a route runs'); col = C.dim; }
         }
         this.tx(cv, name, nx, y + 286, SZ.name, '#ffffff', { font: 'bold', align: al, maxW: nw });
         if (line) this.tx(cv, line, nx, y + 312, SZ.note, col, { align: al, maxW: nw });
@@ -638,6 +682,8 @@ class Page {
             lines.forEach((s, k) => this.tx(cv, s, x + 22, y + 78 + k * 27, SZ.note, t.warn ? C.amber : C.dim, { maxW: w - 44 }));
             cv.target(x, y, w, h, () => t.run(), 'tile:' + t.id, 16);
         });
+        // «Что нового ›» in the header's right, after the tiles (the controller's last place here)
+        if (this.newsPage) { try { this.newsPage.pill(this, cv, X1, 50, 52); } catch (e) { this._newsPillWarned || this.ctx.log.warn('page: news pill: ' + e); this._newsPillWarned = true; } }
     }
 
     /** The recorder's tile (after Demo); "did not start" when page_recorder.js did not load or its tile threw. */

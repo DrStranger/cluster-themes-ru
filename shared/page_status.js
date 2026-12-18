@@ -4,7 +4,7 @@
  * of them in <data>/panel/checks.json.
  *
  *   const st = new PageStatus(page);  st.start();     // reads checks.json, runs the one-time "on" migration
- *   st.phrase({ tasks })  -> { tone, text, tail, run, task }   tone: fault | task | demo | wait | map | ok | off
+ *   st.phrase({ tasks })  -> { tone, text, tail, run, task, key }   tone: fault | news | task | demo | wait | map | ok | off
  *   st.tasks()            -> [{ id: 'T1'..'T4', text, run }]   only while each is still to do
  *   st.pending()          -> how many of them wait in More > Checks (T1, T2: the More button's amber dot)
  *   st.get(k), st.mark(k, v)                                   checks.json's fields
@@ -12,10 +12,13 @@
  *
  * The phrase is worked out from the engines' own fields (activeName, vehHeld, claimBy, screen, problem, their
  * cluster-render client and its hello), waze.js info(), the mirror helper's status, the HUD probe, hud_size.json and
- * checks.json; nothing in hud.js changes for it. The first that applies shows: 1 a fault (amber), 2 a task (amber, a
+ * checks.json; nothing in hud.js changes for it. The first that applies shows: 1 a fault (amber), 1b «Обновлено до …
+ * · Что нового» after an update (blue, page.js newsPhrase(), page_news.js, 0.34: only where the page can be pressed,
+ * never over a demo playing: the drive's, BMW's warnings' or the cameras' show), 2 a task (amber, a
  * press opens the view for it; "· 2 more" when there are more), 3 a demo, the drive or BMW's warnings (a press stops
  * both), 4 waiting (blue), 5 the
- * map in the theme (amber), 6 all well (green), or BMW's own on both (grey).
+ * map in the theme (amber), 5b (0.34) the HUD map lost during a route while the HUD stepped aside for it (amber),
+ * 6 all well (green), or BMW's own on both (grey).
  *
  * checks.json: { onMigrated, mirrorDone, mirrorAskedAt, mirrorNoRemind, probeDone, probeNoRemind, positionSeen,
  * f40Asked, f40EngineAsked, track6Migrated, calPrev }. /run is emptied at every start of the head unit, so what was done is kept here.
@@ -244,6 +247,13 @@ class PageStatus {
         if (failed.length) return { tone: 'fault', text: isHud(failed[0]) ? L('HUD did not start: details in More › Checks') : L('Cluster did not start: details in More › Checks') };
         const bad = live.find((e) => e.hud.problem || (e.hud.client && !e.hud.client.ready && e.hud.client.quarantined));
         if (bad) return { tone: 'fault', text: isHud(bad) ? L('Error on the HUD: details in More › Checks') : L('Error on the cluster: details in More › Checks') };
+        // 1b. «Что нового» after an update (page_news.js): only where the page can be pressed, never over a demo playing
+        //     (the drive's, BMW's warnings', the cameras' «Показать на приборке»: the same set as the header's DEMO chip)
+        const demoNow = live.some((e) => (e.hud.demoPlaying && e.hud.demoPlaying()) || (e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying()) || (e.hud.camsDemoPlaying && e.hud.camsDemoPlaying()));
+        if (o.tasks !== false && !demoNow && typeof p.newsPhrase === 'function') {
+            const n = p.newsPhrase();
+            if (n) return n;
+        }
         // 2. tasks (only where the page can be pressed)
         if (o.tasks !== false) {
             const t = this.tasks();
@@ -263,7 +273,7 @@ class PageStatus {
         }
         // 4. waiting
         if (offline.length) return { tone: 'wait', text: L('Connecting to the cluster…') };
-        if (live.some((e) => e.hud.activeName === 'off' && e.hud.vehHeld)) return { tone: 'wait', text: L('The car is off: the themes come back by themselves') };
+        if (live.some((e) => e.hud.activeName === 'off' && e.hud.vehHeld && !e.hud.wocHeld)) return { tone: 'wait', text: L('The car is off: the themes come back by themselves') };
         const held = live.find((e) => e.hud.activeName === 'off' && e.hud.claimBy);
         if (held) {
             const by = String(held.hud.claimBy), name = by.charAt(0).toUpperCase() + by.slice(1);
@@ -278,10 +288,16 @@ class PageStatus {
             const m = p.mapInfo();
             if (!m.ok) return { tone: 'map', text: L('Everything works except the map: {0}', m.text) };
         }
-        // 6. all well
-        const shown = live.filter((e) => e.hud.activeName && e.hud.activeName !== 'off');
+        // 5b. 0.34 smart HUD: a HUD engine stepped aside for a route whose map went (stream_lost, slot_*, ...): BMW's own HUD
+        //     is on the glass, not the map
+        const lostOf = (e) => { const wm = e.hud.wocHeld === true && typeof e.hud.wocMapNow === 'function' ? e.hud.wocMapNow() : null; return wm && wm.now === 'lost' ? wm : null; };
+        const lostHud = live.find((e) => e.hud.activeName === 'off' && lostOf(e));
+        if (lostHud) { const wm = lostOf(lostHud); return { tone: 'map', text: L('Everything works except the map: {0}', PT.hudWhy(wm.why, wm.others)) }; }
+        // 6. all well (0.34: a HUD engine stepped aside for Maps on cluster's map, up or coming, counts as shown: «HUD: карта»)
+        const toMap = (e) => e.hud.activeName === 'off' && e.hud.wocHeld === true;
+        const shown = live.filter((e) => (e.hud.activeName && e.hud.activeName !== 'off') || toMap(e));
         if (!shown.length) return { tone: 'off', text: L('Showing BMW\'s own cluster and HUD') };
-        const name = (e) => p.themeName(e, e.hud.activeName);
+        const name = (e) => (toMap(e) ? L('the map') : p.themeName(e, e.hud.activeName));
         const sc = shown.find((e) => e.id === 'cluster'), sh = shown.find((e) => e.id === 'hud');
         const tail = sc && sh ? L('· cluster: {0} · HUD: {1}', name(sc), name(sh)) : sc ? L('· cluster: {0}', name(sc)) : L('· HUD: {0}', name(sh));
         return { tone: 'ok', text: L('Everything works'), tail };

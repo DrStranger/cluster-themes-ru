@@ -1,0 +1,4 @@
+{"id":"gball","title":"Шар перегрузок","hint":"SPORT: шар вместо музыки, поворот каждые 3,5 с; «Comfort» вернёт музыку","order":9,
+ "signals":{"speed":{"wave":"sine","min":60,"max":90,"period":8000},"rpm":{"wave":"sine","min":3000,"max":5000,"period":8000},"gear":3,"oil":100,"coolant":92,"boost":0.8,"torque":300,"fuelL":40,"range":320,"ambient":15,"tyreP":2.5,"tyreT":35,
+   "gLat":{"wave":"sine","min":-0.85,"max":0.85,"period":7000},"gLong":{"wave":"sine","min":-0.7,"max":0.4,"period":7000,"phase":0.25},"program":"S"},
+ "drive":"sport","music":true,"nav":"off","map":false,"alert":"off"}

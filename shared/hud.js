@@ -146,6 +146,16 @@
  *             drawing, a layout's "flipX" / "flipY" swap again. g is averaged over 150 ms and a sample over 3 g is
  *             dropped (also for the tokens). The envelope and the bests (tokens, the page's G-meter tab) last until
  *             resetG(), the next drive's start (THIS TRIP, _trip), the app's restart or the switch between demo and car data.
+ *             0.34.0: Track's G-ball is one (gball, showWhen "gBall" in its music / trip box); a hidden G-meter sends nothing.
+ * 0.34 smart HUD (shared/hud_auto.js; docs/CONTROL.md §5a): with Maps on cluster 0.19 on «Только с маршрутом» (its status's
+ *   hud_map_when route, the HUD map on) the HUD engine draws nothing at all, whatever the layout, while that status says
+ *   anything but no_route or route_wait: the map has the HUD, or comes in 3 s (route_soon), or went with the route still
+ *   on (a lost stream: BMW's own HUD then, and «Вернуть карту на HUD»). It hears it from the cluster engine's waze.js at
+ *   once (main.js onHud -> _wocCheck), and every second from the claim timer; the layers go in that call (_rebuild 'off'),
+ *   in the switch-off guard's 8 too; no_route or route_wait builds the chosen layout again. Every rebuild reads the
+ *   status again first (_wocSync): the HUD's switch turned on mid-route draws nothing. Never with an older Maps on
+ *   cluster, «Всегда», the HUD's own switch off, or on the cluster's engine. The cameras' own window (camsCanShow) says
+ *   'wocHeld' meanwhile; wocMapNow() tells the page whether the map is up, coming or lost. The Auto layout ("showWhen" cold / fullLoad, {{autoLine}}) is a layout like any other.
  *   revarc    effect layer (shaders.js revarc): a segmented rev arc, the Rally theme's: centre "center" [x, y] (layer px, may
  *             sit below the layer), outer radius "r", "band" px (40), "start" / "sweep" degrees clockwise from 12 o'clock,
  *             "segments" (30); colours, flash and scale as the shiftbar.
@@ -234,7 +244,10 @@
  *   normal and the setting "smartTemps" is on; temperature values take their band's colour, outside blue at 3 C and
  *   under (smart_temps.js).
  * Text "showWhen": "media" / "!media" (something with a title is playing, HmiMediaState, or not) and "mapUp" / "!mapUp"
- *   (the Waze map shows inside the theme): empty otherwise, without a rebuild. Text "ellipsis": true: a text wider than
+ *   (the Waze map shows inside the theme), "gBall" / "!gBall" (0.34.0: the setting gBall, sport / always / never, and the
+ *   drive mode; shared/g_ball.js): empty otherwise, without a rebuild. "cold" / "!cold" and "fullLoad" / "!fullLoad"
+ *   (0.34.0 HUD Auto, any widget: the oil or the gearbox still cold; a full-throttle stab now or under 6 s ago: hud_auto.js
+ *   autoState, _autoNow). Text "ellipsis": true: a text wider than
  *   the box is cut to fit, ending in "..."; with "fit" too, only after the smallest fit font is still too wide (a long
  *   Check Control name shows whole in a smaller font first). Text "dropTail": " · " (0.30.0): a text wider than the box
  *   in its own font loses its last part after that separator, then the next, never the first (HUD Daily's arrival:
@@ -268,6 +281,8 @@
  * {{temp:<deg C>}} (that temperature in the display unit, °F rounded to 10, for gauge labels) {{setup:engine|chassis|steering|gearbox}} (what that part is set to in the drive mode now)
  * {{time}} {{ampm}} (the car's local time, ctx.clock: shared/car_clock.js; "--:--" and no AM / PM while it is not known) {{u:temp}} (°F / °C) {{gLat}} {{gLong}} (g, 2 decimals) {{gSide}} ("0.42 L", "0.42 R")
  * {{gFwd}} ("0.31 ACC", "0.31 BRK") {{gBest}} (the most g this drive) {{gMax}} (the G-meter's range, "1.2") {{signal:<car.data() key>}} (raw, 1 decimal).
+ * {{gBall:lat}} {{gBall:acc}} {{gBall:brk}} {{gBall:corner}} (0.34.0, Track's G-ball box: this drive's peaks and the last corner, Russian lines;
+ * empty without shared/g_ball.js and on the HUD).
  * Redline (shift_score.js): {{rpm10}} (rpm to 10) {{shiftAt}} {{lastShift}} {{lastGears}} (4 > 5)
  * {{verdict}} {{shiftPrompt}} (SHIFT at the shift point) {{coldNote}} (only while the oil is cold).
  * Units follow the "units" setting: us = mph, °F, psi; metric = km/h, °C, bar.
@@ -283,7 +298,8 @@
  * before the tyres': _runNote), its amber box's u_line and u_head green for a new best, for any other run the theme's
  * line and a neutral light grey header (RUN_HEAD: the head role is amber in Track, as BMW's warnings are, and green in
  * Retro, as a new best is), its literal colours again after (_alertTone). {{warm}}: WARMING UP while the oil is under 80 C, then
- * ENGINE WARM.
+ * ENGINE WARM. {{autoLine}} (0.34.0 HUD Auto, hud_auto.js autoState): the run just timed ({{runCard}}'s words), else the
+ * cluster's tyre card as "TYRE FL 2.1/2.5" (psi: "TYRE FL 30/36"), else ENGINE WARM for 5 s once a drive after a cold start.
  * 0.27.0's readouts (sensors.js, a readout slot or the token; '--' without a value, plausible numbers on demo data):
  * {{gearboxOil}} {{rearAxleTemp}} {{chargeAirTemp}} {{exhaustTemp}} {{radiatorOutTemp}} (temperature unit), {{oilPressure}}
  * {{fuelRail}} {{brakePressure}} {{boostTarget}} (pressure unit), {{rearTorque}} (Nm / lb-ft), {{xdriveClutchLoad}} {{awdSplit}}
@@ -379,6 +395,10 @@ const CAMS_SHOW_MS = 27000;                         // 0.33.0: «Показат�
 const CAM_BAR_MS = 250;                             // 0.33.0: the box's camera bar (u_bar) sent at most this often
 let camDraw = null;                                 // 0.33.0: shared/cam_draw.js, loaded with the first camera
 function camDrawMod() { if (camDraw === null) { try { camDraw = require('./cam_draw'); } catch (e) { camDraw = false; } } return camDraw || null; }
+let gBallMod = null;                                // 0.34.0: shared/g_ball.js (Track's G-ball: corners, the box's words), loaded with the first use
+function gBallLib() { if (gBallMod === null) { try { gBallMod = require('./g_ball'); } catch (e) { gBallMod = false; } } return gBallMod || null; }
+let hudAuto = null;                                 // 0.34.0 HUD Auto: shared/hud_auto.js (the smart HUD, the Auto layout), loaded at first use
+function hudAutoMod() { if (hudAuto === null) { try { hudAuto = require('./hud_auto'); } catch (e) { hudAuto = false; } } return hudAuto || null; }
 const tyres = require('./tyres');                   // 0.30.0: the tyres against BMW's target (colours, the morning card)
 const DEMO_AMBER = [255, 176, 40];      // the DEMO tag's colour
 const CAL_LAYOUTS = { grid: true, wincal: true, mapcal: true };
@@ -842,6 +862,16 @@ class HudApp {
         this.diagTimer = null;
         this.mDrive = false;             // issue #8: the drive mode comes from M Drive (an M car)
         this.fesWorks = false;           // FES has shown a mode other than Comfort: its mode is right on this car
+        this.driveModeSeen = false;      // 0.34.0: the car said a drive mode (FES or M Drive) since the start; never the demo
+        this.gBallWas = null; this.gBallLogged = 0; this.gCornerLogged = 0;   // 0.34.0: Track's G-ball shown last tick; its log lines
+        this.gBallSet = this.setting('gBall');   // 0.34.0: c_gBall as the layout was last built with (onChange: a rebuild only across "never")
+        // 0.34 smart HUD and the Auto layout (shared/hud_auto.js): the signal probe for the full-load stabs (main.js),
+        // stepping aside for Maps on cluster's HUD map (_wocCheck), Auto's own warm-up latch, its state and when worked out
+        this.loadPeer = null;
+        this.wocHeld = false;
+        this.autoMem = {};
+        this.auto = null;
+        this.autoAt = -Infinity;
         this.diagAt = {};                // when each busy candidate (Engine, Sport2: boost rides on it) was last looked at
 
         this.slotsFile = path.join(ctx.dataDir || '.', 'slots.json');
@@ -882,6 +912,7 @@ class HudApp {
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (key === 'autoStart') { /* read by main.js at the next start only */ }
             else if (typeof key === 'string' && key.indexOf('cams') === 0) { /* 0.33.0: the cameras' model reads them (cams_show.js): no rebuild */ }
+            else if (key === 'gBall') this._gBallSetting();          // 0.34.0: a rebuild only into or out of "never" (at a stop while moving)
             else if (key !== 'demo') this._rebuild(); else this._status();
         });
     }
@@ -1824,6 +1855,7 @@ class HudApp {
     _layoutName() {
         if (this.screen && this.screen.yielded) return 'off';
         if (this.claimBy) return 'off';
+        if (this.wocHeld) return 'off';                 // 0.34 smart HUD: Maps on cluster's map has the HUD for a route (_wocCheck)
         if (this.vstate.hold()) return 'off';           // the switch-off guard (_vehKeep keeps what is up at 8)
         return this._chosenName();
     }
@@ -1857,6 +1889,66 @@ class HudApp {
         }
         const want = this._chosenName();
         HudClaim.standing(CLAIM_ID, !!(want && want !== 'off'));
+        this._wocCheck();                               // 0.34 smart HUD: the fallback, every second (waze.js onHud is the quick way)
+    }
+    /** 0.34 smart HUD (hud_auto.js): Maps on cluster's HUD map has the HUD for a route, or comes in 3 s. HUD engine only. */
+    _wocHeld() {
+        if (this.target !== 'hud' || this.setting('on') === false) return false;
+        const A = hudAutoMod();
+        if (!A) return false;                           // no module: as 0.33, never
+        const wz = this.wocPeer && this.wocPeer.waze;
+        try { return A.wocYield(wz ? wz.st : null); } catch (e) { return false; }
+    }
+    /** waze.js onHud (main.js) and the claim timer: step aside or come back, at once; a rebuild only when the layout to draw changed. */
+    _wocCheck() {
+        this._wocSync();
+        if (this._layoutName() !== this.activeName) this._rebuild();
+    }
+    /** wocHeld as of now (_wocCheck, and every rebuild: it went false while the HUD's switch was off, and the switch turned
+     *  on mid-route must not draw our layout over the map until the next claim tick). */
+    _wocSync() {
+        const held = this._wocHeld();
+        if (held !== this.wocHeld) {
+            this.wocHeld = held;
+            this.log.info(held ? 'smart HUD: Maps on cluster\'s map has the HUD while a route runs: nothing drawn' : 'smart HUD: no route: the HUD is ours again');
+        }
+    }
+    /** 0.34 smart HUD, while stepped aside (wocHeld): Maps on cluster's HUD map now (hud_auto.js wocMap: 'up', 'coming' or
+     *  'lost'), with its hud_why and hud_others for the page's words; null otherwise. Never throws. */
+    wocMapNow() {
+        if (!this.wocHeld) return null;
+        try {
+            const A = hudAutoMod(), wz = this.wocPeer && this.wocPeer.waze, st = wz ? wz.st : null;
+            const now = A && typeof A.wocMap === 'function' ? A.wocMap(st) : '';
+            return now ? { now, why: st.map.hud_why, others: st.map.hud_others || '' } : null;
+        } catch (e) { return null; }
+    }
+    /**
+     * 0.34.0 HUD Auto: what the Auto layout shows now (hud_auto.js autoState: { cold, full, line }; null without the
+     * module), worked out again only when 250 ms of the steady clock went by (or it went back): this.drive.mono(), the
+     * process's hrtime, which a time set by GPS does not move. The full-load stab comes from the signal probe in the same
+     * clock (loadPeer, main.js); the tyre card from the cluster's engine (wocPeer.tyreWatch), stamped by the wall clock.
+     */
+    _autoNow() {
+        const A = hudAutoMod();
+        if (!A) return null;
+        let t = null;
+        try { t = this.drive.mono(); } catch (e) { t = null; }
+        if (!isNum(t)) return this.auto;
+        if (!(t - this.autoAt >= 250 || t < this.autoAt)) return this.auto;
+        this.autoAt = t;
+        const get = (fn, none) => { try { return fn(); } catch (e) { return none; } };
+        const o = {
+            oil: get(() => this._raw('oil'), null),
+            gbox: get(() => this._raw('gearboxOil'), null),
+            seq: this.driveSeq || 0,
+            demo: get(() => !!this.car.data().demo, false),
+            fullLoadAt: get(() => (this.loadPeer && typeof this.loadPeer.fullLoadAt === 'function' ? this.loadPeer.fullLoadAt() : null), null),
+            runText: get(() => { const c = this.runs ? this.runs.card() : null; return c ? this.runs.constructor.hudText(c) : ''; }, ''),
+            tyre: get(() => (this.wocPeer && this.wocPeer.tyreWatch ? this.wocPeer.tyreWatch.note(Date.now()) : null), null),
+        };
+        this.auto = get(() => A.autoState(this.autoMem, t, t, o), null);
+        return this.auto;
     }
 
     /**
@@ -1964,6 +2056,7 @@ class HudApp {
         const mode = byMode ? (this.driveRaw ? ' (drive mode not recognised: the car sends ' + this.driveRaw + ')'
             : this.driveMode ? ' (' + MODE_NAME[this.driveMode] + ')' : ' (drive mode not seen yet)') : '';
         const what = this.target === 'panel' ? 'cluster' : 'HUD';
+        if (this.activeName === 'off' && this.wocHeld) return this.label + ' off: Maps on cluster\'s map has the HUD while a route runs; it comes back without a route';
         if (this.activeName === 'off' && this.vehHeld) return this.label + ' paused: the car is off or switching on / off (vehicle state ' + this.vstate.text() + '); it comes back when the car is on';
         if (this.activeName === 'off' && this.claimBy) return this.label + ' off: ' + this.claimBy.charAt(0).toUpperCase() + this.claimBy.slice(1) + ' has the HUD; it comes back when that app lets go';
         if (this.activeName === 'off' && this.screen.yielded) return this.label + ' off: ' + this.screen.otherName + ' has the screen, pick one here to take it back';
@@ -2000,6 +2093,7 @@ class HudApp {
      */
     /** A drive mode from the car (FES, or M Drive on M cars): the layout for it, or the status line. */
     _driveMode(m, variant, raw, phev) {
+        if (m) this.driveModeSeen = true;      // 0.34.0: the car's own (FES or M Drive), also while the demo keeps it aside
         phev = phev || null;
         if (this.demoKeep) { this.demoKeep.mode = m; this.demoKeep.variant = variant; this.demoKeep.phev = phev; return; }   // the demo show has the mode; kept for after
         if (m === this.driveMode && variant === this.driveVariant && phev === this.drivePhev) return;
@@ -2246,13 +2340,15 @@ class HudApp {
     /** As _alertsDemoWhy for the cameras' show (its tick stops it by these): the cluster, then the cameras' switches. */
     _camsDemoWhy() { return this._alertsDemoWhy() || this._camsWhy(); }
     /**
-     * The HUD engine's directions window can carry the camera now (cams_show.js route 'own'): { ok, why, name }: why
-     * 'cluster' (this is the cluster's engine), 'off' (no layout drawn, not connected), 'yielded', 'claim' (another app
-     * has the HUD), 'notShown' (our target not shown), 'navOff' («Подсказки поворотов» off), 'noNav' (no directions
-     * window shown in this layout, its layer not shown).
+     * The HUD engine's directions window can carry the camera now (cams_show.js route 'own'): { ok, why, name, id }: why
+     * 'cluster' (this is the cluster's engine), 'wocHeld' (0.34 smart HUD: stepped aside for Maps on cluster's HUD map),
+     * 'off' (no layout drawn, not connected), 'yielded', 'claim' (another app has the HUD), 'notShown' (our target not
+     * shown), 'navOff' («Подсказки поворотов» off), 'noNav' (no directions window shown in this layout, its layer not
+     * shown); name: the layout's label, id: its id (the page names it in its own words: «Авто»).
      */
     camsCanShow() {
         if (this.target !== 'hud') return { ok: false, why: 'cluster' };
+        if (this.wocHeld) return { ok: false, why: 'wocHeld' };     // 0.34 smart HUD: not 'off': the map has the HUD, or comes, or went
         if (!this.client || !this.client.ready || !this.activeName || this.activeName === 'off' || this.vstate.hold()) return { ok: false, why: 'off' };
         if (this.screen && this.screen.yielded) return { ok: false, why: 'yielded' };
         if (this.claimBy) return { ok: false, why: 'claim' };
@@ -2265,7 +2361,7 @@ class HudApp {
         if (nav.w.showWhen && !this._shownNow(nav.w)) return { ok: false, why: 'noNav' };
         const st = this.layerStates.get(nav.ci + ':' + nav.ref);
         if (st && st.state !== 'shown' && !(st.state === 'stalled' && !st.long)) return { ok: false, why: 'noNav' };
-        return { ok: true, name: this._layoutLabel(this.activeName) };
+        return { ok: true, name: this._layoutLabel(this.activeName), id: this.activeName };
     }
     /** The layout drawn now shows BMW's warnings (a widget with "showWhen" alertUp, alertRed or alertAmber). */
     _alertWidgets() {
@@ -2429,7 +2525,8 @@ class HudApp {
             begin: () => {
                 const s = this.score;
                 this.demoSaved = { own: s.own, peak: s.peak, peakT: s.peakT, limiterHits: s.limiterHits, boostPeak: this.boostPeak,
-                    gEnv: this.gEnv.slice(), gBest: Object.assign({}, this.gBest), gTrail: this.gTrail.slice() };
+                    gEnv: this.gEnv.slice(), gBest: Object.assign({}, this.gBest), gTrail: this.gTrail.slice(),
+                    gCorners: this.gCorners ? this.gCorners.save() : null };   // 0.34.0: the G-ball's corners too
             },
             end: () => {
                 const k = this.demoSaved, s = this.score;
@@ -2437,6 +2534,7 @@ class HudApp {
                 if (!k) return;
                 s.own = k.own; s.peak = k.peak; s.peakT = k.peakT; s.limiterHits = k.limiterHits; this.boostPeak = k.boostPeak;
                 this.gEnv = k.gEnv; this.gBest = k.gBest; this.gTrail = k.gTrail; this.gEnvAt = Date.now();
+                if (this.gCorners) this.gCorners.load(k.gCorners);
                 this.widgets.forEach((x) => { x.last = null; });
             },
             // the drive mode the show is in (null: the car's own again); redrawn when the layout changes, or always with force
@@ -2701,6 +2799,8 @@ class HudApp {
         this.gBest = { left: 0, right: 0, accel: 0, brake: 0, total: 0 };
         this.gTrail = [];                            // [t, lat, long], newest first
         this.gEnvAt = Date.now();                    // changes when the envelope does (widgets resend it)
+        // 0.34.0: Track's G-ball corners (shared/g_ball.js), the cluster's engine only; without the module none
+        const GB = gBallLib(); if (this.target === 'panel' && GB) { if (this.gCorners) this.gCorners.reset(); else this.gCorners = new GB.Corners(); }
     }
 
     /** The G-meter's range in g: the setting, else the layout's "max", else 1.2. */
@@ -2711,6 +2811,15 @@ class HudApp {
 
     /** The g every tick (car frame, lat + = left, long + = speeding up): the envelope, bests and trail. */
     _gTick(now) {
+        // 0.34.0: the G-ball's corners: the fresh 150 ms mean only, the car's speed, the monotonic clock (shared/g_ball.js)
+        if (this.gCorners) {
+            const fresh = this.gSm && Date.now() - this.gSm.at < 1000 ? this.gSm.lat : null;   // never the car's held last reading
+            const c = this.gCorners.feed(fresh, this._speedKmh(), this.drive.mono());
+            if (c && !this.car.data().demo && this.gCornerLogged < 30) {
+                this.gCornerLogged++;
+                this.log.info('G-ball corner ' + c.peak.toFixed(2) + ' g, ' + (c.ms / 1000).toFixed(1) + ' s, ' + c.side + ' (' + c.n + ' this drive)');
+            }
+        }
         const lat = this._raw('gLat'), lon = this._raw('gLong');
         if (!isNum(lat) || !isNum(lon)) return;
         const r = Math.sqrt(lat * lat + lon * lon), B = this.gBest;
@@ -2739,6 +2848,43 @@ class HudApp {
     _gSigns(w) {
         const fx = (this.setting('gFlipLat') === true) !== !!(w && w.flipX), fy = (this.setting('gFlipLong') === true) !== !!(w && w.flipY);
         return [fx ? 1 : -1, fy ? 1 : -1];
+    }
+
+    /** 0.34.0: Track's G-ball shows now: the setting "gBall" (the cluster's c_gBall) and the drive mode (the demo's while it plays). */
+    _gBallOn() {
+        const s = this.setting('gBall');
+        if (this.gBallHeld) { if (this.widgets.has('gball')) this.gBallHeld = false; else return false; }   // built without the ball: the box as before until the rebuild
+        return s === 'always' || (s === 'sport' && this.driveMode === 'sport');
+    }
+    /** The page's G-ball line (page_views.js gmeter): the setting, whether the car said a mode, the mode, the theme now and in SPORT. */
+    gBallState() {
+        const keep = this.demoKeep, by = this.setting('byMode') === true;
+        return { set: this.setting('gBall'), seen: this.driveModeSeen === true, mode: keep ? keep.mode : this.driveMode,
+            raw: this.driveRaw || null, on: this._gBallOn(), theme: this.activeName,
+            sportTheme: by && this.setting('inSport') ? this.setting('inSport') : this.setting('hudLayout') };
+    }
+    /** The ball came or went since the last tick: its texts and the music / trip texts repaint at this tick (as _alertsTogether). */
+    _gBallTogether() {
+        const on = this._gBallOn();
+        if (on === this.gBallWas) return;
+        const first = this.gBallWas === null;
+        this.gBallWas = on;
+        this.widgets.forEach((x) => { if (/gBall/.test(String(x.w.showWhen || ''))) { x.lastPaint = 0; x.nextCheck = 0; } });
+        if (!first && this.gBallLogged < 20 && this.widgets.has('gball')) {
+            this.gBallLogged++;
+            this.log.info('G-ball ' + (on ? 'shown' : 'hidden') + ' (setting ' + this.setting('gBall') + ', drive mode ' + (this.driveMode || 'none') + (this.demoKeep ? ', demo' : '') + ')');
+        }
+    }
+    /** c_gBall changed (0.34.0): sport <-> always is read live (_gBallOn, _gBallTogether at the next tick); only a change
+     *  into or out of "never" changes what the toggle "!gBall=never" builds: a rebuild, at the next stop while moving. Out of
+     *  "never" on the move the ball is not built yet: gBallHeld keeps the music / trip words until the rebuild builds it. */
+    _gBallSetting() {
+        const was = this.gBallSet, now = this.setting('gBall');
+        this.gBallSet = now;
+        if ((was === 'never') === (now === 'never')) { this.widgets.forEach((x) => { x.lastPaint = 0; x.nextCheck = 0; }); return; }
+        this.gBallHeld = now !== 'never' && this._moving();
+        if (this._moving()) { if (!this.rebuildAtStop) this.log.info('G-ball setting waits for a stop'); this.rebuildAtStop = true; }
+        else this._rebuild();
     }
 
     /** What the page's G-meter tab shows: the g now, the trail and envelope as drawn, the bests, the range. */
@@ -2851,6 +2997,7 @@ class HudApp {
         }
         if (tok.indexOf('tyreP:') === 0) { const v = this._tyre('p', tok.slice(6)); return isNum(v) ? (usP ? fix(v * 14.5038, 0) : fix(v, 1)) : '--'; }
         if (tok.indexOf('tyreT:') === 0) { const v = this._tyre('t', tok.slice(6)); return isNum(v) ? String(Math.round(usT ? v * 9 / 5 + 32 : v)) : '--'; }
+        if (tok.indexOf('gBall:') === 0) { const GB = gBallLib(); return this.gCorners && GB ? GB.word(tok.slice(6), this.gBest, this.gCorners) : ''; }   // 0.34.0: Track's G-ball box
         switch (tok) {
             case 'u:pressure': return usP ? 'psi' : 'bar';
             case 'intake': { const v = this._raw('intake'); return fix(isNum(v) ? (usT ? v * 9 / 5 + 32 : v) : v, 0); }
@@ -2861,6 +3008,7 @@ class HudApp {
             case 'runLabel': return us ? '0-60 MPH' : '0-100 KM/H';
             case 'runCard': { const c = this.runs ? this.runs.card() : null; return c ? this.runs.constructor.hudText(c) : ''; }
             case 'warm': { const o = this._raw('oil'); return isNum(o) ? (o < 80 ? 'WARMING UP' : 'ENGINE WARM') : ''; }
+            case 'autoLine': { const a = this._autoNow(); return a ? a.line : ''; }
             case 'badge': return badges.text(this.setting('badge'), this.setting('badgeBMW') === true);
             case 'speed': case 'speed2': {          // speed2: the other unit
                 const v = this._speedKmh();
@@ -3060,7 +3208,10 @@ class HudApp {
 
     _rebuildInner() {
         if (!this.client.ready) return; // the 'ready' handler calls us again
-        if (this._vehKeep()) return;
+        this._wocSync();                 // 0.34 smart HUD: the flag as of now (the claim timer cleared it while the switch was off)
+        // 0.34 smart HUD: stepping aside for Maps on cluster's map drops the layers in the switch-off guard's 8 too (never
+        // two clients on the HUD), and vehHeld follows the car (else it stays as the last rebuild under 8 left it)
+        if (this.wocHeld) { this.vehHeld = this.vstate.hold(); if (!this.vehHeld) this.vehPending = false; } else if (this._vehKeep()) return;
         // every layer is made anew: the demo's box (an effect) would be up at once and its DEMO tag only once its sheet's
         // pixels arrive (a big sheet, often on another connection): the warnings demo stops rather than show unmarked
         // (by the reason when there is one: the theme switched off, the cluster taken, the car switching off, a calibration
@@ -3903,7 +4054,7 @@ class HudApp {
         return Math.min(m.total, m.elapsed + run);
     }
 
-    /** "showWhen": "media" / "!media" (the music panel or what shows instead), "mapUp" / "!mapUp": empty otherwise. */
+    /** "showWhen": "media" / "!media", "mapUp" / "!mapUp", "runCard", "gBall" (0.34.0 G-ball), "cold" / "fullLoad" (0.34.0 HUD Auto): empty otherwise. */
     _shownNow(w) {
         const sw = w.showWhen;
         if (Array.isArray(sw)) return sw.every((one) => this._shownNow({ showWhen: one }));   // every one holds
@@ -3917,6 +4068,12 @@ class HudApp {
             let on = false;
             try { on = !!(this.runs && this.runs.card()); } catch (e) { on = false; }
             return sw === 'runCard' ? on : !on;
+        }
+        if (sw === 'gBall' || sw === '!gBall') { let on = false; try { on = this._gBallOn(); } catch (e) { on = false; } return sw === 'gBall' ? on : !on; }   // 0.34.0: Track's G-ball
+        if (sw === 'cold' || sw === '!cold' || sw === 'fullLoad' || sw === '!fullLoad') {    // 0.34.0 HUD Auto (hud_auto.js autoState)
+            const a = this._autoNow();
+            const on = !!(a && (sw === 'cold' || sw === '!cold' ? a.cold : a.full));
+            return sw.charAt(0) === '!' ? !on : on;
         }
         return true;
     }
@@ -3957,6 +4114,7 @@ class HudApp {
             if (this.demo.playing()) { this.demo.stop('a real BMW warning'); return; }
         }
         this._alertsTogether();
+        this._gBallTogether();             // 0.34.0: the G-ball and the music / trip words in the same tick
         // one closure per tick, not a closure and a label string per widget (20 Hz): the label only when one throws
         this.widgets.forEach((x) => { try { this._update(x, now, false); } catch (e) { this.log.error('hud widget ' + x.w.id + ': ' + (e && e.stack || e)); } });
     }
@@ -4091,6 +4249,7 @@ class HudApp {
             const on = this._shownNow(w) && !(navFx && this.navShown);
             if (on !== x.vis) { x.vis = on; x.c.set(x.ref, { visible: on }); }
         }
+        if (w.type === 'gmeter' && x.vis === false) { x.last = null; return; }   // 0.34.0: a hidden G-meter sends nothing (all of it once shown)
         if (w.type === 'atext') {
             if (!force && now - x.lastPaint < (w.rate || TEXT_MS)) return;
             const s = this._resolve(w.text);

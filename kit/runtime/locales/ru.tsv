@@ -1828,3 +1828,26 @@ Start with the car	Запускать вместе с машиной
 Auto (until the car sends data)	Авто — пока машина не прислала данные
 # 0.29.0: the trip recorder (More > Recorder; app.json "recOn")
 Recorder: record trips	Самописец: записывать поездки
+# 0.33.0: the speed cameras (app.json "cams*")
+Speed cameras: warn	Камеры: предупреждать
+Speed cameras: show on	Камеры: показывать на
+Cluster and HUD	Приборке и HUD
+Cluster only	Приборке
+HUD	HUD
+Speed cameras: fixed and zones	Камеры: обычные и зоны
+Speed cameras: red light	Камеры: на светофорах
+Speed cameras: average speed sections	Камеры: участки средней скорости
+Speed cameras: mobile camera spots	Камеры: места мобильных камер
+Speed cameras: warn from	Камеры: предупреждать за
+By speed: 15 s, at least 300 m	По скорости: 15 с, не ближе 300 м
+300 m	300 м
+500 m	500 м
+1000 m	1000 м
+Speed cameras: red when over by	Камеры: красный при превышении на
+0 km/h	0 км/ч
+3 km/h	3 км/ч
+5 km/h	5 км/ч
+10 km/h	10 км/ч
+# 0.34.0: the G-ball in Track (app.json "c_gBall"; "Always" and "Never" are above)
+Cluster: G-ball in Track	Приборы: шар перегрузок в Track
+In SPORT	В SPORT

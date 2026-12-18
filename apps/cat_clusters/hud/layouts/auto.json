@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 2,
+  "name": "Auto",
+  "_about": "Auto HUD (Cat Clusters 0.34.0): next to nothing while all is well, so BMW's own speed and sign stand alone on the glass; the oil can, the oil bar and its figure along the top while the engine is cold; twelve round shift lights, the gear big and SHIFT for 6 s after a full-throttle stab (the signal probe's detector); one event line (the run just timed, a tyre low on pressure, ENGINE WARM once a drive), in the label font, which has / and the middle dot; the directions near a turn only (nearOnly) over that line, which is empty while they show a turn or the speed camera. Everything shows and hides by showWhen (cold, !fullLoad, fullLoad: shared/hud_auto.js), never by a rebuild. Built from shiftonly.json (the lights, the gear, SHIFT, the directions) and warmup.json (the oil row) inside the HUD as BMW's own height-adjust frame shows it, x 120..680, y 100..380, and clear of the bottom-left x 120..350, y 235..380, where BMW draws its speed and speed-limit sign over ours. To change it, copy this file into the app data folder layouts/ (scripts/deploy.sh); the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "widgets": [
+    {
+      "id": "lights",
+      "type": "lights",
+      "x": 140,
+      "y": 110,
+      "w": 520,
+      "h": 30,
+      "count": 12,
+      "round": true,
+      "class": "overlay",
+      "z": 10,
+      "showWhen": "fullLoad"
+    },
+    {
+      "id": "gear",
+      "type": "text",
+      "z": 10,
+      "x": 320,
+      "y": 154,
+      "w": 160,
+      "h": 73,
+      "text": "{{gearnum}}",
+      "font": "hero",
+      "color": "fg",
+      "align": "center",
+      "hotWhen": "now",
+      "glow": true,
+      "class": "overlay",
+      "showWhen": "fullLoad"
+    },
+    {
+      "id": "shift",
+      "type": "text",
+      "z": 10,
+      "x": 356,
+      "y": 244,
+      "w": 88,
+      "h": 27,
+      "text": "{{shiftPrompt}}",
+      "font": "mid",
+      "color": "hot",
+      "align": "center",
+      "class": "overlay",
+      "showWhen": "fullLoad"
+    },
+    {
+      "id": "oil_icon",
+      "type": "icon",
+      "z": 10,
+      "x": 140,
+      "y": 114,
+      "w": 24,
+      "h": 24,
+      "icon": "oilcan",
+      "color": "dim",
+      "own": true,
+      "class": "overlay",
+      "showWhen": [
+        "cold",
+        "!fullLoad"
+      ]
+    },
+    {
+      "id": "oil_bar",
+      "type": "meter",
+      "x": 172,
+      "y": 117,
+      "w": 406,
+      "h": 14,
+      "signal": "oil",
+      "min": 20,
+      "max": 130,
+      "segments": 30,
+      "gap": 3,
+      "colors": [
+        [
+          110,
+          175,
+          255,
+          255
+        ],
+        "fg",
+        "hot"
+      ],
+      "at": [
+        0.5454545454545454,
+        0.9545454545454546
+      ],
+      "class": "overlay",
+      "z": 10,
+      "showWhen": [
+        "cold",
+        "!fullLoad"
+      ]
+    },
+    {
+      "id": "oil",
+      "type": "text",
+      "z": 10,
+      "x": 585,
+      "y": 110,
+      "w": 85,
+      "h": 27,
+      "text": "{{oil}}°",
+      "font": "mid",
+      "color": "fg",
+      "align": "right",
+      "class": "overlay",
+      "showWhen": [
+        "cold",
+        "!fullLoad"
+      ]
+    },
+    {
+      "id": "event",
+      "type": "text",
+      "z": 10,
+      "x": 344,
+      "y": 300,
+      "w": 326,
+      "h": 20,
+      "text": "{{autoLine}}",
+      "font": "label",
+      "color": "fg",
+      "align": "left",
+      "spacing": 1,
+      "runTone": true,
+      "ellipsis": true,
+      "navHide": true,
+      "class": "overlay"
+    },
+    {
+      "id": "nav",
+      "type": "nav",
+      "x": 470,
+      "y": 300,
+      "w": 200,
+      "h": 76,
+      "toggle": "!navDirections=off",
+      "class": "overlay",
+      "z": 20,
+      "nearOnly": true
+    }
+  ]
+}
