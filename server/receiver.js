@@ -37,20 +37,24 @@ const API = {
 const ACTIONS = new Set(['open', 'close', 'approve', 'reject', 'revoke']);
 
 /**
- * The receiver's modules (server/CONTRACT, base B1): the camera base (lib/cams_web.js) and the trip reports with
- * Telegram (lib/report_web.js), and the new web page under /ui/ (lib/ui_web.js, server/web). Each file, when it is there, exports make(ctx) -> (a Promise of) a spec:
- *   name        'cams' | 'reports'
+ * The receiver's modules (server/CONTRACT, base B1): the camera base (lib/cams_web.js), RaceBox files lined up with
+ * the trips (lib/racebox_web.js, server/RACEBOX.md), the trip reports with Telegram (lib/report_web.js), and the new
+ * web page under /ui/ (lib/ui_web.js, server/web). Each file, when it is there, exports make(ctx) -> (a Promise of) a spec:
+ *   name        'cams' | 'racebox' | 'reports' | 'ui'
  *   api         { '/api/v1/...': { GET | POST: (req, res, ip) => Promise } }   the car's routes (Bearer: ctx.api.authCar)
  *   page(p)     -> handler(req, res, url) | null                               GET pages behind the owner's Basic auth
  *   actions     { prefix: '/x/', names: ['a', ...], run(req, res, name, form) } POSTs of its pages: same-origin checked,
  *                                                                              form-encoded, at most formBodyMax bytes
+ *   uploads     { prefix: '/x/', names: ['a', ...], max, run(req, res, name) }  POSTs of a file (multipart/form-data):
+ *                                                                              same-origin checked, the module reads
+ *                                                                              the body itself, at most max bytes
  *   nav         [{ href, label }]                                              links in the page header
  *   tripBox(car, trip, view) -> Promise of HTML for the trip page ('' for none; a throw is logged, the page still shows)
  *   data        { trip, records, tg }: the same as data for the new page (reports only; lib/ui_web.js reads it)
  *   start(), close() -> Promise                                                after listening / before stopping
  * A file that is not there is skipped (a worktree that builds one of them); one that is there and throws stops the start.
  */
-const MODULE_FILES = ['lib/cams_web.js', 'lib/report_web.js', 'lib/ui_web.js'];
+const MODULE_FILES = ['lib/cams_web.js', 'lib/racebox_web.js', 'lib/report_web.js', 'lib/ui_web.js'];
 
 async function loadModules(ctx) {
     for (const f of MODULE_FILES) {
@@ -135,6 +139,16 @@ async function start(opts) {
         return null;
     }
 
+    /** A file POST of a module's page (uploads). -> { back, max, run(req, res) } or null. */
+    function findUpload(p) {
+        for (const mod of ctx.mods) {
+            const u = mod.uploads;
+            if (!u || p.indexOf(u.prefix) !== 0 || u.names.indexOf(p.slice(u.prefix.length)) < 0) continue;
+            return { back: u.prefix.replace(/\/$/, '') || '/', max: u.max, run: (req, res) => u.run(req, res, p.slice(u.prefix.length)) };
+        }
+        return null;
+    }
+
     async function route(req, res) {
         if (cfg.hooks && cfg.hooks.beforeRoute) await cfg.hooks.beforeRoute(req);
         const ip = H.clientIp(req, cfg.trustProxy);
@@ -165,6 +179,14 @@ async function start(opts) {
 
         // the web page
         if (!uiAuth(req, res, ip)) return;
+        const up = m === 'POST' ? findUpload(p) : null;
+        if (up) {
+            if (!H.sameOrigin(req, cfg.domain)) {
+                await H.drain(req, up.max);
+                return H.sendHtml(res, 403, ui.page('Отклонено', '<h1>Запрос отклонён</h1><p>Кнопки работают только на этой странице. <a href="' + up.back + '">Назад</a></p>'), H.closeAfter(req, res));
+            }
+            return up.run(req, res);
+        }
         const act = m === 'POST' ? findAction(p) : null;
         if (act) {
             if (!H.sameOrigin(req, cfg.domain)) {

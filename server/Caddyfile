@@ -13,7 +13,13 @@
 			}
 		}
 	}
-	request_body {
+	# a RaceBox file from the owner's browser (lib/racebox_web.js, up to 40 MiB); every other body: 2 MB
+	@racebox_upload path /racebox/upload
+	@other_body not path /racebox/upload
+	request_body @racebox_upload {
+		max_size 50MB
+	}
+	request_body @other_body {
 		max_size 2MB
 	}
 	encode gzip

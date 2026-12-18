@@ -14,8 +14,8 @@ records.
 - `receiver.js`, `lib/`: the server (Node 24, only Node's own modules). It uses `../shared/rec_format.js`, the same
   segment format file the car runs, and `../shared/runs.js`, the car's own run timer (the trip report takes the car's
   0-100 and 80-120 from the segments and times older apps' trips with that same file). `lib/cams_*.js` (the page
-  «Камеры» and the cameras' API) and `lib/report_*.js` (trip reports, «Рекорды», «Telegram») are modules it loads by
-  itself.
+  «Камеры» and the cameras' API), `lib/report_*.js` (trip reports, «Рекорды», «Telegram») and `lib/racebox*.js` (the
+  page «RaceBox»: a RaceBox session lined up with the car's trip, `RACEBOX.md`) are modules it loads by itself.
 - `cams/`: the camera builder (`CAMS.md`); `../shared/cams_pack.js` is the pack format the car will read.
 - `tg/`: the Telegram bridge (`REPORTS.md`).
 - `API.md`: what the car and the server say to each other.
@@ -284,6 +284,14 @@ server {
     add_header Strict-Transport-Security "max-age=31536000" always;
     client_max_body_size 2m;
     location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_request_buffering off;
+    }
+    # a RaceBox file (server/RACEBOX.md): up to 40 MiB
+    location = /racebox/upload {
+        client_max_body_size 50m;
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
