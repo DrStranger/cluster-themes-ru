@@ -20,7 +20,7 @@
  *      General: the engines' status lines, the drive mode check, the warnings' and media checks, the map, the HUD's
  *      pixels and hello, the car's clock (car_clock.js diag), the trip recorder's line (page_recorder.js devLine), the
  *      signal probe's line (sig_probe.js diag: rows seen, Light and VSM), the 0-100 timer's (hud.runs.diag(), when the
- *      engine's timer has one), the settings restored at the start (ctx.settings.restored, when the kit's store says
+ *      engine's timer has one), the speed cameras' (0.33.0: cams_show.js diag, after the timer's), the settings restored at the start (ctx.settings.restored, when the kit's store says
  *      so), the page's language, the version. Lines that do not fit above the bottom are left out (the version is
  *      kept: the language goes into its line).
  *      Signals: the probe's rows (sig_probe.js rows()) in two columns, "<label>  n <count>  <last value>" (the count
@@ -324,6 +324,8 @@ const details = {
         if (p.sig && typeof p.sig.diag === 'function') { try { lines.push(p.sig.diag()); } catch (e) { lines.push('Signals: ' + e.message); } } else lines.push('Signals: the probe did not start (see the log)');
         const rh = p.order.map((id) => p.E[id].hud).find((x) => x && x.runs && typeof x.runs.diag === 'function');
         if (rh) { try { const d = String(rh.runs.diag()); lines.push(/^Runs\b/.test(d) ? d : 'Runs: ' + d); } catch (e) { lines.push('Runs: ' + e.message); } }
+        // 0.33.0: the speed cameras (cams_show.js diag: never a coordinate, a key of a camera or a limit)
+        if (p.cams && typeof p.cams.diag === 'function') { try { lines.push(String(p.cams.diag())); } catch (e) { lines.push('Cams: ' + e.message); } } else lines.push('Cams: did not start (see the log)');
         const r = p.ctx.settings && p.ctx.settings.restored;
         if (r) lines.push(restoredLine(r));
         let lang = '';

@@ -40,6 +40,12 @@
  * box would be up before its DEMO tag), 'drive', 'stop', 'app', 'error'), at (Date.now()),
  * ago (ms since, by the steady clock) }
  *
+ * A second show of other steps (0.33.0, the cameras' «Показать на приборке»): new AlertsDemo(alerts, car, log, hooks, opts)
+ * with opts { name (its log lines: '<name>: playing' / '<name>: stopped (why)'), steps ([{ id, from, to, note }], or a
+ * function giving them at each start: ready notifications), showMs, ownSwitch (it plays with «Предупреждения BMW внутри
+ * темы» off: hooks.why() says why it can't instead) }. It takes alerts.demo only while it plays (and gives it back to the
+ * one before it at its stop); a refused start is not logged (the page says why). Without opts all as in 0.32.
+ *
  * Plain Node 8 (the car's 8.16.2).
  */
 const BmwAlerts = require('./bmw_alerts');
@@ -109,13 +115,30 @@ const STOP = {
     off: 'the cluster theme is off', held: 'another app or BMW holds the cluster', notready: 'the cluster is not drawing',
     noWidgets: 'the theme draws no BMW warnings', notag: 'the DEMO tag is not on the cluster', rebuild: 'the theme was rebuilt',
     error: 'error',
+    // 0.33.0, the cameras' show (opts.ownSwitch): its own switch and «Показывать на»
+    camsOff: 'the cameras switched off', notCluster: 'the cameras are not shown on the cluster',
 };
 
 class AlertsDemo {
-    constructor(alerts, car, log, hooks) {
+    constructor(alerts, car, log, hooks, opts) {
         this.alerts = alerts; this.car = car; this.log = log; this.hooks = hooks || {};
         this.on = false; this.t0 = 0; this.timer = null; this.at = -1; this.last = null;
-        alerts.demo = this;
+        // 0.33.0: another show (opts, see the top); without opts this one is BMW's, as in 0.32
+        this.opts = opts && typeof opts === 'object' ? opts : null;
+        this.name = this.opts && this.opts.name ? String(this.opts.name) : 'alerts demo';
+        this.ownSwitch = !!(this.opts && this.opts.ownSwitch);
+        this.steps = STEPS;
+        this.showMs = this.opts && typeof this.opts.showMs === 'number' && this.opts.showMs > 0 ? this.opts.showMs : SHOW_MS;
+        this.prev = null;
+        if (this.opts) this._steps(); else alerts.demo = this;
+    }
+
+    /** The steps of an opts show (at its start: a function gives them in the page's language then). */
+    _steps() {
+        try {
+            const s = typeof this.opts.steps === 'function' ? this.opts.steps() : this.opts.steps;
+            this.steps = Array.isArray(s) ? s.map((x, i) => ({ i, id: x.id, from: x.from, to: x.to, note: x.note || null })) : [];
+        } catch (e) { this.steps = []; }
     }
 
     /**
@@ -138,23 +161,24 @@ class AlertsDemo {
     /** ms into the show (the steady clock) */
     _ms() { return mono() - this.t0; }
     /** ms left, or 0 */
-    left() { return this.on ? Math.max(0, SHOW_MS - this._ms()) : 0; }
+    left() { return this.on ? Math.max(0, this.showMs - this._ms()) : 0; }
     /** The last stop: { why, key, at, ago } (see the top), or null. */
     ended() { return this.last ? Object.assign({ ago: mono() - this.last.mono }, this.last) : null; }
 
     /** The step on now, else the next one (in a pause), else the last: { i, n, id, title }; null when it doesn't play. */
     step() {
         if (!this.on) return null;
-        const ms = this._ms();
-        const s = STEPS.find((x) => ms < x.to) || STEPS[STEPS.length - 1];
-        return { i: s.i, n: STEPS.length, id: s.id, title: s.note ? s.note.title : '' };
+        const ms = this._ms(), steps = this.steps;
+        const s = steps.find((x) => ms < x.to) || steps[steps.length - 1];
+        if (!s) return null;
+        return { i: s.i, n: steps.length, id: s.id, title: s.note ? s.note.title : '' };
     }
 
     /** The notification now, or null between steps (a copy: nobody changes the script's). */
     note() {
         if (!this.on) return null;
         const ms = this._ms();
-        const s = STEPS.find((x) => ms >= x.from && ms < x.to);
+        const s = this.steps.find((x) => ms >= x.from && ms < x.to);
         return s && s.note ? Object.assign({}, s.note) : null;
     }
 
@@ -162,12 +186,24 @@ class AlertsDemo {
     start(at) {
         if (this.on) return true;
         const why = this.parkedWhy();
-        if (why) { this.log.info(why === 'moving' ? 'alerts demo: not while the car moves' : 'alerts demo: not unless the lever is in P'); return false; }
-        this.t0 = mono() - AlertsDemo.clampAt(at);
+        if (why) {
+            if (!this.opts) this.log.info(why === 'moving' ? 'alerts demo: not while the car moves' : 'alerts demo: not unless the lever is in P');
+            return false;
+        }
+        if (this.opts) {
+            this._steps();
+            if (!this.steps.length) return false;
+            this.t0 = mono() - clamp(Number(at) || 0, 0, Math.max(0, this.showMs - 1000));
+            // it takes the box's demo place while it plays (BMW's show gets it back at the stop)
+            if (this.alerts.demo !== this) { this.prev = this.alerts.demo; this.alerts.demo = this; }
+        } else {
+            this.t0 = mono() - AlertsDemo.clampAt(at);
+            this.alerts.demo = this;
+        }
         this.on = true; this.at = -1; this.last = null;
-        this.log.info('alerts demo: playing (' + SHOW_MS / 1000 + ' s, ' + STEPS.length + ' warnings)');
+        this.log.info(this.opts ? this.name + ': playing' : 'alerts demo: playing (' + SHOW_MS / 1000 + ' s, ' + STEPS.length + ' warnings)');
         clearInterval(this.timer);
-        this.timer = setInterval(() => { try { this._tick(); } catch (e) { this.log.warn('alerts demo: ' + e); this.stop(STOP.error, 'error'); } }, TICK_MS);
+        this.timer = setInterval(() => { try { this._tick(); } catch (e) { this.log.warn(this.name + ': ' + e); this.stop(STOP.error, 'error'); } }, TICK_MS);
         this._changed();
         return true;
     }
@@ -180,20 +216,22 @@ class AlertsDemo {
         const words = why || 'stop';
         const k = key || Object.keys(STOP).find((x) => STOP[x] === words) || 'stop';
         this.last = { why: words, key: k, at: Date.now(), mono: mono() };
-        this.log.info('alerts demo: stopped (' + words + ')');
+        if (this.opts && this.alerts.demo === this) { this.alerts.demo = this.prev; this.prev = null; }
+        this.log.info(this.name + ': stopped (' + words + ')');
         this._changed();
     }
 
-    _changed() { try { if (this.hooks.change) this.hooks.change(); } catch (e) { this.log.warn('alerts demo change: ' + e); } }
+    _changed() { try { if (this.hooks.change) this.hooks.change(); } catch (e) { this.log.warn(this.name + ' change: ' + e); } }
 
     _tick() {
         const ms = this._ms();
         // the real car leaving P or moving ends it at once (a warning that isn't real must never show on the road)
         const parked = this.parkedWhy();
         if (parked) return this.stop(STOP[parked], parked);
-        if (ms >= SHOW_MS) return this.stop(STOP.end, 'end');
-        if (!this.alerts.enabled()) return this.stop(STOP.alertsOff, 'alertsOff');
-        if (this.alerts.realNow()) return this.stop(STOP.real, 'real');
+        if (ms >= this.showMs) return this.stop(STOP.end, 'end');
+        if (!this.ownSwitch && !this.alerts.enabled()) return this.stop(STOP.alertsOff, 'alertsOff');
+        // a real one, even with «Предупреждения BMW внутри темы» off for the cameras' own show (BMW always first)
+        if (this.ownSwitch ? this.alerts._real() : this.alerts.realNow()) return this.stop(STOP.real, 'real');
         const away = this.hooks.why ? this.hooks.why() : null;
         if (away) return this.stop(STOP[away] || String(away), String(away));
         const st = this.step(), i = st ? st.i : -1;

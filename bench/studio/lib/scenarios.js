@@ -8,7 +8,7 @@ const path = require('path');
 const sig = require('./signals');
 
 const ID = /^[a-z0-9_]+$/;
-const KNOWN = ['id', 'title', 'hint', 'order', 'default', 'signals', 'drive', 'night', 'music', 'nav', 'map', 'alert', 'woc'];
+const KNOWN = ['id', 'title', 'hint', 'order', 'default', 'signals', 'drive', 'night', 'music', 'nav', 'map', 'alert', 'woc', 'cam'];
 const WOC_KEY = /^[a-z_]{1,32}$/;
 
 /** Why scenario s (from file <id>.json) is bad, or null. */
@@ -28,6 +28,8 @@ function scenarioError(s, id) {
     if (s.nav !== undefined && sig.NAV.indexOf(s.nav) < 0) return 'nav must be one of ' + sig.NAV.join(', ');
     if (s.map !== undefined && typeof s.map !== 'boolean') return 'map must be true or false';
     if (s.alert !== undefined && sig.ALERT.indexOf(s.alert) < 0) return 'alert must be one of ' + sig.ALERT.join(', ');
+    // 0.33.0: a speed camera (bench/run-app.js CAM_PRESETS)
+    if (s.cam !== undefined && (typeof s.cam !== 'string' || !/^[a-z_]{1,24}$/.test(s.cam))) return 'cam must be a camera preset (a-z _)';
     // 0.32: Maps on cluster's status fields laid over the fake's (flat: strings and numbers only, as the render's line)
     if (s.woc !== undefined) {
         if (!s.woc || typeof s.woc !== 'object' || Array.isArray(s.woc)) return 'woc must be an object of status fields';

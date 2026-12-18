@@ -63,6 +63,11 @@
  *      words (every kind, mode and ending) are in 9's lists.
  *  I3 (0.30.0 integration): the tyre card on two real drives (vehicle_state.js DriveSpan on the car's rpm and speed, an
  *      8 h sleep between them): once on each, after its first minute of driving, never twice in one.
+ *  14. (0.33.0) The speed camera, the box's last level (shared/cams_show.js on a stand-in camera service, the world's):
+ *      BMW, the demos, the run card and the tyres' card before it; with «Предупреждения BMW внутри темы» off it still
+ *      shows (no BMW message up); the tyres' card waits only for a camera ahead: under a section from 50 s of the drive on
+ *      it shows at about 60 s and takes the box for its 8 s; a camera ahead from 50 to 75 s: it starts after 75 s (K-8);
+ *      «Показать на приборке» (the cameras' show) and BMW's: one at a time, each stops the other.
  *  I4 (0.31.0 integration): the run card and the tyre card in one drive, on a real timer (shared/runs.js): the tyres'
  *      due while the run card shows waits for it (hud.js _tyreTick holds it), then shows whole (8 s) in the literal
  *      amber again; a real BMW warning over a run card with the tyres due: neither shows under it, the box's own colours,
@@ -1195,6 +1200,73 @@ async function runThenTyres() {
     runs.stop();
 }
 
+/* ---------------- 14. (0.33.0) the speed camera in the box ---------------- */
+const camSt = (cam, sec, speed) => ({ v: 1, seq: 1, on: true, cam: cam || null, sec: sec || null, speed: speed === undefined ? 50 : speed });
+const CAM = { kind: 'fixed', phase: 'ahead', m: 300, warn: 500, len: 0, drS: 0, lim: 60, q: 2, dir: true, unofficial: false, cc: 'RS' };
+const SEC = { phase: 'in', avg: 120, lim: 130, left: 3000, len: 7000, unofficial: false, corridor: null, ticket: false, sinceS: 60 };
+async function camsBox() {
+    const w = await T.makeWorld({ name: 'cams box', lang: 'ru', lever: 'D', values: { c_byMode: false } });
+    await settle(1100);
+    const c = engOf(w, 'cluster');
+    if (!w.cams) { ok(false, '14: the world has the cameras (page_check.js camsWorld)'); return; }
+    const tk = ticking(c);
+    // the order: the camera last
+    w.cams.svc.st = camSt(CAM);
+    await settle(400);
+    const cam = drawn(c);
+    c.alerts.cc(ccMsg(40)); await settle(300);
+    const bmw = drawn(c);
+    c.alerts.cc(ccMsg(0)); await settle(3500);
+    w.store.set('c_bmwAlerts', false); await settle(400);
+    const offCam = drawn(c);
+    c.alerts.cc(ccMsg(41)); await settle(300);
+    const offBmw = drawn(c);
+    c.alerts.cc(ccMsg(0)); w.store.set('c_bmwAlerts', true); await settle(3500);
+    ok(cam.head === 'КАМЕРА СКОРОСТИ' && cam.title === '300 м' && bmw.head === 'CHECK CONTROL' && offCam.head === 'КАМЕРА СКОРОСТИ' && !offBmw.box,
+        '14: a camera ahead in the box; a BMW message over it; «Предупреждения BMW внутри темы» off: the camera still, and nothing over a BMW message then', J([cam, bmw, offCam, offBmw]));
+    // the tyres' card: under a section it shows (K-8)
+    const set = (p, tgt, t) => { ['FL', 'FR', 'RL', 'RR'].forEach((k) => { c.tyres.p[k] = 2.5; c.tyres.tgt[k] = tgt; c.tyres.t[k] = t; }); c.tyres.p.FR = p; };
+    set(2.1, 2.5, 20);
+    w.cams.svc.st = camSt(null, SEC, 140);
+    c.driveSeq = 21; c.tripMs = 50000;
+    await settle(2200);
+    const sec50 = drawn(c);
+    c.tripMs = 61000;
+    await settle(1100);
+    const tyre = drawn(c);
+    await settle(6500);
+    const tyre7 = drawn(c);
+    await settle(2000);
+    const back = drawn(c);
+    ok(sec50.head === 'СРЕДНЯЯ СКОРОСТЬ' && tyre.head === 'ШИНЫ' && tyre7.head === 'ШИНЫ' && back.head === 'СРЕДНЯЯ СКОРОСТЬ',
+        '14: under a section the tyres\' card shows at about 60 s of the drive and takes the box for its 8 s, then the section again (K-8, SV12)', J([sec50.head, tyre.head, tyre7.head, back.head]));
+    // a camera ahead from 50 to 75 s: the card after it
+    c.driveSeq = 22; c.tripMs = 50000;
+    w.cams.svc.st = camSt(CAM);
+    await settle(1100);
+    c.tripMs = 61000;
+    await settle(14000);
+    const held = drawn(c);
+    w.cams.svc.st = camSt(null);
+    await settle(1600);
+    const after = drawn(c);
+    ok(held.head === 'КАМЕРА СКОРОСТИ' && after.head === 'ШИНЫ', '14: a camera ahead from 50 to 75 s: the tyres\' card waits for it and starts after it (SM3)', J([held.head, after.head]));
+    await settle(9000);
+    tk.stop();
+    // the cameras' show and BMW's: one at a time
+    const w2 = await T.makeWorld({ name: 'cams shows', lang: 'ru', lever: 'P' });
+    await settle(1100);
+    const c2 = engOf(w2, 'cluster');
+    c2.demo.real.live.speed = 0;
+    const a1 = c2.playAlertsDemo(0); await settle(500);
+    const a2 = c2.playCamsDemo(0); await settle(500);
+    const both1 = [c2.alertsDemoPlaying(), c2.camsDemoPlaying(), c2.alerts.now() && c2.alerts.now().kind];
+    c2.playAlertsDemo(0); await settle(500);
+    const both2 = [c2.alertsDemoPlaying(), c2.camsDemoPlaying(), c2.alerts.now() && c2.alerts.now().kind];
+    c2.stopAlertsDemo();
+    ok(a1 && a2 && J(both1) === J([false, true, 'cam']) && J(both2) === J([true, false, 'collision']), '14: «Показать на приборке» and «Показать уведомления BMW»: one at a time, each stops the other', J([both1, both2]));
+}
+
 async function main() {
     const t0 = Date.now();
     table();
@@ -1209,6 +1281,7 @@ async function main() {
     await tyreCardDrives();
     await runCard();
     await runThenTyres();
+    await camsBox();
     console.log('\n' + passed + ' ok, ' + failed + ' failed');
     void t0;
     process.exit(failed ? 1 : 0);

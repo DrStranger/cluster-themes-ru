@@ -10,7 +10,9 @@
  *
  * The main screen: a line of state (page_status.js), a card per display (its picture, the arrows change the theme at
  * once, the picture opens the gallery, an on / off switch), the map's card «Карта» (page_map.js, loaded with care, 0.32:
- * it opens «Карта» and «Карта › Ещё»; Maps on cluster's sockets through opts.woc, shared/woc_ctl.js), and More. More's
+ * it opens «Карта» and «Карта › Ещё»; Maps on cluster's sockets through opts.woc, shared/woc_ctl.js), the cameras' card
+ * «Камеры» (page_cams.js, loaded with care, 0.33.0: it opens «Камеры» and «Камеры: страны»; the cameras' display through
+ * page.cams or opts.cams, shared/cams_show.js; without page_cams.js the bottom row is 0.32's), and More. More's
  * tiles open the sub-pages (page_views.js), the Recorder (page_recorder.js, loaded with care) and Checks
  * (page_checks.js); the last one opens the kit's own settings list.
  *
@@ -79,6 +81,21 @@ function mapPage(log) {
 }
 
 /**
+ * «Камеры» (page_cams.js, 0.33.0): the main screen's card between «Карта» and «Ещё» and the views «Камеры» and
+ * «Камеры: страны», loaded here with care: null when it did not load (the bottom row is then 0.32's: «Карта», «Ещё»).
+ */
+function camsPage(log) {
+    try {
+        const m = require('./page_cams');
+        if (m && m.VIEWS) Object.keys(m.VIEWS).forEach((k) => { VIEWS[k] = m.VIEWS[k]; });
+        return m && typeof m.card === 'function' ? m : null;
+    } catch (e) {
+        try { log.error('page: page_cams.js did not load: ' + (e && e.stack || e)); } catch (x) { /* no log */ }
+        return null;
+    }
+}
+
+/**
  * The trip recorder's tile and view (page_recorder.js), loaded here with care: a file that does not load must never stop
  * the page (an uncaught throw ends the app, and the car then wipes its data). null when it did not load; its tile then
  * says so. require() keeps a module that loaded, and tries again one that did not.
@@ -107,8 +124,11 @@ class Page {
         this.sig = (opts && opts.sig) || null;
         // Maps on cluster's link (shared/woc_ctl.js, made once by main.js), null when it did not start
         this.woc = (opts && opts.woc) || null;
+        // the speed cameras' display (shared/cams_show.js, 0.33.0; main.js sets page.cams before start()), null: none
+        this.cams = (opts && opts.cams) || null;
         this.recPage = recorderPage(ctx.log);
         this.mapPage = mapPage(ctx.log);
+        this.camsPage = camsPage(ctx.log);
         this.seen = true;                // the screen is seen (ctx.ui.onVisible 'MAIN'): «Карта» holds its sockets only then
         this.E = {};
         (engines || []).filter(Boolean).forEach((e) => {
@@ -387,7 +407,7 @@ class Page {
         // the header: the app's name, no tabs; an amber chip while demo data shows or a demo plays (the drive, or BMW's
         // warnings: alerts_demo.js, on the car's own data)
         const dd = this.live.map((e) => e.hud.car && e.hud.car.data && e.hud.car.data()).filter(Boolean);
-        const warns = this.live.some((e) => e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying());
+        const warns = this.live.some((e) => (e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying()) || (e.hud.camsDemoPlaying && e.hud.camsDemoPlaying()));
         const demo = warns || dd.some((d) => d.demo), show = warns || dd.some((d) => d.demo && d.demoShow);
         G.frame(cv, this.theme(), [], -1, demo ? [{ text: show ? L('DEMO') : L('DEMO DATA'), color: '#ffb020' }] : []);
         const v = this.gpu ? this.top() : { v: 'main' };
@@ -424,7 +444,11 @@ class Page {
         }
         if (gpu) {
             if (c && c.hud) this.mapCard(cv, 16, 428, 852, 80);
-            this.moreButton(cv, 884, 428, 700, 80);
+            // 0.33.0: «Камеры» between «Карта» and «Ещё» (page_cams.js; without it the row is 0.32's)
+            if (this.camsPage) {
+                this.camsCard(cv, 884, 428, 492, 80);
+                this.moreButton(cv, 1392, 428, 192, 80);
+            } else this.moreButton(cv, 884, 428, 700, 80);
         } else {
             this.tx(cv, L('To change: the All settings button under the screen'), W / 2, 478, SZ.note, C.dim, { align: 'center', maxW: 1500 });
         }
@@ -521,6 +545,16 @@ class Page {
         this.tx(cv, on ? m.text : PT.wazeText('off'), x + 24, y + 64, SZ.note, on ? col : C.dim, { maxW: w - 160 });
         switchSmall(cv, x + w - 24 - 96, y + (h - 48) / 2, 96, 48, on);
         cv.target(x, y, w, h, () => this.set(e, 'mapInTheme', !on), 'map', 16);
+    }
+
+    /** «Камеры» (page_cams.js card: its line, a tap opens the view); a card that throws says so. */
+    camsCard(cv, x, y, w, h) {
+        try { this.camsPage.card(this, cv, x, y, w, h); } catch (e) {
+            this.ctx.log.warn('page: cameras card: ' + e);
+            glass(cv, x, y, w, h, false);
+            this.tx(cv, L('Cameras'), x + 24, y + 34, SZ.head, '#ffffff', { font: 'bold', maxW: w - 80 });
+            cv.target(x, y, w, h, () => this.open({ v: 'cams' }), 'cams', 16);
+        }
     }
 
     /** More: the one door to everything else; an amber dot while Checks has something waiting. */

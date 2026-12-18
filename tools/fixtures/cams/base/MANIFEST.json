@@ -1,0 +1,81 @@
+{
+ "v": 1,
+ "osm_base": "2026-12-16T21:21:18Z",
+ "files": {
+  "RS": {
+   "file": "osm_RS.json.gz",
+   "sha256": "52a02d5b8676084f947047e52c4994828d713e7d02204e9040000cdfbb559973",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 463,
+   "rows": 567
+  },
+  "HR": {
+   "file": "osm_HR.json.gz",
+   "sha256": "386a28f8e3a85a875ad3293f8b1eb60493dfd2a9835a683e2484d2a36042fbbf",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 1038,
+   "rows": 1056
+  },
+  "ME": {
+   "file": "osm_ME.json.gz",
+   "sha256": "c401705aa1112b1f3c2c2bb91dcdada9b7eb70efa0c33a7a4ce82939bef9b86f",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 13,
+   "rows": 13
+  },
+  "AL": {
+   "file": "osm_AL.json.gz",
+   "sha256": "8cea3a03c8587027f162d0ad4053dd674562026e333b6702704a218fb1a37c5f",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 24,
+   "rows": 24
+  },
+  "XK": {
+   "file": "osm_XK.json.gz",
+   "sha256": "fad533d4de09045984ede6386b689e3aa18c46f941e4ff2faaa14a8bac83e72f",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 0,
+   "rows": 0
+  },
+  "SI": {
+   "file": "osm_SI.json.gz",
+   "sha256": "3ac5ea6f4a1f70ed7c8bb5cd551b5762ff7ca01af083dae2fc551290e97d5742",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 277,
+   "rows": 277
+  },
+  "BG": {
+   "file": "osm_BG.json.gz",
+   "sha256": "3d65eecb6873a31d79363b87a17aab9ee05c1080cbf51213678a74e755d6bd74",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 81,
+   "rows": 82
+  },
+  "RO": {
+   "file": "osm_RO.json.gz",
+   "sha256": "8b99b397c30efa9a9166a2a4ed086e8138a2878183178917b6ae8a516b094882",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 353,
+   "rows": 367
+  },
+  "GR": {
+   "file": "osm_GR.json.gz",
+   "sha256": "d36b0f5b932d5119d7dc0aac1ac503f3155cdd9a5f0600ba19d5cafcf85016aa",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 423,
+   "rows": 424
+  },
+  "HU": {
+   "file": "osm_HU.json.gz",
+   "sha256": "3f9a68eea09fd247e0579b8a8c54518c8d61e35838b59664ee8f6acef0ae1f52",
+   "osm_base": "2026-12-16T21:21:18Z",
+   "cameras": 557,
+   "rows": 562
+  }
+ },
+ "base": {
+  "rows": 3372,
+  "bytes": 129562,
+  "sha256": "e73c8d37ec3d6d2595c3297076b3aa3c0441e6f762e2e1c729564e1955248ce6"
+ }
+}

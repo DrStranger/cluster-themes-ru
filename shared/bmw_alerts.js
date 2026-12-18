@@ -30,8 +30,14 @@
  * The BMW warnings demo (alerts_demo.js, the page's "Show BMW warnings") sets alerts.demo: now() gives its notification
  * only while the car has none of its own, and a real warning or a fresh Check Control message stops it at once. The
  * demo touches nothing here: no names read or kept, no timers, nothing logged as a BMW warning.
- * Our own notes (0.30.0, the tyre card: tyres.js) come last: alerts.own, a function giving a note or null, is asked only
- * while neither the car nor the demo has one, and like the demo only while the setting is on (one box, one switch).
+ * Our own notes (0.30.0, the tyre card: tyres.js) come after them: alerts.own, a function giving a note or null, is asked
+ * only while neither the car nor the demo has one, and like the demo only while the setting is on (one box, one switch).
+ * The speed camera (0.33.0, shared/cams_show.js) comes last: alerts.cam, a function giving its note or null (hud.js sets
+ * it), asked only while there is nothing else, and also with the setting off (the cameras have their own switch). A
+ * real BMW notification keeps it away even where the setting hides that one: BMW first, always. It is never real: it
+ * stops no demo and never shows in realNow(). The cameras' own show (alerts_demo.js with opts.ownSwitch) plays with the
+ * setting off too. camNow(): the camera's note unless a real one is there; camAhead(): that note is a camera ahead (the
+ * tyres' card waits for one, hud.js _tyreTick), asked without starting anything.
  * BmwAlerts.ccNote(n, nm, more): a Check Control notification (the real path's and the demo's).
  */
 
@@ -129,21 +135,37 @@ class BmwAlerts {
         this.ccSeen = false;       // statusMenuCCMessage came at all
         this.raw = 0;              // raw values logged so far
         this.demo = null;          // the BMW warnings demo (alerts_demo.js) while one is made: it sets this itself
-        this.own = null;           // our own note, last (0.30.0: hud.js sets the tyre card's, tyres.js): () => note or null
+        this.own = null;           // our own note (0.30.0: hud.js sets the tyre card's, tyres.js): () => note or null
+        this.cam = null;           // the speed camera's note, last (0.33.0: hud.js sets it, cams_show.js): (peek) => note or null
     }
 
     _on() { return this.o.enabled() !== false; }
     /** "BMW warnings inside the theme" is on. */
     enabled() { return this._on(); }
 
-    /** The notification showing now, or null: the car's own first, the demo's (alerts.demo) only while it has none, then ours. */
+    /**
+     * The notification showing now, or null: the car's own first (with the setting off: nothing over it), the demo's
+     * (alerts.demo) only while it has none (the cameras' own show also with the setting off), then ours (the run card,
+     * the tyres'), the camera last (with the setting off too).
+     */
     now() {
-        if (!this._on()) return null;
+        const on = this._on();
         const r = this._real();
-        if (r) return r;
-        if (this.demo && this.demo.playing()) return this.demo.note();
-        try { return typeof this.own === 'function' ? this.own() || null : null; } catch (e) { return null; }
+        if (r) return on ? r : null;
+        const d = this.demo && this.demo.playing() ? this.demo : null;
+        if (d && (on || d.ownSwitch)) return d.note();
+        if (on) {
+            try { const o = typeof this.own === 'function' ? this.own() || null : null; if (o) return o; } catch (e) { /* none */ }
+        }
+        return this._cam(false);
     }
+
+    /** The camera's note (alerts.cam), null on none or an error; peek: asked only (nothing started by it). */
+    _cam(peek) { try { return typeof this.cam === 'function' ? this.cam(!!peek) || null : null; } catch (e) { return null; } }
+    /** The camera's note unless a real BMW one is there (the setting either way). */
+    camNow() { return this._real() ? null : this._cam(false); }
+    /** A camera ahead is in the box now (not a section, a zone or a mobile spot inside): the tyres' card waits for it. */
+    camAhead() { if (this._real()) return false; const n = this._cam(true); return !!(n && n.ahead); }
 
     /** The car's own notification now (never the demo's), or null. */
     realNow() { return this._on() ? this._real() : null; }

@@ -4,6 +4,163 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 18 2026
 
+- **Cat Clusters 0.33.0: speed cameras on the cluster and the HUD, all of Europe from your server.** The warnings come
+  only from a database of camera places: without a server, a built-in base of Serbia and its eight neighbours
+  (OpenStreetMap); with your own server paired (Receiver 0.31.0 or newer, `RECV_CAMS` on), its `europe` pack, about 38
+  countries. Never a radar detector, never reports of mobile police, never a sound, and the mode the server gives each
+  country is always obeyed. On by default («Камеры: предупреждать»); with it off nothing watches the position and
+  nothing is downloaded: the trip recorder and its uploader are 0.32.0's.
+  - **The card «Камеры»** on the main screen, between «Карта» and «Ещё» (the controller now goes through eleven
+    places, twelve with a task): the first that applies of «не запустились», «выключены», «нет базы камер», «загружаю
+    базу…», «нет позиции от машины», «вкл. · на HUD негде показать», «ждём позицию от машины», green «вкл. · только
+    Сербия и соседи» (the built-in base), amber «вкл. · база не обновлялась с 10.12» (the server's base not checked for
+    7 days), green «вкл. · база от 18.12». A press opens «Камеры».
+  - **«Камеры»**, two columns. Left: the state in words, «Предупреждать о камерах», «Показывать на» (Приборке и HUD ·
+    Приборке · HUD), «Предупреждать за» («По скорости: 15 с, не ближе 300 м»: 542 m at 130 km/h, 1 000 m only from
+    240 km/h; or 300, 500, 1000 м), «Красный при превышении на» (0, 3, 5 or 10 км/ч; 5 by default), «КАКИЕ» with the
+    chips «Обычные и зоны · Светофоры · Участки · Мобильные» (the first also every enforcement zone: off, France and
+    Monaco go silent), and «Показать на приборке» (parked in P: five steps in 27 s in
+    the cluster theme's box, grey, amber, red, a section and a red-light camera; one show at a time with the drive's
+    demo and BMW's warnings). Right: «Позиция от машины: есть» («из навигации, 3 раза в секунду», «из GPS, раз в
+    секунду», «через подписку самописца», and «стоим — координаты приходили в пути» while the car stands after they
+    came: it may send none standing), «ждём» («подключаюсь к машине…», «машина ещё не прислала координаты; появятся в
+    пути»), «пропала» («нет координат 12 с: туннель или помехи»),
+    «нет» («машина не присылает координаты — предупреждений не будет», «машина не даёт координаты приложениям…»,
+    «подписка зависла — перезапустите iDrive: кнопку громкости держать около 30 с») or «не спрашиваю» (the cameras
+    off); after a watch that hung in an earlier start, «подписка зависла в прошлый раз; проверять — стоя» and the button
+    «Проверить снова», which tries again in this start, only parked (the lever in P; on the move it is off with
+    «Поставьте рычаг в P и остановитесь», and its native step waits for the car parked); once it went through over the
+    trip recorder's own hang, later starts watch again (`<data>/.cams-posok`). Then the base: «База: с вашего сервера от 18.12, 03:41» or
+    «База: встроенная, OpenStreetMap на 16.12.2026» (with «, старая» in amber: the server's not checked for 7 days, the
+    built-in one 60 days after OSM's date), «43 159 камер в 38 странах» and how the update goes («проверена сегодня в
+    03:50», «сервер не задан: «Ещё › Самописец › Сервер»», «на сервере базы ещё нет, проверю через час», «база с
+    сервера больше 2 МБ — не беру», «новой базе не хватит памяти — работаю на прежней», «прошлая загрузка базы
+    оборвалась — жду новую с сервера», the trip recorder's words for the link); «Страны» («вкл. 42 (с камерами 38) ·
+    выкл. 14»); «Обновить базу сейчас» (only with a paired server, at most once a minute); where the HUD shows them
+    («На HUD: рисуют «Карты на приборах»», «На HUD: в макете Daily», «На HUD: обновите «Карты на приборах» до 0.18»,
+    «На HUD: включите «Подсказки поворотов» в «Ещё › Вид HUD»», «На HUD: негде — HUD выключен, карты на нём нет»...);
+    «Данные: участники OpenStreetMap, лицензия ODbL; открытые данные стран».
+  - **«Камеры: страны»**, the modes in force (your server's live index over the pack's header): «ПРЕДУПРЕЖДАЮ (N)» with
+    «*» for a country your server turned on against its default and «(?)» where the law is unclear, « · N» after a
+    country with under 100 cameras in the base and a line under them («почти пусто, смотрите на знаки»), an amber line
+    for a country on at your server though it is banned there (Germany, Switzerland, Liechtenstein, Turkey; France or
+    Monaco with exact places; Norway with mobile cameras); «ТОЛЬКО ЗОНЫ» (France, Monaco); «БЕЗ МОБИЛЬНЫХ» (Norway,
+    and Italy while your server has South Tyrol's posts of the day on); «НЕТ ДАННЫХ»; «ВЫКЛЮЧЕНО (N)», a line for each
+    reason (Italy off with its own line while your server has it on «Только зона» with South Tyrol's posts of the day:
+    they would come as zones); «КАК ВКЛЮЧИТЬ» Bosnia and Herzegovina, North Macedonia, Slovakia and Cyprus at your
+    server («Нет Словакии и Кипра в списке — обновите сервер (его README, «Обновление»)»); the border; the
+    pack's sources as they come (letters the page's font lacks folded: «©» as «(c)», «è» as «e»), and «Только места из
+    базы: ни радара, ни мобильных постов полиции, ни звука. Это не юридическая консультация — смотрите на знаки.»
+  - **The cluster:** the warnings box of all 13 themes shows the camera, last: a real BMW warning, a demo, the run card
+    and the tyre card come first (the tyre card waits only for a camera ahead, never for a section or a zone). It shows
+    with «Предупреждения BMW внутри темы» off too (the cameras have their own switch), never in P or under DEMO. The
+    header says what it is: «КАМЕРА СКОРОСТИ», «КАМЕРА НА СВЕТОФОРЕ», «СРЕДНЯЯ СКОРОСТЬ», «ЗОНА КОНТРОЛЯ», «МОБИЛЬНЫЕ
+    КАМЕРЫ». The title has the limit's red-ringed sign drawn into it and the distance in steps (10 m under 500 m, 50 m
+    to 1 km, 100 m to 9.9 km), which for one camera only goes down (back up only when that holds a second: one noisy
+    fix never raises it; a new capture is a new camera), at most 4 times a second; inside a section «Ø 123»,
+    its own average, and «Осталось 4,2 км»; inside a zone «ещё 1,2 км» or «в зоне контроля»; at a mobile spot «здесь
+    их часто ставят». Under it «Скорость 72 км/ч · +12», «Лимит неизвестен · скорость 72» or «Начало участка · 12,5
+    км», with « · неофициально» or « · оценка» (no fix for 3 s: the distance by the car's own speed meanwhile). The
+    colour by the car's true speed (Vehicle2), with 1 km/h of hysteresis: a grey frame, bar and header at or under the
+    limit in every theme (Retro 80s's amber and Sport's cyan line not used for it), amber from 1 km/h over, red when
+    over by more than «Красный при превышении на»; «+N» says it in figures too; at night the grey and the amber dim
+    with the theme (a section lasts minutes), the red box keeps its light. The sign's digits are sized by their ink
+    («130» 14 px tall in the smallest sign, was 12), its disc dimmed at night only where the title's text is. A bar at the
+    bottom of the box shows what is left (`u_bar` in the box shader, 0 for every other note: those draw byte for byte
+    as before). In France and Monaco (mode `zone`) the word «камера» is never written and nothing counts down to a
+    point: only to the start of the zone and what is left of it. Track's map head says it in capitals while the map is
+    up: `CAMERA 60 · 350 M`, `AVG 123 / 130 · 4.2 KM`, `ZONE 50 · 1.2 KM`, `MOBILE 50`, `AVG 123 / 130 · TICKET`.
+  - **The HUD:** under Maps on cluster 0.18's turn arrow while its map is on the HUD (its HUD card is now 176x128, the
+    plate under the arrow; its status carries `hud_cam`), through `/dev/shm/cat-clusters/hud_extras.json` (flat JSON,
+    version 1, `docs/CONTROL.md` §6: at most twice a second, again every second while a camera shows, 0644 in a 0755
+    folder of the app's own, removed at the exit and with the cameras off); else in the directions window of our own
+    HUD layout (a red ring with the limit, the distance, AVG / ZONE / MOBILE; under the limit white where the HUD
+    theme's colour is amber-ish, the Night theme; a turn closer than 300 m comes first, then a camera ahead within
+    300 m, then a turn, then the camera). No new HUD client is ever made for a camera. With
+    Maps on cluster 0.17 only our own layout draws it and the page asks for 0.18; Maps on cluster 0.18 with Cat
+    Clusters 0.32 draws nothing new. When the file cannot be written (a folder of another user at once; a write error
+    at once when Maps on cluster holds no camera of ours, else once its copy is older than its 1.5 s, so a failed write
+    in the middle of a camera that the next try fixes moves nothing), our own layout draws the camera («На HUD: в макете …»); without one «Камеры» says why in amber («На HUD: папка
+    занята другим приложением» or «На HUD: не могу записать файл для «Карт на приборах»»). The next good write gives
+    the camera back to Maps on cluster.
+  - **The data:** the built-in base `apps/cat_clusters/cams/base.json` (44 KB in `cams.pack`): OpenStreetMap of
+    16.12.2026, 3 372 cameras in 9 countries (Croatia 1 056, Serbia 567, Hungary 562, Greece 424, Romania 367, Slovenia
+    277, Bulgaria 82, Albania 24, Montenegro 13; none in Kosovo in OSM yet) and 132 average-speed sections, built by
+    the server's own code from its saved answers (`tools/cams_base.js`, the same bytes every time; `import` drops
+    OpenStreetMap's user data and any tag holding an e-mail address), under ODbL 1.0 (NOTICE item 11; the code stays
+    MIT). With your server paired, the car asks its index once a day (or on «Обновить
+    базу сейчас») and downloads the `europe` pack (else `balkans`) only when it changed: today about 38 countries, about
+    43 000 cameras, half a megabyte gzip. It replaces the built-in base whole. Kept on the flash as it came
+    (`data/cams/pack.json.gz`, SHA-256 checked), read from the gzip stream in 16 KiB pieces straight into its final
+    columns (24 bytes a camera: all of Europe takes 1-2.4 MB; no piece holds the drawing for long), swapped in while no
+    camera is being followed. Before each load a memory check (the process's size plus the load's peak must stay 16 MiB
+    under the car's 192 MiB, else «новой базе не хватит памяти — работаю на прежней») and a guard file
+    (`data/cams/.loading`, with the SHA-256 of the bytes): a load that killed the app is not tried again at the next
+    start, from the flash or downloaded anew (a second crash would uninstall the app), only other bytes from the server
+    are; with no guard on the flash (full or read-only) no server pack is loaded at all: «не могу сохранить базу: нет
+    места», the base in use stays.
+  - **Countries and the law** (`shared/cams_countries.js`, our own words): it warns in 40 countries, in 23 of the EU
+    (Austria, Belgium, Bulgaria, Croatia, Czechia, Denmark, Estonia, Finland, Greece, Hungary, Ireland, Italy, Latvia,
+    Lithuania, Luxembourg, Malta, the Netherlands, Poland, Portugal, Romania, Slovenia, Spain, Sweden), in Serbia,
+    Montenegro, Albania and Kosovo, the United Kingdom, Iceland, Andorra, San Marino, the Vatican, Ukraine, Moldova,
+    Belarus, Russia's European part, Georgia, Armenia and Azerbaijan, and in Norway fixed cameras only (warning of
+    mobile ones is banned there). France and Monaco: zones only (the exact place may not
+    be shown). Off by default: Germany (the driver may not use it: 75 euros and a point), Switzerland (banned outright,
+    even on a phone), Liechtenstein (taken as Switzerland), Turkey (banned by law); Bosnia and Herzegovina, North
+    Macedonia, Slovakia and Cyprus (the law unclear: switch them on at your server, «Камеры» › «Страны»: «Режим» —
+    «Предупреждать», Slovakia and Cyprus also «Собирать», «Сохранить»); Kazakhstan and five small territories (not
+    studied). Near a border a neighbour's camera may be warned of up to 1 km before it, a French zone 3-4 km out:
+    driving into Germany, Switzerland, Liechtenstein or Turkey, turn the cameras off before the border (the page and
+    «Что нового» say so). Serbia's unofficial average-speed sections on the toll
+    roads are a ticket: the average from the plaza you entered to the plaza you leave, as the police count it, shown
+    only while it is over the limit, with no distance left. On a bend the sideways offset is measured from the car's arc
+    (the navigation's heading over the last 300 m, only while it turns steadily: a junction's turn, a roundabout's exit
+    or a curve's end bend no road ahead), so a camera on a long curve is caught near the usual distance. Zones are
+    searched as far as they reach (a circle of 2 km, a stretch of 8 km joined in its middle), a stretch is followed by
+    the odometer through bends, a zone entered after its approach was lost still shows; a camera with no direction is
+    caught at any rate of fixes; a mobile spot is not shown again past a bend; a kind switched off or a country your
+    server turns off ends what shows at once; a toll plaza counts only when the car slowed within 50 m of it. Once
+    a drive, after a minute over 20 km/h with the cameras on and no position or no base, the box shows «КАМЕРЫ НЕ
+    РАБОТАЮТ» for 8 s («нет позиции» or «нет базы», «Подробно: «Камеры» в Cat Clusters»): silence must not read as «no
+    cameras».
+  - **Position and the link are shared services now** (`shared/position.js`; `TripRecorder.uplink()` makes the
+    recorder's store and uploader with the same arguments as before, for the recorder and the cameras alike), and the
+    trip recorder is unchanged byte for byte with the cameras off: segments, meta, view, uploads, log lines. The cameras
+    watch Positioning and GPSData lazily (15 s after the start, once the engines' watches have settled) with a guard of
+    their own (`<data>/.cams-poswatch`: a watch that hung is not asked again at later starts of any version until
+    «Проверить снова»), with the recorder off too; while the recorder watches already, they sit on its watch. The
+    uploader takes the cameras' request (one GET a step, after pairing, every other step with the segments) only while
+    «Камеры: предупреждать» is on: with it off the uploader is 0.32.0's.
+  - **Never:** a radar, reports of mobile police (Italy's mobile spots are not taken while the pack carries South
+    Tyrol's posts of the day, whatever the server's version), a sound (the app has no way to the car's speakers), an
+    overlay on CarPlay's centre screen. The log (`[cams]`) has no position, heading, camera key, country, ETag, key or
+    server address: one `cams trip:` line a drive with how many warnings of each kind and colour.
+  - **Settings** (shared, also in «Все настройки списком»): «Камеры: предупреждать», «Камеры: показывать на»,
+    «Камеры: обычные и зоны», «Камеры: на светофорах», «Камеры: участки средней скорости», «Камеры: места мобильных камер»,
+    «Камеры: предупреждать за», «Камеры: красный при превышении на»; all on, «Приборке и HUD», «По скорости», 5 км/ч.
+  - **Developer details**, «Общее»: `Cams: on (both) · position ok 3.0/s nav · base server europe #57 43159, built
+    2026-12-18 · sync ok 2026-12-18 03:50 · HUD woc (hud_cam on) · now avg a · this drive 12 (8 n, 3 a, 1 r) · rss 143
+    MB, load +3.9 MB` (never a coordinate, a camera's key or a limit; `rss` and `load` say how much memory there is).
+  - **The server's part** came first, as Receiver 0.31.2 (below): every country on «Камеры», «Сохранить» keeping only
+    the owner's changes in «Страны» and «Источники», South Tyrol's posts of the day off by default, the unpack cap and
+    the zones in API.md and CAMS.md. Here only `server/README.md`'s words: «места мобильных камер», not «посты»; do not
+    switch on Germany, Switzerland, Liechtenstein or Turkey; Slovakia and Cyprus listed from 0.31.2; Italy not on
+    «Только зона» with South Tyrol on.
+  - **Bench:** `BENCH_FAKE_CAM=<preset>` (15 presets: a camera grey, amber, red, a section, a zone, a ticket...),
+    `POST /api/bench/cam`, the situation «Камера» (`bench/scenarios/cams.json`), `bench/fake-waze.js --hud-cam
+    <state>` for woc 0.18's `hud_cam`.
+  - **Checks:** new `tools/cams_car_check.js` (254; 260 in Node 8.16.2, where the memory and time limits of a load are
+    asserted: the scanner against `decode()`, the matcher on synthetic tracks around 10° N 10° E, bends, junction
+    turns, roundabouts, tickets, zones, the built-in base, the load's guard), `tools/cams_show_check.js` (99), `tools/cams_data_check.js` (41: the country table
+    against the server's), `tools/cams_base.js check`; `page_check` 405 → 416, `alerts_check` 185 → 189, `rec_check`
+    344 → 356, `upload_check` 207 → 239, `rec_e2e_check` 57 → 59, `es2017_check` 282 → 318; every suite on Node 20 and
+    in Node 8.16.2. Outside the repo, the files `shared/hud_extras.js` writes read by Maps on cluster 0.18's own reader:
+    every field as written, a nested or broken file refused.
+  - **Not yet checked on a car:** whether Positioning reaches the app on the F40, how often, how late, and the
+    navigation's heading (for the bends); how much of the process's memory is taken and a load's peak (the `Cams:`
+    line's `rss` and `load`); Serbia's ticket at real toll plazas; whether the small sign reads in Retro 80s and
+    Ribbon; Maps on cluster 0.18's plate on the HUD (its place, 258,62, and its 16 px second line).
+
 - **Receiver 0.31.2: every country on «Камеры», only the owner's changes saved, South Tyrol's daily mobile checks off by
   default.** «Страны» on `/cams` lists all 56 countries and territories, with data or not, so Slovakia and Cyprus are
   switched on there too (before, a country without data was hidden and only a hand-edited `data/cams/in/settings.json`

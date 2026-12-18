@@ -320,7 +320,9 @@ void main() {
 
 const BOX = `// Framed box for a cluster-render "effect" layer (GLSL ES 1.00), the race-dash readout box: a rounded
 // frame u_border px wide in u_line, filled u_fill, with a header strip u_headH px tall in u_head across the
-// top (0 = none). Colours rgba, straight alpha. u_size, u_border, u_headH, u_radius in px.
+// top (0 = none). Colours rgba, straight alpha. u_size, u_border, u_headH, u_radius in px. u_bar (0.33.0, the
+// warnings box's speed camera): 0..1 of a 6 px bar in u_line along the inner bottom, 4 px above it (<= 0: none;
+// a uniform never set is 0, so every other box draws as before).
 precision mediump float;
 varying vec2 v_uv;
 uniform vec2 u_size;
@@ -330,6 +332,7 @@ uniform vec4 u_head;
 uniform float u_headH;
 uniform float u_border;
 uniform float u_radius;
+uniform float u_bar;
 
 void main() {
     vec2 p = vec2(v_uv.x * u_size.x, v_uv.y * u_size.y);
@@ -341,6 +344,11 @@ void main() {
     vec4 c = p.y < u_headH ? u_head : u_fill;
     float edge = clamp(d + u_border + 0.5, 0.0, 1.0);                       // 1 within the frame
     vec4 col = mix(c, u_line, edge);
+    if (u_bar > 0.0) {
+        float x0 = u_border + 12.0, x1 = x0 + (u_size.x - 2.0 * u_border - 24.0) * min(u_bar, 1.0);
+        float y1 = u_size.y - u_border - 4.0, y0 = y1 - 6.0;
+        if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) col = vec4(u_line.rgb, u_line.a);
+    }
     gl_FragColor = vec4(col.rgb, col.a * outer);
 }
 `;

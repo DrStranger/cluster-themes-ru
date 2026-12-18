@@ -1,4 +1,4 @@
-# Talking to Maps on cluster (Cat Clusters 0.32, «Карта»)
+# Talking to Maps on cluster (Cat Clusters 0.32 «Карта», 0.33 «Камеры»)
 
 Maps on cluster (waze-on-cluster) is a separate app with its own licence (GPL). Cat Clusters (MIT) works with it
 only through the sockets and files it offers: no code, comment, text or picture of it is in this repo. What follows
@@ -175,23 +175,56 @@ or a call is on. Its fork's `patch/PATCH.md` ("Activation") has the command's ow
   at most. The log has `map: carplay-restart asked (lever P|unknown, 0 km/h)` and a line for each answer, never a
   position.
 
-## 6. `hud_extras.json` v1 (from 0.33; nothing in 0.32)
+## 6. `hud_extras.json` v1 (from Cat Clusters 0.33 and woc 0.18)
 
-Cat Clusters 0.33 will write `/dev/shm/cat-clusters/hud_extras.json` for Maps on cluster to draw small marks (0.18) and
-the camera (0.19). The schema is flat, as the render's parser reads only flat JSON:
+Cat Clusters 0.33 writes `/dev/shm/cat-clusters/hud_extras.json` for Maps on cluster 0.18 to draw the speed camera in a
+plate under its HUD arrow (the marks `ind`, `autoh`, `acc`, `acc_set` stay empty until a later release). The schema is
+flat (the render's parser reads only flat JSON: a nested `{"cam":{…}}` would drop the whole line), the keys always in
+this order, the exact bytes:
 
 ```json
-{"v":1,"t_mono":123456789,"ttl_ms":1500,"seq":42,"ind":"off","autoh":"","acc":"","acc_set":"","cam":""}
+{"v":1,"t_mono":5123456,"ttl_ms":1500,"seq":17,"ind":"","autoh":"","acc":"","acc_set":"","cam":"point","cam_type":"fixed","cam_lim":60,"cam_m":350,"cam_avg":0,"cam_over":12,"cam_tone":"a"}
 ```
 
-- `t_mono`: the writer's `process.hrtime` in ms (CLOCK_MONOTONIC, the render's `steady_clock`). Fresh while
-  `now - t_mono <= ttl_ms`; otherwise nothing is drawn.
-- `ind`: `off`, `left`, `right` or `hazard`; `autoh` and `acc`: `""`, `"0"` or `"1"`; `acc_set`: `""` or whole km/h;
-  `cam`: kept for later, `""`.
-- The writer: its folder made 0755, the file written through a temporary file and a rename, at most 512 bytes, at most
-  twice a second, removed at the exit. The reader: `O_NOFOLLOW|O_NONBLOCK`, a regular file of at most 1024 bytes with
-  `v` 1, only listed values drawn, unknown keys skipped (another app might make the folder first: the worst it can do
-  is wrong marks).
+| Key | Values |
+|---|---|
+| `v` | 1 |
+| `t_mono` | the writer's `process.hrtime` in whole ms (CLOCK_MONOTONIC, the render's `steady_clock`) |
+| `ttl_ms` | 1500: fresh while `now - t_mono <= ttl_ms`; otherwise nothing is drawn |
+| `seq` | +1 at every write, modulo 2^31 |
+| `ind`, `autoh`, `acc`, `acc_set` | `""` (later) |
+| `cam` | `""` (none), `point`, `avg_ahead`, `avg` (inside a section), `zone_ahead`, `zone` (inside a zone) |
+| `cam_type` | `fixed`, `red_light`, `average_section`, `mobile_zone`, `zone` |
+| `cam_lim` | 0 (not known) or 5..250 km/h |
+| `cam_m` | 0: no distance (a zone's circle, a mobile spot, a toll ticket); else 10..99999, already in the display's steps (10 m under 500, 50 m to 1000, 100 m to 9.9 km, then km): ahead, to the camera, the section's or the zone's start; inside, what is left |
+| `cam_avg` | 0..400: a section's own average (only `avg`), else 0 |
+| `cam_over` | 0..250: how much faster than the limit, only while amber or red, else 0 |
+| `cam_tone` | `n` (at or under the limit), `a` (over it), `r` (over it by more than the owner's «Красный при превышении на») |
+
+With `cam` `""` every `cam_*` is written empty or 0 and the tone `n`. At most 512 bytes (about 200).
+
+- **The writer** (Cat Clusters, `shared/hud_extras.js`): its folder made 0755 and checked before each write (a folder,
+  not a link, of the app's own user; its mode put back to 0755, the app's umask may be 077); another user's folder or no
+  folder: nothing written, and the camera goes to our own HUD layout at once; a failed write moves it there at once when
+  the last good file holds no camera (a camera's first write), else once that file is older than its `ttl_ms`
+  (`down()`), so a write that fails in the middle of a camera and works on the next 250 ms tick moves nothing. Without our layout the page says «папка занята другим приложением» or «не могу записать файл для
+  «Карт на приборах»» in amber; with it, «в макете …». The file goes through `.<pid>.tmp` in
+  that folder, chmod 0644, a rename. At most once in 500 ms; while a camera shows, written again every 1000 ms (a new
+  `t_mono`); the camera gone: one write with `cam` `""`, then nothing. Removed at the exit and with «Камеры:
+  предупреждать» off. Written only while Maps on cluster draws the camera (its route below); otherwise `cam` `""`.
+- **The reader** (woc 0.18): `O_NOFOLLOW|O_NONBLOCK`, a regular file of at most 1024 bytes, `v` 1, read at most every
+  250 ms (and once more when the copy in hand would go stale first), freshness worked out at each look; only listed
+  values drawn, out of range ones as none or 0, unknown keys skipped (another app might make the folder first: the worst
+  it can do is a wrong plate of listed values).
+- **`hud_cam`** in Maps on cluster's status (every line, after `hud_card`): the first that applies of `no_room` (its
+  HUD map shown, but the tall card with the plate does not fit that HUD: by its geometry, whatever the file says),
+  `no_map` (a camera in the file, no HUD map), `stale` / `absent` / `bad` (the reader's state), `on` (the plate drawn),
+  `none` (the file fresh, `cam` `""`). No field: woc older than 0.18. `hud_card` stays about the arrow only.
+- **Who draws** (Cat Clusters `shared/cams_show.js`): Maps on cluster (its status fresh, its map on the HUD with
+  `hud_why` `""` or `shared`, `hud_cam` there and not `no_room`, and the file written), else our own HUD layout in its
+  directions window, else nowhere (the page says why). A file that cannot be written is tried again with each write of a
+  camera; Maps on cluster takes the camera back once it is written. Never a new HUD client for a camera. Where both
+  change, up to 1.5 s with no plate or with two (the status comes once a second).
 
 ## 7. Licences
 

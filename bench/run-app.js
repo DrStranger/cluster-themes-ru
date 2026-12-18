@@ -30,6 +30,13 @@
  * hold parks the car for it (speed 0 and the lever at P, as the demo needs: alerts_demo.js) and the reply's at is where
  * it really started (clamped to 0-58 s).
  *
+ * The speed camera (0.33.0, bench only): BENCH_FAKE_CAM=<preset> (or the IPC message fakeCam, POST /api/bench/cam) puts one
+ * camera into the app's own camera service (its status(), shared/cams.js §3.1, as the core would give it) and drives
+ * past the lever (the cameras show nothing in P), so the cluster's box, Track's map head and the HUD show what
+ * shared/cams_show.js makes of it: point_n, point_a, point_r (60 at 56, 64, 72 km/h, 350 m), nolimit, red_light,
+ * avg_ahead, avg_n, avg_r (inside a section), zone_ahead, zone (a stretch), circle (inside a zone's circle), mobile,
+ * unofficial, estimate, ticket; off / none / '' clears it. Nothing of it is in the app.
+ *
  * The HUD's size comes from cluster-render's hello (the F40's is 480x240, docs/F_SERIES_HUD.md): an engine reports
  * its size, its design size and where its layout came from (design, hand-made "@WxH", or fitted), a draft for
  * another size than the design's carries "size" and is served by the engine's loadSized, and the studio asks the
@@ -79,6 +86,38 @@ let hold = false;                               // the manual speed is held at 0
 let park = false;                               // ... and the lever at P (the BMW warnings demo starts only in P: alerts_demo.js)
 // the fixed BMW warning on the cluster (BENCH_FAKE_ALERT, IPC fakeAlert): its name, '' for none
 let fakeAlert = String(process.env.BENCH_FAKE_ALERT || '').trim();
+// the speed camera (BENCH_FAKE_CAM, IPC fakeCam): its preset, '' for none (camPreset)
+let fakeCam = String(process.env.BENCH_FAKE_CAM || '').trim();
+const CAM = (cam, o) => Object.assign({ kind: 'fixed', phase: 'ahead', m: 350, warn: 500, len: 0, drS: 0, lim: 60, q: 2, dir: true, unofficial: false, cc: 'RS' }, cam || {}, o || {});
+const SEC = (o) => Object.assign({ phase: 'in', avg: 128, lim: 130, left: 4200, len: 7000, unofficial: false, corridor: null, ticket: false, sinceS: 120 }, o || {});
+/** The status a preset gives (shared/cams.js status(): cam, sec, speed), or null for no such preset. */
+const CAM_PRESETS = {
+    point_n: { cam: CAM(), speed: 56 }, point_a: { cam: CAM(), speed: 64 }, point_r: { cam: CAM({ m: 120 }), speed: 72 },
+    nolimit: { cam: CAM({ lim: 0, m: 240 }), speed: 72 }, red_light: { cam: CAM({ kind: 'red', lim: 0, m: 120 }), speed: 45 },
+    avg_ahead: { cam: CAM({ kind: 'section', lim: 130, m: 350, warn: 900, len: 12500 }), speed: 128 }, avg_n: { cam: null, sec: SEC({ avg: 124 }), speed: 133 },
+    avg_r: { cam: null, sec: SEC({ avg: 141 }), speed: 140 }, zone_ahead: { cam: CAM({ kind: 'zone', m: 820, warn: 1000, len: 2000, lim: 90, cc: 'FR' }), speed: 88 },
+    zone: { cam: CAM({ kind: 'zone', phase: 'in', m: 1210, warn: null, len: 2000, lim: 90, cc: 'FR' }), speed: 95 },
+    circle: { cam: CAM({ kind: 'zone', phase: 'in', m: null, warn: null, len: 300, lim: 50, dir: false, cc: 'FR' }), speed: 48 },
+    mobile: { cam: CAM({ kind: 'mobile', phase: 'in', m: null, warn: null, len: 1000, lim: 50 }), speed: 54 },
+    unofficial: { cam: CAM({ kind: 'section', lim: 130, m: 350, warn: 900, len: 12500, unofficial: true, cc: 'RS' }), speed: 128 },
+    estimate: { cam: CAM({ drS: 6 }), speed: 58 }, ticket: { cam: null, sec: SEC({ avg: 137, left: null, len: 0, unofficial: true, corridor: 'A1', ticket: true }), speed: 140 },
+};
+function camPreset(name) {
+    const p = CAM_PRESETS[name];
+    return p ? { v: 1, seq: 1, on: true, cam: p.cam || null, sec: p.sec || null, speed: p.speed } : null;
+}
+/** The fake camera into the app's camera display (hud.cams: shared/cams_show.js, main.js sets it after the engines). */
+let camHooked = null;
+function camHook() {
+    const show = huds.map((h) => h.cams).find((x) => x && x.cams) || null;
+    if (!show || camHooked === show) return;
+    camHooked = show;
+    const svc = show.cams, status = svc.status.bind(svc), stage = show.hooks.stage;
+    svc.status = () => (fakeCam && camPreset(fakeCam) ? camPreset(fakeCam) : status());
+    show.hooks.stage = () => (fakeCam && camPreset(fakeCam) ? 'D' : stage ? stage() : undefined);
+    if (fakeCam) log.info('bench: fake speed camera ' + fakeCam);
+}
+setInterval(() => { try { camHook(); } catch (e) { /* the app not up yet */ } }, 1000);
 // the widget types drawn as pixels: a copy of hud.js IMAGE_TYPES (shared/hud.js, "const IMAGE_TYPES"); keep the two in step
 const IMAGE_TYPES = { text: true, scale: true, stripe: true, badge: true, gridlabels: true, icon: true, swatchimg: true, nav: true, garland: true };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
@@ -707,6 +746,15 @@ function onFakeAlert(m) {
     reply(m, { ok: !fakeAlert || !!note, alert: fakeAlert || null, note, error: fakeAlert && !note ? 'no such alert "' + fakeAlert + '"' : undefined });
 }
 
+function onFakeCam(m) {
+    const name = String(m.name === null || m.name === undefined ? '' : m.name).trim();
+    fakeCam = name === 'off' || name === 'none' ? '' : name;
+    try { camHook(); } catch (e) { /* later */ }
+    const ok = !fakeCam || !!camPreset(fakeCam);
+    log.info('bench: fake speed camera ' + (fakeCam || 'off') + (ok ? '' : ' (no such preset)'));
+    reply(m, { ok, cam: fakeCam || null, error: ok ? undefined : 'no such preset "' + fakeCam + '": ' + Object.keys(CAM_PRESETS).join(', ') });
+}
+
 function onShiftTest(m) {
     const results = {};
     if (m.hold) holdSpeed(8000);
@@ -739,6 +787,7 @@ process.on('message', (m) => {
         else if (m.t === 'demo') onDemo(m);
         else if (m.t === 'alertsDemo') onAlertsDemo(m);
         else if (m.t === 'fakeAlert') onFakeAlert(m);
+        else if (m.t === 'fakeCam') onFakeCam(m);
         else if (m.t === 'night') {
             const v = m.value === true ? true : m.value === false ? false : null;
             if (v !== nightForce) {

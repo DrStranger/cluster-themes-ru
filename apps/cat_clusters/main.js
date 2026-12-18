@@ -42,6 +42,16 @@
  * cameras (next) add their job to the same uploader. Should the recorder not start, the link still runs when data/rec
  * is there from before. One position service (shared/position.js, 0.33.0): made in the same pass, before the recorder
  * starts (its snapshot of the GPS watch breakers), and idle until it is wanted.
+ *
+ * One camera service for the process (shared/cams.js, 0.33.0): made after the recorder and the position, before the
+ * signal probe, in the same pass (its Vehicle2 field joins the engines' subscription); started after the engines (the
+ * base from the flash or the built-in one, the position wanted and the link's job only while «Камеры: предупреждать»
+ * is on). What the driver sees of them (shared/cams_show.js, 0.33.0): one model for the cluster's warnings box, Track's map
+ * head, the HUD (our own layout's directions window, or the file shared/hud_extras.js writes for Maps on cluster's HUD
+ * card), made right after the service with the same hub-free hooks (the car's lever, the demos, the cluster's waze.js,
+ * the HUD engine's window), given to both engines (hud.cams) and the page (page.cams); its timer only while «Камеры:
+ * предупреждать» is on; both engines' drives go to it as to the probe (one line «cams trip:» a drive); at the exit the
+ * file goes.
  */
 const fs = require('fs');
 const path = require('path');
@@ -74,7 +84,9 @@ const ORDER = ['cluster', 'hud'];   // the page's order; the cluster also starts
 /** The settings both engines read, stored without a prefix (app.json lists them after the two blocks). */
 const SHARED = ['units', 'tempUnits', 'pressureUnits', 'powerUnits', 'clock', 'tankLitres', 'engineNm', 'engineKw', 'redline',
     'shiftBefore', 'coldGuard', 'shiftCue', 'smartTemps', 'holiday', 'warnOil', 'warnCoolant', 'warnBoost', 'gFlipLat',
-    'gFlipLong', 'gRange', 'gTrail', 'autoStart', 'demo'];
+    'gFlipLong', 'gRange', 'gTrail', 'autoStart', 'demo',
+    // 0.33.0, the speed cameras (shared/cams.js, shared/cams_show.js; hud.js rebuilds nothing on them)
+    'camsOn', 'camsWhere', 'camsFixed', 'camsRed', 'camsAvg', 'camsMobile', 'camsWarn', 'camsTol'];
 
 /** What each section of the page shows (page.js reads it as this.cfg), as the two apps had it. */
 const CFG = {
@@ -143,6 +155,11 @@ let recorder = null;
 let link = null;
 /** The car's position (shared/position.js, 0.33.0), made with the engines, idle until wanted; null when it did not start. */
 let position = null;
+/** The speed cameras (shared/cams.js, 0.33.0), made with the engines; null when they did not start. */
+let cams = null;
+/** What the driver sees of them (shared/cams_show.js, 0.33.0) and its HUD file's writer (shared/hud_extras.js); null: none. */
+let camsShow = null;
+let hudExtras = null;
 /** The run timer (shared/runs.js), one for the process, made with the engines; null when it did not start (Drag: 0.00). */
 let runs = null;
 /** Maps on cluster's link (shared/woc_ctl.js, 0.32) for the page's «Карта»; null when it did not start (the card says so). */
@@ -225,8 +242,15 @@ function startEngines(base) {
     // it is wanted. Required here, not at the top: a broken module never stops the engines.
     try {
         const Position = require('./position');
+        // «Проверить снова»'s native step waits for the car parked (the engines' own rule: the real lever in P, or no lever
+        // and under 3 km/h; alerts_demo.js parkedWhy)
+        const parked = () => {
+            const h = (engines[0] && engines[0].hud) || (engines[1] && engines[1].hud) || null;
+            const d = h && (h.camsDemo || h.alertsDemo);
+            return d && typeof d.parkedWhy === 'function' ? d.parkedWhy() === null : false;
+        };
         position = new Position({ hub, dataDir: base.dataDir, version: (base.spec && base.spec.version) || '', log: tagged(base.log, '[cams]'),
-            LazyWatch: require('./lazy_watch'), RecSignals: require('./rec_signals') });
+            LazyWatch: require('./lazy_watch'), RecSignals: require('./rec_signals'), parked });
         if (position.broken) { base.log.error('[cams] the position service failed to start'); position = null; } else {
             const ps = position;
             process.on('exit', () => { try { ps.stop(); } catch (err) { /* exiting anyway */ } });
@@ -234,6 +258,42 @@ function startEngines(base) {
     } catch (err) {
         base.log.error('[cams] the position service failed to start: ' + (err && err.stack || err));
         position = null;
+    }
+    // the speed cameras (shared/cams.js, 0.33.0): in this same pass, after the recorder and the position, before the
+    // probe (its Vehicle2 field joins the engines' one subscription); nothing on disk, no timer until start() below.
+    // Required here, not at the top: a broken module never stops the engines.
+    try {
+        const Cams = require('./cams');
+        cams = new Cams({ hub, settings: base.settings, dataDir: base.dataDir, appDir: __dirname, version: (base.spec && base.spec.version) || '',
+            log: tagged(base.log, '[cams]'), position, uplink: link && link.up ? link.up : null, countries: require('./cams_countries') });
+        if (cams.broken) { base.log.error('[cams] the camera service failed to start'); cams = null; }
+    } catch (err) {
+        base.log.error('[cams] the camera service failed to start: ' + (err && err.stack || err));
+        cams = null;
+    }
+    // what the driver sees of the cameras (shared/cams_show.js) and the file for Maps on cluster's HUD card
+    // (shared/hud_extras.js): made here, idle until started after the engines; required here, never at the top
+    try {
+        const HudExtras = require('./hud_extras');
+        hudExtras = new HudExtras({ log: tagged(base.log, '[cams]') });
+    } catch (err) {
+        base.log.error('[cams] the HUD file did not load: ' + (err && err.stack || err));
+        hudExtras = null;
+    }
+    try {
+        const CamsShow = require('./cams_show');
+        const eng = (i) => (engines[i] && engines[i].hud) || null;
+        camsShow = new CamsShow({ cams, settings: base.settings, log: tagged(base.log, '[cams]'), extras: hudExtras, hooks: {
+            // the real car's lever (never the drive demo's), any demo playing (no camera then), Maps on cluster's
+            // status (the cluster's waze.js), whether our own HUD's directions window can carry it
+            stage: () => { const h = eng(0) || eng(1); return h && h.demo && h.demo.real && h.demo.real.live ? h.demo.real.live.stage : undefined; },
+            demo: () => [eng(0), eng(1)].some((h) => !!h && ((h.demoPlaying && h.demoPlaying()) || (h.alertsDemoPlaying && h.alertsDemoPlaying()) || (h.camsDemoPlaying && h.camsDemoPlaying()))),
+            waze: () => { const h = eng(0); return h && h.waze ? h.waze : null; },
+            hud: () => { const h = eng(1); return h && typeof h.camsCanShow === 'function' ? h.camsCanShow() : null; },
+        } });
+    } catch (err) {
+        base.log.error('[cams] the cameras\' display failed to start: ' + (err && err.stack || err));
+        camsShow = null;
     }
     // the signal probe (shared/sig_probe.js): after the recorder, in this same synchronous pass, so its fields join the
     // one subscription per interface and its handlers come last. Required here, not at the top: a broken probe never
@@ -247,14 +307,16 @@ function startEngines(base) {
         probe = null;
     }
     const cluster = engines[0].hud, hud = engines[1].hud;
+    // the cameras for the engines: the cluster's warnings box, Track's map head, the HUD's window (cams_show.js)
+    engines.forEach((en) => { if (en.hud) en.hud.cams = camsShow; });
     // one engine-unit poller for both: the diagnostic link turns a request away while another is out, so two would
     // keep delaying each other. The cluster's asks for whatever either shows and hands both the values (hud.js _startDme).
     if (cluster && hud) { cluster.dmePeers = [hud]; hud.dmeOff = true; }
     // a real BMW warning (the cluster's to see) stops the drive demo on both displays (hud.js _tick)
     if (cluster && hud) cluster.demoPeers = [hud];
-    // each engine's drives (hud.js _trip, DriveSpan) to the probe: it keeps one trip open, the other engine's same event
-    // is the same trip
-    engines.forEach((en) => { if (probe && en.hud) en.hud.onDrive = (ev) => { if (probe) probe.drive(ev); }; });
+    // each engine's drives (hud.js _trip, DriveSpan) to the probe and to the cameras' display: each keeps one trip open,
+    // the other engine's same event is the same trip (0.33.0: also without the probe)
+    engines.forEach((en) => { if ((probe || camsShow) && en.hud) en.hud.onDrive = (ev) => { if (probe) probe.drive(ev); if (camsShow) camsShow.drive(ev); }; });
     // Maps on cluster's own next turn (its status file, read by the cluster's waze.js) for the HUD's nav widget too,
     // while BMW's guidance lists none (hud.js _wocTurn)
     if (cluster && hud) hud.wocPeer = cluster;
@@ -299,7 +361,7 @@ function startEngines(base) {
             process.on('exit', () => { try { sig.stop(); } catch (err) { /* exiting anyway */ } });
         } catch (err) {
             base.log.error('[sig] signal probe failed to start: ' + (err && err.stack || err));
-            engines.forEach((en) => { if (en.hud) en.hud.onDrive = null; });
+            // onDrive stays (the cameras' display): its call to the probe goes quiet by itself
             probe = null;
         }
     }
@@ -354,6 +416,30 @@ function startEngines(base) {
             }
         } catch (err) { base.log.error('[rec] the link failed to start: ' + (err && err.stack || err)); }
     }
+    // the cameras, after the engines and the link: the base, the position wanted and the job (only while camsOn)
+    if (cams) {
+        try {
+            cams.start();
+            const cm = cams;
+            process.on('exit', () => { try { cm.stop(); } catch (err) { /* exiting anyway */ } });
+        } catch (err) {
+            base.log.error('[cams] the camera service failed to start: ' + (err && err.stack || err));
+            if (camsShow) camsShow.cams = null;
+            cams = null;
+        }
+    }
+    // the cameras' display after the service: its timer while camsOn, the drive's line and the file at the exit
+    if (camsShow) {
+        try {
+            camsShow.start();
+            const cs = camsShow;
+            process.on('exit', () => { try { cs.stop(); } catch (err) { /* exiting anyway */ } });
+        } catch (err) {
+            base.log.error('[cams] the cameras\' display failed to start: ' + (err && err.stack || err));
+            engines.forEach((en) => { if (en.hud) en.hud.cams = null; });
+            camsShow = null;
+        }
+    }
     return engines;
 }
 
@@ -369,7 +455,10 @@ mgu.run({
         // the page drops an engine that failed: with one left it shows that one without the Cluster / HUD switch.
         // recorder: «Ещё › Самописец» (null when it did not start: the tile then says so); clock: «Машина и единицы»;
         // sig: the developer details' «Сигналы» tab (null: it says the probe did not start); woc: «Карта» (Maps on
-        // cluster's sockets, null: the card says it has no link)
-        new Page(ctx, list, { recorder, clock, sig: probe, woc }).start();
+        // cluster's sockets, null: the card says it has no link); cams: the speed cameras' display (cams_show.js: the
+        // card «Камеры», its views, «Подробности»; null: «не запустились»), set before start()
+        const page = new Page(ctx, list, { recorder, clock, sig: probe, woc });
+        page.cams = camsShow;
+        page.start();
     },
 });

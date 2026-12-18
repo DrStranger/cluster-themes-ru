@@ -73,6 +73,13 @@
  * process's run timer, shared/runs.js, as main.js hands both engines ctx.runs), the version above the bottom; I2 (0.31.0
  * integration): the kit's own settings store (kit/runtime/mgu.js Settings) over a torn settings.json and a good
  * settings.json.bak: its values from the copy, and «Общее» says "Settings: restored from settings.json.bak ...".
+ * 0.33.0 (camsViews): the speed cameras' card «Камеры» between «Карта» and «Ещё» (the main screen 11 targets, 12 with a
+ * task; without page_cams.js 10), every row of its line (CONTRACT-CAMS §V.6) in its colour; «Камеры» in every state of
+ * «Позиция» and «Обновление», «Проверить снова» (retryPos), «Обновить базу сейчас» (checkNow; none unpaired, off on
+ * 'wait' and 'busy'), the base's line, the HUD's line, the show's reasons and the show itself on the real cluster engine;
+ * «Камеры: страны» on the sets of §V.6 in both HUD sizes (names and notes may go to 18 px there; the sources as the pack
+ * names them, folded: page_cams.js raw()); «Подробности»: «Cams: …». The world's cameras: a real shared/cams_show.js on a
+ * stand-in service (camsWorld), as main.js gives it to the engines and the page.
  *
  * It loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel and shared/hud are
  * apps/cat_clusters/panel and hud), like tools/hud_fit_check.js. Data goes to a temporary folder; nothing of the repo
@@ -471,7 +478,11 @@ async function makeWorld(o) {
         // 0.32: Maps on cluster's link (shared/woc_ctl.js) as main.js makes it; its sockets and files are not there (the
         // views say "no link") unless a test puts its state in (mapState); o.woc null: none (page_map.js says so)
         w.woc = o.woc === null ? null : makeWoc(w);
-        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec, clock: w.clock, woc: w.woc });
+        // 0.33.0: the speed cameras' display (a real shared/cams_show.js on a stand-in service, camsWorld), as main.js
+        // gives it to both engines and the page; o.cams null: none (the card says «не запустились»), a function: set up
+        w.cams = o.cams === null ? null : camsWorld(w, o.cams);
+        w.engines.forEach((e) => { if (e.hud) e.hud.cams = w.cams ? w.cams.show : null; });
+        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec, clock: w.clock, woc: w.woc, cams: w.cams ? w.cams.show : null });
         await Promise.resolve(w.page.start());
     } catch (e) { problem('page start [' + w.name + ']', e && e.stack || e); w.page = null; }
     await flush();
@@ -626,6 +637,58 @@ function fakeRecorder(set) {
 /** The calls a recorder got, as text ("pageOpen true, sendNow"). */
 function recCalls(w, from) { return w.rec ? w.rec.calls.slice(from || 0).map((c) => c.join(' ')).join(', ') : '(no recorder)'; }
 
+/* ---------------- 0.33.0: the speed cameras' service, a stand-in (shared/cams.js view() as CONTRACT-CAMS §3.1) ---------------- */
+
+// rows per country of a pack like the server's europe one (the few under 100 as OSM has them, 18.12; none: no data)
+const CAMS_FEW = { ME: 13, AL: 24, BG: 81, IE: 27, MT: 21, AD: 11, DK: 25, IS: 19, EE: 88, MD: 82 };
+const CAMS_NONE = { XK: 1, VA: 1, SM: 1, MC: 1 };
+// the nine sources' attribution as the server joins them (with © and letters the page's atlases lack: folded)
+const CAMS_ATTR = '© OpenStreetMap contributors, ODbL; Ministère de l\'Intérieur, data.gouv.fr (Licence Ouverte 2.0); Statens vegvesen, NVDB (NLOD); ' +
+    'Väylävirasto (CC BY 4.0); Trafikverket (CC0); Rijkswaterstaat (CC0); Bruxelles Mobilité (CC BY 4.0); Provincia autonoma di Bolzano (CC0); ' +
+    'Ministério da Administração Interna (CC BY 4.0)';
+/**
+ * The cameras for a world: { show (a real cams_show.js), svc (the stand-in service: view() a fresh deep-frozen copy of
+ * svc.v, its calls), v }. set(v, svc, w): the view set up for a test. The countries: all 56 in their default modes, a
+ * pack's rows (CAMS_FEW, CAMS_NONE, else 500; off: 0).
+ */
+function camsWorld(w, set) {
+    const CC = require(path.join(SHARED, 'cams_countries.js'));
+    const CamsShow = require(path.join(SHARED, 'cams_show.js'));
+    const now = Date.now();
+    const svc = {
+        calls: [], views: 0, listeners: [], checkAnswer: 'ok',
+        st: { v: 1, seq: 1, on: false, cam: null, sec: null, speed: null },
+        v: {
+            on: true, started: true, broken: false,
+            pos: { state: 'ok', src: 'nav', hz: { nav: 3.1, gnss: 1 }, q: 'map', ageS: 0, hdg: 'nav', retried: false, joined: false, still: false },
+            data: { src: 'server', set: 'europe', serial: 57, built: new Date(now - 26 * 3600000).toISOString(), got: now - 3600000, checked: now - 3600000, ageDays: 0,
+                rows: 43159, countries: 38, attr: CAMS_ATTR, lic: [], note: null, loadMB: 3.9 },
+            dl: { state: 'ok', why: null, up: 'idle', checked: now - 3600000, nextMs: 82800000, canCheck: true },
+            countries: CC.ROWS.map((r) => ({ cc: r[0], mode: r[1], dflt: r[1], mobile: r[2], legal: r[3],
+                rows: r[1] === 'off' ? 0 : CAMS_NONE[r[0]] ? 0 : CAMS_FEW[r[0]] !== undefined ? CAMS_FEW[r[0]] : 500 })),
+            counts: { warned: 0, kinds: { fixed: 0, red: 0, section: 0, zone: 0, mobile: 0 }, passed: 0, lost: 0, parallel: 0, sections: 0 },
+            // what a careless view might carry: never drawn
+            pos_: { lat: REC_LAT, lon: REC_LON }, key: REC_KEY,
+        },
+        status() { return Object.assign({}, svc.st); },
+        view() { svc.views++; return deepFreeze(JSON.parse(JSON.stringify(svc.v))); },
+        checkNow() { svc.calls.push('checkNow'); return svc.checkAnswer; },
+        retryPos() { svc.calls.push('retryPos'); Object.assign(svc.v.pos, { state: 'waiting', retried: true }); return true; },
+        onView(fn) { svc.listeners.push(fn); return () => {}; },
+        onStatus() { return () => {}; },
+    };
+    const eng = (id) => { const e = w.engines.find((x) => x.id === id); return e ? e.hud : null; };
+    const show = new CamsShow({ cams: svc, settings: w.store, log: logger(w, '[cams]'), extras: null, hooks: {
+        stage: () => { const h = eng('cluster') || eng('hud'); return h && h.demo && h.demo.real ? h.demo.real.live.stage : undefined; },
+        demo: () => false,
+        waze: () => { const h = eng('cluster'); return h && h.waze ? h.waze : null; },
+        hud: () => { const h = eng('hud'); return h && typeof h.camsCanShow === 'function' ? h.camsCanShow() : null; },
+    } });
+    const out = { show, svc, v: svc.v };
+    if (typeof set === 'function') set(svc.v, svc, out);
+    return out;
+}
+
 /* ---------------- drawing a frame, reading it ---------------- */
 
 /** Draw one frame (the page's loop function, as the kit calls it) and read it: texts, targets, images. */
@@ -726,13 +789,15 @@ function checkFrame(s, meta) {
     // the mirror helper's lines (Latin, 18 px for the photo), also when cut or wrapped
     // 0.32: the reasons «Карта» shows as they came from Maps on cluster (English, under our words: page_map.js raw())
     const mapRaw = (s.w && s.w.page && s.w.page._mapRaw) || [];
+    // 0.33.0: the sources of the cameras' base as the pack names them (Latin, folded to the page's letters: page_cams.js raw())
+    const camsRaw = meta.view === 'camsCountries' ? (s.w && s.w.page && s.w.page._camsRaw) || [] : [];
     const isDev = (t) => meta.dev || devLines.some((d) => d === t.s || (t.s.length > 12 && d.indexOf(t.s.replace(/(…|\.\.\.)$/, '')) >= 0)) ||
-        mapRaw.indexOf(t.s) >= 0;
+        mapRaw.indexOf(t.s) >= 0 || camsRaw.indexOf(t.s) >= 0;
     s.texts.forEach((t) => {
         if (t.frame) return;
         counts.texts++;
-        // 1. size
-        const min = isDev(t) ? 18 : 20;
+        // 1. size (0.33.0: «Камеры: страны» may take its names and notes down to 18 px to fit, CONTRACT-CAMS §V.6)
+        const min = isDev(t) || meta.view === 'camsCountries' ? 18 : 20;
         if (t.size < min) issue('size', where, '"' + clip(t.s) + '" is ' + t.size + ' px (at least ' + min + ')');
         // 2. glyphs of its family at the size drawn
         const f = fonts.get(t.font, t.size * t.scale, t.s);
@@ -845,6 +910,8 @@ const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
     // (and the example in «Проверьте адрес: только имя сайта, например rec.example.com»)
     'GPS', 'Wi-Fi', 'https', 'rec.example.ru', 'rec.example.ru:8443/cc', 'rec.example.com',
     'M135i', 'F40', 'M8', 'M3', 'M5', 'M235i', 'X3 M40i', 'B48', 'B58', 'xDrive', 'Retro 80s', '80s', 'UTC', 'psi', 'dpi', 'mph', 'lb-ft', 'hp', 'g', 'X', 'Z', 'i', 'M', 'P', 'D', 'S',
+    // 0.33.0, the speed cameras: the data's source and licence, the server's README, «· N — камер в базе меньше 100»
+    'OpenStreetMap', 'ODbL', 'README', 'N',
 ]).sort((a, b) => b.length - a.length);
 /** The Latin left in s once the allowed names, units (°C, °F) and hex numbers (0x351) are taken out; '' when none. */
 function latinLeft(s) {
@@ -878,6 +945,9 @@ const VIEWS = [
     // 0.32: the map's card opens «Карта», its «Ещё ›» opens «Карта › Ещё»
     { name: 'map', parent: 'main', by: /^Карта( |$)/ },
     { name: 'mapMore', parent: 'map', by: /^Ещё$/ },
+    // 0.33.0: the cameras' card opens «Камеры», its «Страны» opens «Камеры: страны»
+    { name: 'cams', parent: 'main', by: /^Камеры( |$)/ },
+    { name: 'camsCountries', parent: 'cams', by: /^Страны/ },
 ].concat(TILES.map((t) => ({ name: t[0], parent: 'more', by: t[1] })), [
     { name: 'badge', parent: 'p3', by: /Шильдик/ },
     { name: 'gallery_mode', parent: 'p1', by: /COMFORT|Всегда/ },
@@ -894,15 +964,17 @@ const VIEW = {};
 VIEWS.forEach((v) => { VIEW[v.name] = v; });
 const NAVKEY = {};          // view name -> the key pressed to open it from its parent (the Russian run's)
 
-/** The main screen's targets by role (spec 3.1): task, the two cards' switch, ‹, picture, ›, "Map in the theme", "More". */
+/** The main screen's targets by role (spec 3.1): task, the two cards' switch, ‹, picture, ›, «Карта», «Камеры» (0.33.0), «Ещё». */
 function classifyMain(s, w) {
     const both = w.engines.filter((e) => e.hud).length === 2, only = w.engines.filter((e) => e.hud).map((e) => e.id)[0];
-    const out = { task: -1, c: { arrows: [] }, h: { arrows: [] }, map: -1, more: -1, other: [], order: [] };
+    const out = { task: -1, c: { arrows: [] }, h: { arrows: [] }, map: -1, cams: -1, more: -1, other: [], order: [] };
     s.targets.forEach((g, i) => {
         const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
         let role;
         if (cy < 100) { out.task = i; role = 'task'; } else if (cy > 424) {
-            if (cx < 876) { out.map = i; role = 'map'; } else { out.more = i; role = 'more'; }
+            // the bottom row: «Карта» 16/852, «Камеры» 884/492, «Ещё» 1392/192 (without page_cams.js: «Ещё» 884/700)
+            const camsRow = !!(w.page && w.page.camsPage);
+            if (cx < 876) { out.map = i; role = 'map'; } else if (camsRow && cx < 1384) { out.cams = i; role = 'cams'; } else { out.more = i; role = 'more'; }
         } else {
             const card = both ? (cx < 876 ? 'c' : 'h') : (only === 'cluster' ? 'c' : 'h');
             if (g.h >= 120 && g.w <= 140) { out[card].arrows.push(i); role = card + '.arrow'; } else if (g.h >= 120) { out[card].pic = i; role = card + '.pic'; } else if (cy < 175) { out[card].toggle = i; role = card + '.toggle'; } else { out.other.push(i); role = 'other'; }
@@ -1041,14 +1113,18 @@ function mainChecks(w, s, state) {
         want.push(k + '.toggle'); if (on) want.push(k + '.prev'); want.push(k + '.pic'); if (on) want.push(k + '.next');
     });
     if (liveIds.indexOf('cluster') >= 0) want.push('map');
+    // 0.33.0: «Камеры» between «Карта» and «Ещё» (page_cams.js loaded; without it 0.32's row)
+    const camsRow = !!(w.page && w.page.camsPage);
+    if (camsRow) want.push('cams');
     want.push('more');
     const allOn = both && w.store.get('c_on') !== false && w.store.get('h_on') !== false;
     if (w.path === 'gpu') {
-        if (allOn && s.targets.length !== 10 + (m.task >= 0 ? 1 : 0)) issue('main', where, s.targets.length + ' targets (10, 11 with a task): ' + clip(s.targets.map((g, i) => g.key + ' "' + s.label(i) + '"').join(', '), 240));
+        const n = camsRow ? 11 : 10;
+        if (allOn && s.targets.length !== n + (m.task >= 0 ? 1 : 0)) issue('main', where, s.targets.length + ' targets (' + n + ', ' + (n + 1) + ' with a task): ' + clip(s.targets.map((g, i) => g.key + ' "' + s.label(i) + '"').join(', '), 240));
         if (JSON.stringify(m.order) !== JSON.stringify(want)) issue('main', where, 'the controller\'s order ' + m.order.join(' ') + ' (spec: ' + want.join(' ') + ')');
     }
     if (w.lang === 'ru') {
-        [/ПРИБОРЫ/, /^HUD$/, /^Карта$/, /^Ещё$/].forEach((re) => { if (both && !s.has(re)) issue('main', where, 'no ' + re + ' on the main screen'); });
+        [/ПРИБОРЫ/, /^HUD$/, /^Карта$/, /^Ещё$/].concat(camsRow ? [/^Камеры$/] : []).forEach((re) => { if (both && !s.has(re)) issue('main', where, 'no ' + re + ' on the main screen'); });
     }
     const phrase = s.texts.filter((t) => !t.frame && t.y > 50 && t.y <= 100 && t.size >= 28);
     if (!phrase.length) issue('main', where, 'no status phrase (28 bold) at y 50-94');
@@ -1078,6 +1154,13 @@ const EXPECT = {
     gallery_mode: [/Штатные BMW/],
     map: [/Показывать на/, /Карта в теме/, /^Ещё$/],
     mapMore: [/^CarPlay: /, /Перезапуск CarPlay/, /Обновить состояние/, /Android Auto, свои настройки водителей и журналы/],
+    // 0.33.0: «Камеры» (the stand-in's view: the server's base, the position from navigation) and «Камеры: страны» (defaults)
+    cams: [/^Предупреждаю$/, /^на приборке и на HUD$/, /Предупреждать о камерах/, /Показывать на/, /Предупреждать за/, /Красный при превышении на/, /^КАКИЕ$/,
+        /^Обычные и зоны$/, /^Светофоры$/, /^Участки$/, /^Мобильные$/, /Показать на приборке/, /^Позиция от машины: есть$/, /^из навигации, 3 раза в секунду$/,
+        /^База: с вашего сервера от \d\d\.\d\d/, /^43 159 камер в 38 странах · проверена сегодня/, /^Страны/, /вкл\. 42 \(с камерами 38\) · выкл\. 14/, /^Обновить базу сейчас$/,
+        /^На HUD: /, /^Данные: участники OpenStreetMap, лицензия ODbL; открытые данные стран$/],
+    camsCountries: [/^ПРЕДУПРЕЖДАЮ \(37\)$/, /^ВЫКЛЮЧЕНО \(14\)$/, /^ТОЛЬКО ЗОНЫ$/, /^БЕЗ МОБИЛЬНЫХ$/, /^НЕТ ДАННЫХ$/, /^ИСТОЧНИКИ$/, /Германия: водителю нельзя — 75 евро и балл/,
+        /Лихтенштейн — считаем так же/, /^КАК ВКЛЮЧИТЬ$/, /\(c\) OpenStreetMap contributors, ODbL; Ministere de l'Interieur/, /смотрите на знаки/],
     details: [/UI language/, /px on the 480 x 240 HUD|px on the 800 x 480 HUD/, /Cat Clusters \d+\.\d+\.\d+/, /^Recorder: car-3f9a2c · off · rec off · up sending · q 2 sent - bad 7 lost 0 · 4\.2 of 32\.0 MiB · HTTP 201 · GPS ok$/],
 };
 function viewChecks(w, s, name) {
@@ -1764,10 +1847,11 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.32.0', 'app.json: version 0.32.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.33.0', 'app.json: version 0.33.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
     const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js', 'page_recorder.js',
-        'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js', 'woc_ctl.js', 'page_map.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
+        'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js', 'woc_ctl.js', 'page_map.js',
+        'cams_show.js', 'cam_draw.js', 'hud_extras.js', 'page_cams.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
     const notListed = want.filter((f) => shared.indexOf(f) < 0);
     ok(!notListed.length, 'app.json "shared" lists the page\'s and the recorder\'s new files (else the build leaves them out)', notListed.join(', '));
     // 0.29.0, the trip recorder «Самописец»: off by default (GPS privacy), its folder, the upload, the two GPS interfaces
@@ -2820,7 +2904,7 @@ async function recorderDocs() {
     const recPart = readme.slice(readme.indexOf('## Trip recorder'), readme.indexOf('## Install'));
     ok(/public DNS/.test(recPart) && /publicDns/.test(recPart) && !/Nothing is sent anywhere else/.test(recPart),
         'docs: README names the one other thing that leaves the car (the server\'s name to public DNS, publicDns) (UI6)');
-    const unchecked = (/\*\*Not yet checked on a car:\*\*[\s\S]*?\n {2}- \*\*/.exec(ch) || [''])[0];
+    const unchecked = (/\*\*Not yet checked on a car:\*\*[\s\S]*?\n {2}- \*\*/.exec(ch.slice(Math.max(0, ch.indexOf('**Cat Clusters 0.29.0')))) || [''])[0];   // 0.29.0's entry (0.33.0 has one of its own above it)
     ok(/machine id when the app can read it/.test(ch) && /\/etc\/machine-id/.test(unchecked), 'docs: the car id survives a wipe only if the app can read the machine id; the CHANGELOG lists that as not checked yet (UI6)');
     const shots = (readme + '\n' + app).split('\n').filter((l) => /page-more\.png/.test(l));
     ok(shots.length === 2 && shots.every((l) => /0\.28\.0/.test(l)), 'docs: the More screenshot (11 tiles, no «Самописец») is captioned as 0.28.0\'s until it is retaken (UI6)', shots.join(' | '));
@@ -3339,6 +3423,249 @@ async function settingsRestored() {
     dispose(w);
 }
 
+/* ---------------- 0.33.0: «Камеры» and «Камеры: страны» in their states (CONTRACT-CAMS §V.6, §V.9) ---------------- */
+
+/** The card's line on the main screen: { text, color } (the cams target's texts), or null. */
+function camsCard(s, w) {
+    const m = classifyMain(s, w);
+    if (m.cams < 0) return null;
+    const t = s.inTarget[m.cams].filter((x) => !/^(Камеры|Cameras)$/.test(x.s));
+    return t.length ? { text: t[0].s, color: t[0].color } : { text: '', color: null };
+}
+const CAMS_TONE = { amber: '#f0a830', grey: '#8a96a8', green: '#7fd3a0' };
+/** A text the view drew, whole or wrapped over lines (the pattern's ^ and $ then hold for the whole text, not a line). */
+function camsHas(s, re) {
+    if (s.has(re)) return true;
+    const loose = new RegExp(re.source.replace(/^\^/, '').replace(/\$$/, ''), re.flags);
+    return loose.test(s.joined);
+}
+async function camsViews(lang) {
+    const R = lang === 'ru';
+    const now = () => Date.now();
+    const pos = (o) => (v) => Object.assign(v.pos, o);
+    const dl = (o) => (v) => Object.assign(v.dl, o);
+    const day = (ms) => { const d = new Date(ms + 180 * 60000); return ('0' + d.getUTCDate()).slice(-2) + '.' + ('0' + (d.getUTCMonth() + 1)).slice(-2); };
+    // A. the card, each row of the table (the first that applies)
+    const CARD = [
+        ['no service', null, null, R ? /^не запустились$/ : /^failed to start$/, 'amber'],
+        ['the service broken', (v) => { v.broken = true; }, null, R ? /^не запустились$/ : /^failed to start$/, 'amber'],
+        ['cameras off', null, { camsOn: false }, R ? /^выключены$/ : /^switched off$/, 'grey'],
+        ['no base', (v) => { v.data.src = 'none'; }, null, R ? /^нет базы камер$/ : /^no camera base$/, 'amber'],
+        ['loading', (v) => { v.data.src = 'loading'; }, null, R ? /^загружаю базу…$/ : /^loading the base…$/, 'grey'],
+        ['no position', pos({ state: 'none' }), null, R ? /^нет позиции от машины$/ : /^no position from the car$/, 'amber'],
+        ['hung', pos({ state: 'hung' }), null, R ? /^нет позиции от машины$/ : /^no position from the car$/, 'amber'],
+        ['skipped', pos({ state: 'skipped' }), null, R ? /^нет позиции от машины$/ : /^no position from the car$/, 'amber'],
+        ['HUD only, nowhere', null, { camsWhere: 'hud' }, R ? /^вкл\. · на HUD негде показать$/ : /^on · nowhere to show on the HUD$/, 'amber', (w) => { w.cams.show.route = () => ({ r: 'none', why: 'nowhere' }); }],
+        ['waiting', pos({ state: 'waiting' }), null, R ? /^ждём позицию от машины$/ : /^waiting for the car's position$/, 'grey'],
+        ['quiet, no fix yet', pos({ state: 'quiet', ageS: null }), null, R ? /^ждём позицию от машины$/ : /^waiting for the car's position$/, 'grey'],
+        // O-1: fixes came on the move and the car stands now (it may send none standing): not «ждём», the base's line
+        ['quiet, standing', pos({ state: 'quiet', ageS: 40, still: true }), null, R ? new RegExp('^вкл\\. · база от ' + day(now() - 26 * 3600000).replace('.', '\\.') + '$') : /^on · base of \d\d\.\d\d$/, 'green'],
+        ['built-in base', (v) => { v.data.src = 'base'; v.data.built = '2026-12-16T21:21:00Z'; }, null, R ? /^вкл\. · только Сербия и соседи$/ : /^on · only Serbia and neighbours$/, 'green'],
+        ['old base', (v) => { v.data.ageDays = 8; v.data.checked = now() - 8 * 86400000; }, null, R ? new RegExp('^вкл\\. · база не обновлялась с ' + day(now() - 8 * 86400000).replace('.', '\\.') + '$') : /^on · base not updated since \d\d\.\d\d$/, 'amber'],
+        ['the server\'s base', null, null, R ? new RegExp('^вкл\\. · база от ' + day(now() - 26 * 3600000).replace('.', '\\.') + '$') : /^on · base of \d\d\.\d\d$/, 'green'],
+    ];
+    for (const c of CARD) {
+        const where = lang + ' main [cams card: ' + c[0] + ']';
+        try {
+            const w = await makeWorld({ name: where, lang, values: c[2] || undefined, cams: c[0] === 'no service' ? null : c[1] || undefined });
+            if (!w.page) continue;
+            if (c[5]) c[5](w);
+            await clock.tick(1100);
+            const s = await frame(w);
+            checkFrame(s, { view: 'main', state: 'cams ' + c[0], fits508: true });
+            const card = camsCard(s, w);
+            if (!card) { issue('cams', where, 'no card «Камеры»'); continue; }
+            if (!c[3].test(card.text)) issue('cams', where, 'the line is "' + card.text + '" (' + c[3] + ')');
+            else if (String(card.color).toLowerCase() !== CAMS_TONE[c[4]]) issue('cams', where, 'the line "' + card.text + '" in ' + card.color + ' (' + c[4] + ')');
+        } catch (e) { issue('cams', where, e.message.split('\n')[0]); }
+    }
+    // B-F. the view «Камеры» in its states: [state, set view, must have, must not have, targets, values, set view too, no targets, set world]
+    const V = [
+        ['position ok 3 Hz', null, [R ? /^Позиция от машины: есть$/ : /^Position from the car: yes$/, R ? /^из навигации, 3 раза в секунду$/ : /^from navigation, 3 times a second$/]],
+        ['position ok 1.2 Hz', pos({ hz: { nav: 1.2, gnss: 1 } }), [R ? /^из навигации, раз в секунду$/ : /^from navigation, once a second$/]],
+        ['position ok 5 Hz', pos({ hz: { nav: 5, gnss: 1 } }), [R ? /^из навигации, 5 раз в секунду$/ : /^from navigation, 5 times a second$/]],
+        ['position from GPS', pos({ src: 'gnss' }), [R ? /^из GPS, раз в секунду$/ : /^from GPS, once a second$/]],
+        ['position waiting', pos({ state: 'waiting', src: null }), [R ? /^Позиция от машины: ждём$/ : /: waiting$/, R ? /^подключаюсь к машине…$/ : /^connecting to the car…$/]],
+        ['position pending', pos({ state: 'pending', src: null }), [R ? /^подключаюсь к машине…$/ : /^connecting to the car…$/]],
+        ['position quiet, none yet', pos({ state: 'quiet', ageS: null }), [R ? /^Позиция от машины: ждём$/ : /: waiting$/, R ? /^машина ещё не прислала координаты; появятся в пути$/ : /^the car has sent no coordinates yet/]],
+        ['position quiet, standing', pos({ state: 'quiet', ageS: 300, still: true }), [R ? /^Позиция от машины: есть$/ : /: yes$/, R ? /^стоим — координаты приходили в пути$/ : /^standing: coordinates came on the move$/], [/пропала|lost|: ждём|: waiting/]],
+        ['position lost 12 s', pos({ state: 'quiet', ageS: 12 }), [R ? /^Позиция от машины: пропала$/ : /: lost$/, R ? /^нет координат 12 с: туннель или помехи$/ : /^no coordinates for 12 s: a tunnel or interference$/]],
+        ['position lost 2 min', pos({ state: 'quiet', ageS: 130 }), [R ? /^нет координат 2 мин: туннель или помехи$/ : /^no coordinates for 2 min/]],
+        ['position none', pos({ state: 'none', src: null }), [R ? /^Позиция от машины: нет$/ : /: none$/, R ? /^машина не присылает координаты — предупреждений не будет$/ : /^the car sends no coordinates/]],
+        ['position absent', pos({ state: 'absent', src: null }), [R ? /^машина не даёт координаты приложениям — предупреждений не будет$/ : /^the car gives apps no coordinates/]],
+        ['position error', pos({ state: 'error', src: null }), [R ? /^машина не даёт координаты приложениям — предупреждений не будет$/ : /^the car gives apps no coordinates/]],
+        ['position hung', pos({ state: 'hung', src: null }), [R ? /^подписка зависла — перезапустите iDrive: кнопку громкости держать около 30 с$/ : /^the watch hung: restart iDrive/]],
+        ['position joined', pos({ state: 'skipped', joined: true, ageS: 1 }), [R ? /^Позиция от машины: есть$/ : /: yes$/, R ? /^через подписку самописца$/ : /^through the trip recorder's watch$/]],
+        ['position skipped', pos({ state: 'skipped', src: null }), [R ? /^Позиция от машины: нет$/ : /: none$/, R ? /^подписка зависла в прошлый раз; проверять — стоя$/ : /^it hung last time; try it parked$/, R ? /^Проверить снова$/ : /^Try again$/], null, ['cams:retry']],
+        // C-3: on the move (the engines' own «parked»: alerts_demo.js parkedWhy) the button is off, with why
+        ['position skipped, moving', pos({ state: 'skipped', src: null }), [R ? /^Проверить снова$/ : /^Try again$/, R ? /^Поставьте рычаг в P и остановитесь$/ : /^Put the lever in P and stop$/], null, null, null, null, ['cams:retry'],
+            (w) => { ['cluster', 'hud'].forEach((id) => { const e = eng(w, id); if (e && e.camsDemo) e.camsDemo.parkedWhy = () => 'moving'; if (e && e.alertsDemo) e.alertsDemo.parkedWhy = () => 'moving'; }); }],
+        ['position off', null, [R ? /^Позиция от машины: не спрашиваю$/ : /: not asked$/, R ? /^камеры выключены$/ : /^cameras are off$/], null, null, { camsOn: false }, (v) => { v.pos.state = 'off'; v.dl.state = 'off'; }],
+        // the update's tail of R2b
+        ['update: no server', dl({ state: 'noserver' }), [R ? / · сервер не задан: «Ещё › Самописец › Сервер»$/ : / · no server: More › Recorder › Server$/], null, null, null, null, ['cams:check']],
+        ['update: pairing', dl({ state: 'pairing' }), [R ? / · сервер ещё не принял машину: «Ещё › Самописец»$/ : /not accepted the car yet/], null, null, null, null, ['cams:check']],
+        ['update: busy', dl({ state: 'busy', canCheck: false }), [R ? / · загружаю новую базу…$/ : / · downloading a new base…$/, R ? /^загружаю…$/ : /^downloading…$/], null, null, null, null, ['cams:check']],
+        ['update: none_yet', dl({ state: 'wait', why: 'none_yet' }), [R ? / · на сервере базы ещё нет, проверю через час$/ : /no base on the server yet/]],
+        ['update: server_off', dl({ state: 'wait', why: 'server_off' }), [R ? / · на сервере камеры выключены$/ : /cameras are off on the server/]],
+        ['update: server_old', dl({ state: 'wait', why: 'server_old' }), [R ? / · сервер без камер: обновите его$/ : /the server has no cameras/]],
+        ['update: no_set', dl({ state: 'wait', why: 'no_set' }), [R ? / · на сервере нет нужного набора$/ : /no set for the car/]],
+        ['update: too_big', dl({ state: 'wait', why: 'too_big' }), [R ? / · база с сервера больше 2 МБ — не беру$/ : /over 2 MB/]],
+        ['update: bad_sha', dl({ state: 'wait', why: 'bad_sha' }), [R ? / · база пришла с ошибкой, повторю через час$/ : /came broken/]],
+        ['update: not_gzip', dl({ state: 'wait', why: 'not_gzip' }), [R ? / · база пришла с ошибкой, повторю через час$/ : /came broken/]],
+        ['update: bad_pack', dl({ state: 'wait', why: 'bad_pack:cc' }), [R ? / · база с сервера не читается: обновите Cat Clusters$/ : /cannot read the server's base/]],
+        ['update: format', dl({ state: 'wait', why: 'format' }), [R ? / · база с сервера не читается: обновите Cat Clusters$/ : /cannot read the server's base/]],
+        ['update: disk', dl({ state: 'wait', why: 'disk' }), [R ? / · не могу сохранить базу: нет места$/ : /no space/]],
+        ['update: memory', dl({ state: 'wait', why: 'memory' }), [R ? / · новой базе не хватит памяти — работаю на прежней$/ : /not enough memory for the new base/]],
+        ['update: crashed', dl({ state: 'wait', why: 'crashed' }), [R ? / · прошлая загрузка базы оборвалась — жду новую с сервера$/ : /broke off/]],
+        ['update: net, offline', dl({ state: 'wait', why: 'net', up: 'offline' }), [R ? / · нет интернета — обновлю, когда появится$/ : / · no internet: updating when it comes$/]],
+        ['update: refused', dl({ state: 'wait', why: 'refused', up: 'refused' }), [R ? / · сервер не принял машину$/ : /did not accept the car/]],
+        ['update: tls', dl({ state: 'wait', why: 'tls', up: 'tls' }), [R ? / · сертификат сервера не подошёл$/ : /certificate/]],
+        ['update: due', dl({ state: 'due', up: 'idle' }), [R ? / · обновлю, когда будет связь$/ : /updating when there is a link/]],
+        ['update: checked yesterday', dl({ state: 'ok', checked: now() - 30 * 3600000 }), [R ? / · проверена вчера$/ : / · checked yesterday$/]],
+        ['update: checked days ago', dl({ state: 'ok', checked: now() - 4 * 86400000 }), [R ? / · проверена \d\d\.\d\d$/ : / · checked on \d\d\.\d\d$/]],
+        ['update: wait a minute', dl({ canCheck: false }), [R ? /^только что проверял — через минуту$/ : /^checked a moment ago: in a minute$/], null, null, null, null, ['cams:check']],
+        // the base's line
+        ['the built-in base', (v) => { Object.assign(v.data, { src: 'base', set: '', serial: null, built: '2026-12-16T21:21:00Z', rows: 3372, countries: 9, ageDays: 2 }); },
+            [R ? /^База: встроенная, OpenStreetMap на 16\.12\.2026$/ : /^Base: built in, OpenStreetMap of 16\.12\.2026$/, R ? /^3 372 камеры в 9 странах · Сербия и соседи; остальная Европа — с вашего сервера\.$/ : /^3,372 cameras · 9 countries · Serbia and neighbours/]],
+        ['the built-in base, old', (v) => { Object.assign(v.data, { src: 'base', built: '2026-09-01T00:00:00Z', ageDays: 108 }); }, [R ? /^, старая$/ : /^, old$/]],
+        ['the server\'s base, old', (v) => { v.data.ageDays = 9; v.data.checked = now() - 9 * 86400000; }, [R ? /^, старая$/ : /^, old$/]],
+        ['no base', (v) => { Object.assign(v.data, { src: 'none', rows: 0, countries: 0 }); v.dl.state = 'noserver'; }, [R ? /^Базы нет$/ : /^No base$/, R ? /^Нет базы камер$/ : /^No camera base$/, R ? /^Подключите сервер: «Ещё › Самописец › Сервер»\.$/ : /^Pair the server/]],
+        ['no base, none yet', (v) => { Object.assign(v.data, { src: 'none', rows: 0, countries: 0 }); Object.assign(v.dl, { state: 'wait', why: 'none_yet' }); }, [R ? /^Сервер ещё не прислал базу\.$/ : /^The server has not sent a base yet\.$/]],
+        ['loading', (v) => { v.data.src = 'loading'; }, [R ? /^Загружаю базу…$/ : /^Loading the base…$/, R ? /^База: загружаю…$/ : /^Base: loading…$/]],
+        // the left column's state
+        ['cameras off', (v) => { v.pos.state = 'off'; v.dl.state = 'off'; }, [R ? /^Выключены$/ : /^Switched off$/, R ? /^Включите, чтобы предупреждать о камерах впереди\.$/ : /^Turn on to be warned/], null, null, { camsOn: false }],
+        ['only the cluster', null, [R ? /^только на приборке$/ : /^on the cluster only$/, R ? /^На HUD: не показываю$/ : /^On the HUD: not shown$/], null, null, { camsWhere: 'cluster' }],
+        ['only the HUD, nowhere', null, [R ? /^Вкл\., но на HUD негде показать$/ : /^On, but nowhere on the HUD$/, R ? /^На HUD: негде — HUD выключен, карты на нём нет$/ : /^On the HUD: nowhere/], null, null, { camsWhere: 'hud' }, null, null, (w) => { w.cams.show.route = () => ({ r: 'none', why: 'nowhere' }); }],
+        // R4, where on the HUD
+        ['HUD: woc', null, [R ? /^На HUD: рисуют «Карты на приборах»$/ : /^On the HUD: drawn by Maps on cluster$/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'woc', hudCam: 'on' }); }],
+        ['HUD: woc without data', null, [R ? /^На HUD: «Карты на приборах» не видят данных$/ : /gets no data/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'woc', hudCam: 'stale' }); w.cams.show.extras = { wrote: { cam: 'point' }, code: () => null }; }],
+        ['HUD: own', null, [R ? /^На HUD: в макете Daily$/ : /^On the HUD: in the Daily layout$/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'own', name: 'Daily' }); }],
+        ['HUD: woc 0.17', null, [R ? /^На HUD: обновите «Карты на приборах» до 0\.18$/ : /update Maps on cluster to 0\.18/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'none', why: 'oldWoc' }); }],
+        ['HUD: directions off', null, [R ? /^На HUD: включите «Подсказки поворотов» в «Ещё › Вид HUD»$/ : /Turn directions/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'none', why: 'navOff' }); }],
+        ['HUD: the folder taken', null, [R ? /^На HUD: папка занята другим приложением$/ : /belongs to another app/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'none', why: 'foreign' }); }],
+        ['HUD: the file not written', null, [R ? /^На HUD: не могу записать файл для «Карт на приборах»$/ : /^On the HUD: cannot write the file for Maps on cluster$/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'none', why: 'write', file: 'ENOSPC' }); }],
+        // the show's button: why not, stopped by itself
+        ['show: cameras off', null, [R ? /^камеры выключены$/ : /^cameras are off$/], null, null, { camsOn: false }],
+        ['show: only the HUD', null, [R ? /^на приборке не показываю: «Показывать на» — HUD$/ : /^not on the cluster: Show on is HUD$/], null, null, { camsWhere: 'hud' }],
+        ['show: moving', null, [R ? /^Остановитесь, чтобы показать демо$/ : /^Stop the car to play the demo$/], null, null, null, null, null, (w) => { eng(w, 'cluster').camsDemoBlocked = () => 'moving'; }],
+        ['show: a real BMW message', null, [R ? /^Сейчас на приборах настоящее сообщение BMW$/ : /real BMW message/], null, null, null, null, null, (w) => { eng(w, 'cluster').camsDemoBlocked = () => 'real'; }],
+        ['show: stopped, cameras off', null, [R ? /^Показ остановлен: камеры выключены$/ : /^Stopped: the cameras went off$/], null, null, null, null, null, (w) => { eng(w, 'cluster').camsDemoEnded = () => ({ why: 'x', key: 'camsOff', at: Date.now(), ago: 1000 }); }],
+    ];
+    for (const st of V) {
+        const where = lang + ' cams [' + st[0] + ']';
+        try {
+            const w = await makeWorld({ name: where, lang, values: st[5] || undefined, cams: (v, svc, x) => { if (st[1]) st[1](v, svc, x); if (st[6]) st[6](v, svc, x); } });
+            if (!w.page) continue;
+            if (st[8]) st[8](w);
+            await clock.tick(1100);
+            const s = await open(w, 'cams');
+            checkFrame(s, { view: 'cams', state: st[0] });
+            (st[2] || []).forEach((re) => { if (!camsHas(s, re)) issue('cams', where, 'no ' + re); });
+            (st[3] || []).forEach((re) => { if (s.has(re)) issue('cams', where, 'says ' + re); });
+            (st[4] || []).forEach((k) => { if (s.keys.indexOf(k) < 0) issue('cams', where, 'no target ' + k); });
+            (st[7] || []).forEach((k) => { if (s.keys.indexOf(k) >= 0) issue('cams', where, 'a target ' + k + ' (it must not be pressed now)'); });
+            if (s.joined.indexOf(REC_KEY) >= 0 || /55[.,]75|37[.,]62/.test(s.joined)) issue('cams', where, 'a key or a position drawn');
+            // L-6: a menu path in «…» with › and «Cat Clusters» never broken between lines
+            s.texts.map((t) => String(t.s)).forEach((t) => {
+                const open = t.lastIndexOf('«') > t.lastIndexOf('»') && / › /.test(t.slice(t.lastIndexOf('«')) + ' › ');
+                if ((open && t.slice(t.lastIndexOf('«')).indexOf('›') >= 0) || / ›$/.test(t) || /(^| )Cat$/.test(t)) issue('cams', where, 'a line breaks a menu path or the name: "' + t + '"');
+            });
+            if (st[0] === 'position skipped, moving') {
+                // pressed anyway (a stale frame): nothing happens
+                const before = w.cams.svc.calls.filter((c) => c === 'retryPos').length;
+                const b = s.targets.find((g) => g.key === 'cams:retry');
+                if (b && typeof b.fn === 'function') { try { b.fn(); } catch (e) { /* seen below */ } }
+                if (w.cams.svc.calls.filter((c) => c === 'retryPos').length !== before) issue('cams', where, '«Проверить снова» called retryPos() on the move');
+            }
+            if (/skipped$/.test(st[0])) {
+                // «Проверить снова»: the service's retryPos() in this process, then the state goes its usual way
+                const s2 = await pressKey(w, s, 'cams:retry');
+                if (w.cams.svc.calls.indexOf('retryPos') < 0) issue('cams', where, '«Проверить снова» did not call retryPos()');
+                if (!s2.has(R ? /^подключаюсь к машине…$/ : /^connecting to the car…$/) || s2.keys.indexOf('cams:retry') >= 0) issue('cams', where, 'after «Проверить снова»: not «подключаюсь к машине…» without the button');
+                checkFrame(s2, { view: 'cams', state: st[0] + ', pressed' });
+            }
+            if (st[0] === 'position ok 3 Hz') {
+                // «Обновить базу сейчас»: checkNow(); the answer 'wait' leaves it off with its note
+                w.cams.svc.checkAnswer = 'wait';
+                const s2 = await pressKey(w, s, 'cams:check');
+                if (w.cams.svc.calls.indexOf('checkNow') < 0) issue('cams', where, '«Обновить базу сейчас» did not call checkNow()');
+                if (s2.keys.indexOf('cams:check') >= 0 || !s2.has(R ? /^только что проверял — через минуту$/ : /^checked a moment ago: in a minute$/)) issue('cams', where, 'after checkNow() said wait: the button still on, or no «только что проверял»');
+            }
+        } catch (e) { issue('cams', where, e.message.split('\n')[0]); }
+    }
+    // «Показать на приборке» on the real cluster engine: it starts, says its step, stops
+    try {
+        const w = await makeWorld({ name: lang + ' cams show', lang });
+        await clock.tick(1100);
+        let s = await open(w, 'cams');
+        const c = eng(w, 'cluster');
+        const why = c.camsDemoBlocked();
+        s = await pressKey(w, s, 'camsDemo');
+        await clock.tick(5900);
+        s = await frame(w);
+        checkFrame(s, { view: 'cams', state: 'show playing' });
+        ok(why === null && c.camsDemoPlaying() && s.has(R ? /^Остановить показ$/ : /^Stop the show$/) && s.has(R ? /^Шаг 2 из 5: быстрее лимита$/ : /^Step 2 of 5: over the limit$/),
+            lang + ': «Показать на приборке» starts the cameras\' show on the cluster: «Остановить показ», «Шаг 2 из 5: быстрее лимита» at 6 s', String(why) + ' ' + c.camsDemoPlaying());
+        s = await pressKey(w, s, 'camsDemo');
+        ok(!c.camsDemoPlaying() && s.has(R ? /^Показать на приборке$/ : /^Show on the cluster$/), lang + ': pressed again, it stops');
+    } catch (e) { fail(lang + ' cams show', e.message.split('\n')[0]); }
+    // E. «Камеры: страны» on the sets of §V.6 (nothing cut, nothing past the bottom, no empty glyph: checkFrame), both HUDs
+    const mode = (cc, m, mob) => (v) => { const x = v.countries.find((y) => y.cc === cc); x.mode = m; if (mob !== undefined) x.mobile = mob; if (x.rows === 0 && m !== 'off') x.rows = 120; };
+    const SETS = [
+        ['the server\'s defaults', null, [R ? /^ПРЕДУПРЕЖДАЮ \(37\)$/ : /^WARNING \(37\)$/, R ? /^Франция, Монако: точное место показывать нельзя, вместо него — участок дороги\.$/ : /^France, Monaco: the exact place/,
+            R ? /^Норвегия: о мобильных камерах предупреждать нельзя\.$/ : /^Norway: mobile cameras may not be warned of\.$/, R ? /Швейцария: запрещено полностью, даже в телефоне\. Лихтенштейн — считаем так/ : /Liechtenstein: taken as the/,
+            R ? /Босния и Герцеговина, Северная Македония, Словакия, Кипр: закон неясен/ : /Bosnia and Herzegovina, North Macedonia, Slovakia, Cyprus: the law is/, R ? /^КАК ВКЛЮЧИТЬ$/ : /^HOW TO TURN ON$/,
+            R ? /Дания \(\?\) · 25/ : /Denmark \(\?\) · 25/, R ? /^· N — камер в базе меньше 100: почти пусто, смотрите на знаки\.$/ : /fewer than 100 cameras/], [/хотя там запрещено|banned there:/]],
+        ['all 56 in their defaults', (v) => { v.countries.forEach((x) => { if (x.mode !== 'off') x.rows = 300; }); }, [R ? /^ПРЕДУПРЕЖДАЮ \(40\)$/ : /^WARNING \(40\)$/]],
+        ['BA and SK on', (v) => { mode('BA', 'warn')(v); mode('SK', 'warn')(v); }, [R ? /Босния и Герцеговина\* \(\?\)/ : /Bosnia and Herzegovina\* \(\?\)/, R ? /^\* включено на вашем сервере$/ : /^\* turned on at your server$/,
+            R ? /Северная Македония, Кипр: закон неясен — выключено по умолчанию\./ : /North Macedonia, Cyprus: the law is unclear/], [/хотя там запрещено|banned there:/]],
+        ['DE on', mode('DE', 'warn'), [R ? /хотя там запрещено: Германия\./ : /though it is banned there: Germany\./], [/водителю нельзя|may not use it/]],
+        ['FR warn, NO mobile, DE on', (v) => { mode('FR', 'warn')(v); mode('NO', 'warn', true)(v); mode('DE', 'warn')(v); },
+            [R ? /хотя там запрещено: Германия, Франция \(точные места\), Норвегия \(мобильные\)\./ : /banned there: Germany, France \(exact places\), Norway \(mobile\)\./]],
+        ['MC zone only', mode('FR', 'warn'), [R ? /^Монако: точное место показывать нельзя/ : /^Monaco: the exact place/]],
+        ['it_bz', (v) => { v.data.note = 'it_bz'; }, [R ? /^Италия: мобильные места не показываю — на вашем сервере включены посты дня Южного Тироля \(«Источники»\)\.$/ : /^Italy: no mobile spots/]],
+        ['every country warn, 25 rows', (v) => { v.countries.forEach((x) => { x.mode = 'warn'; x.mobile = true; x.rows = 25; }); }, [R ? /Сербия · 25/ : /Serbia · 25/, R ? /^· N — камер в базе меньше 100/ : /fewer than 100/]],
+        ['a country off at the owner\'s server', mode('AT', 'off'), [R ? /^Австрия: выключено на вашем сервере\.$/ : /^Austria: turned off at your server\.$/]],
+        ['the built-in base', (v) => { v.data.src = 'base'; v.data.attr = '© OpenStreetMap contributors, ODbL'; v.countries.forEach((x) => { if (['RS', 'HR', 'HU', 'GR', 'RO', 'SI', 'BG', 'AL', 'ME'].indexOf(x.cc) < 0) x.rows = 0; }); },
+            [R ? /^Остальные страны — с базой с вашего сервера\.$/ : /^Other countries come with your server's base\.$/]],
+    ];
+    for (const hud of ['800x480', '480x240']) {
+        for (const st of SETS) {
+            const where = lang + ' camsCountries [' + st[0] + ' ' + hud + ']';
+            try {
+                const w = await makeWorld({ name: where, lang, hud, cams: st[1] || undefined });
+                if (!w.page) continue;
+                await clock.tick(1100);
+                const s = await open(w, 'camsCountries');
+                checkFrame(s, { view: 'camsCountries', state: st[0] });
+                (st[2] || []).forEach((re) => { if (!camsHas(s, re)) issue('cams', where, 'no ' + re); });
+                (st[3] || []).forEach((re) => { if (s.has(re)) issue('cams', where, 'says ' + re); });
+                if (s.targets.length !== 1) issue('cams', where, s.targets.length + ' targets (only «‹ Назад»)');
+                const low = s.texts.filter((t) => !t.frame).reduce((a, t) => Math.max(a, t.y + t.size * 0.25), 0);
+                if (low > s.bottom + 1) issue('cams', where, 'a text under the bottom (' + Math.round(low) + ' > ' + s.bottom + ')');
+            } catch (e) { issue('cams', where, e.message.split('\n')[0]); }
+        }
+    }
+    // no base: one line instead of the columns
+    try {
+        const w = await makeWorld({ name: lang + ' camsCountries no base', lang, cams: (v) => { v.data.src = 'none'; } });
+        await clock.tick(1100);
+        const s = await open(w, 'camsCountries');
+        checkFrame(s, { view: 'camsCountries', state: 'no base' });
+        ok(s.has(R ? /^Базы нет — список стран появится вместе с ней\.$/ : /^No base: the list of countries comes with it\.$/) && !s.has(R ? /ПРЕДУПРЕЖДАЮ/ : /WARNING/), lang + ': «Камеры: страны» without a base: «Базы нет — список стран появится вместе с ней.»');
+    } catch (e) { fail(lang + ' camsCountries no base', e.message.split('\n')[0]); }
+    // the developer details: «Cams: …» after «Runs», and without the cameras «Cams: did not start (see the log)»
+    for (const none of [false, true]) {
+        try {
+            const w = await makeWorld({ name: lang + ' details cams ' + none, lang, cams: none ? null : undefined });
+            await clock.tick(1100);
+            const s = await open(w, 'details');
+            const re = none ? /^Cams: did not start \(see the log\)$/ : /^Cams: on \(both\) · position ok 3\.1\/s nav · base server europe #57 43159, built \d{4}-\d\d-\d\d · sync ok \d{4}-\d\d-\d\d \d\d:\d\d · HUD /;
+            ok(s.has(re), lang + ': «Подробности»: ' + (none ? 'Cams: did not start' : 'the line Cams: on (both) · position … · base … · sync … · HUD …'), clip(s.all.filter((x) => /^Cams/.test(x)).join(' | '), 200));
+        } catch (e) { fail(lang + ' details cams', e.message.split('\n')[0]); }
+    }
+}
+
 async function main() {
     const t0 = REAL.hrtime();
     const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js', 'page_recorder.js'];
@@ -3379,6 +3706,9 @@ async function main() {
         try { await mapViews(lang); } catch (e) { fail('0.32 «Карта» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
     }
     try { await sigDetails(); } catch (e) { fail('0.31.0 developer details', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    for (const lang of ['ru', 'en']) {
+        try { await camsViews(lang); } catch (e) { fail('0.33.0 «Камеры» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    }
     try { await settingsRestored(); } catch (e) { fail('I2 settings restored', e.stack.split('\n').slice(0, 3).join(' | ')); }
     return finish(t0);
 }
@@ -3404,6 +3734,7 @@ function finish(t0) {
     report('chips', 'header: no tabs, only the DEMO chips');
     report('literal', 'L5: every page text drawn literal (page_text.L(), not the kit\'s t())');
     report('words', 'the spec\'s Russian words where it puts them');
+    report('cams', '0.33.0 «Камеры»: the card\'s every row, the view\'s position, update, base, HUD and show states, «Проверить снова», «Обновить базу сейчас», «Камеры: страны» on every set (both HUDs)');
     issuesOf('target52').slice(0, VERBOSE ? 100 : 8).forEach((x) => info('52-55 px target (chips and Back only)', x.msg + ' [' + x.where.join('; ') + ']'));
     issuesOf('cutinfo').slice(0, 8).forEach((x) => info('"…" in a list (the kit\'s sheet)', x.msg));
     ok(!problems.length, 'no errors logged by the page or the engines, no exceptions', problems.slice(0, 12).join('\n    ') + (problems.length > 12 ? '\n    and ' + (problems.length - 12) + ' more' : ''));

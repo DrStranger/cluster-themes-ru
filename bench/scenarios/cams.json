@@ -1,0 +1,3 @@
+{"id":"cams","title":"Камера","hint":"Камера скорости впереди: 60, едем 64 — янтарь (BENCH_FAKE_CAM point_a)","order":8,
+ "signals":{"speed":64,"rpm":2100,"gear":5,"oil":96,"coolant":90,"boost":0.2,"torque":120,"gLat":0,"gLong":0,"program":""},
+ "cam":"point_a"}

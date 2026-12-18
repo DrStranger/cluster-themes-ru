@@ -542,3 +542,17 @@ What the integration changed or added against §0-§14, and what it found.
   the G-meter's outline differ), and the engine's wire, log lines and placeInfo for every built-in layout of both
   targets are identical to 705781a except the fragment shader source of the shiftbar, lights, revbar and gmeter layers
   (see the first point: same output at k 1).
+
+## 16. The speed camera on the F40's HUD (Cat Clusters 0.33, Maps on cluster 0.18)
+
+- **Maps on cluster's plate**: woc 0.18 draws the camera in a tall card under its arrow: at 480x240 the card sits at
+  258,62, 176x128 (the arrow 0..71, a gap of 4, the plate 76..127; its bottom 190 is inside the right free zone, ≤ 193).
+  The card is always the tall one while it is there, so its layer keeps its shape when a camera comes or goes. On a HUD
+  where the tall card does not fit, woc says `hud_cam` `no_room` and Cat Clusters draws the camera itself (below).
+  The data: `/dev/shm/cat-clusters/hud_extras.json` (docs/CONTROL.md §6).
+- **Our own layouts** (no Maps on cluster on the HUD): the plate goes into the layout's directions window, the same
+  200x76 picture as the turn (`shared/cam_draw.js` pill, hud.js `_navUpdate`, only on the `hud` target): the ring with
+  the limit (bold 26 px, 22 for three digits) in the 68 px field, the distance as a turn's (bold 34 + 20), a second line
+  (label 18: AVG, ZONE, MOBILE, +N). In the 150x57 windows (Boost, M view, Redline) the picture is scaled to 0.75. A turn
+  closer than 300 m comes first, then a camera ahead within 300 m, then any turn, then the camera; what the window
+  covers (`navHide`) is hidden while either shows. No layout changed: `hud_fit_check` is as before.

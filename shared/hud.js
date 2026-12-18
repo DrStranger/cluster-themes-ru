@@ -316,6 +316,21 @@
  * 3 km/h) and only while the cluster shows it (_alertsDemoWhy: the theme up and ours on the display, the alert block,
  * the DEMO tag on the cluster). One demo at a time: each stops the other (alertsDemoBlocked, playAlertsDemo,
  * stopAlertsDemo, alertsDemoPlaying...).
+ * Speed cameras (0.33.0, shared/cams_show.js, this.cams: main.js sets it on both engines): the cluster's warnings box
+ * gets the camera last (alerts.cam: after BMW's, the demos', the run card and the tyres'; also with «Предупреждения BMW
+ * внутри темы» off; never in P or with the DEMO tag): its amber box's u_line / u_head a grey (the theme's line when it is
+ * grey, else CAM_LINE: Retro's line is amber, Sport's cyan) and RUN_HEAD while under the limit, the literal amber over
+ * it, the red box well over; at night the grey ones and the amber x NIGHT_DIM as the theme's own (a camera stays up for
+ * minutes: a section, a zone; BMW's short warnings and the red box keep their light); the bar along its bottom (BOX u_bar
+ * on both boxes, "camBox": sent only when it changes, 0 for any other note); the limit's sign inside the title's own
+ * picture (cam_draw.js signInto: no widget, no layer more; its disc dims at night only where the title's colour does). The tyres' card waits only for a camera ahead
+ * (alerts.camAhead()). {{mapHead}} says the camera while one is up (Track's map window). The HUD engine draws it in its
+ * directions window (_navUpdate, cam_draw.js pill) only while the cameras' route is 'own' (Maps on cluster's HUD card
+ * draws it otherwise): a turn closer than 300 m first, then a camera ahead within 300 m, then a turn, then the camera;
+ * camsCanShow() tells cams_show.js whether that window is up. «Показать на приборке» (this.camsDemo: alerts_demo.js with
+ * the cameras' steps, the cluster only; playCamsDemo, stopCamsDemo, camsDemoBlocked...): as BMW's show, but its own
+ * switch («Камеры: предупреждать», 'camsOff') and «Показывать на» ('notCluster') instead of BMW's; one demo of the three
+ * at a time. A change of a cams* setting rebuilds nothing.
  * Night colours (Cluster Themes "nightDim" on Auto): after sunset (sun.js, at _sunPlace(): the middle of the car's time zone,
  * car_clock.js place(); none while no time is known: day) a layout's own theme is built with its whites and greys at 60 %;
  * the minute timer rebuilds at sunset and sunrise.
@@ -339,6 +354,7 @@ const { THEMES, M_STRIPE, LIGHTS, VERDICT, color } = require('./hud_themes');
 // the run card's header strip for a run that is no new best: light (the ink head text reads on it), never the warnings'
 // amber nor the record's green, in every theme
 const RUN_HEAD = [226, 228, 232, 255];
+const CAM_LINE = [190, 196, 206, 255];      // a camera under the limit: the frame and bar where the theme's line is no grey
 const ShiftScore = require('./shift_score');
 const visible = require('./visible');
 const sun = require('./sun');
@@ -359,6 +375,10 @@ const DemoShow = require('./demo_script');
 const Garland = require('./garland');               // the holiday light string (widget type "garland")
 const BmwAlerts = require('./bmw_alerts');          // BMW's Check Control messages and collision warnings as the theme's notifications
 const AlertsDemo = require('./alerts_demo');        // "Show BMW warnings": the cluster's notifications, scripted, while parked
+const CAMS_SHOW_MS = 27000;                         // 0.33.0: «Показать на приборке», the cameras' five steps (cams_show.js demoNotes)
+const CAM_BAR_MS = 250;                             // 0.33.0: the box's camera bar (u_bar) sent at most this often
+let camDraw = null;                                 // 0.33.0: shared/cam_draw.js, loaded with the first camera
+function camDrawMod() { if (camDraw === null) { try { camDraw = require('./cam_draw'); } catch (e) { camDraw = false; } } return camDraw || null; }
 const tyres = require('./tyres');                   // 0.30.0: the tyres against BMW's target (colours, the morning card)
 const DEMO_AMBER = [255, 176, 40];      // the DEMO tag's colour
 const CAL_LAYOUTS = { grid: true, wincal: true, mapcal: true };
@@ -696,6 +716,12 @@ function rgb(c) { return [c[0] / 255, c[1] / 255, c[2] / 255]; }
  * when they are the same (after idrive7-EVAHUD's eva_canvas.js, MIT). The link is what is short, not the CPU:
  * comparing a widget costs about a tenth of painting it.
  */
+/** A turn's distance in metres (nav.js: dist '1.2' with unit 'km', 'm', 'mi', 'ft', 'yd'), Infinity when not known (0.33.0). */
+function navMetres(m) {
+    const v = parseFloat(String(m && m.dist != null ? m.dist : '').replace(',', '.'));
+    const k = { m: 1, km: 1000, mi: 1609.344, ft: 0.3048, yd: 0.9144 }[String((m && m.unit) || '').toLowerCase()];
+    return isFinite(v) && k ? v * k : Infinity;
+}
 function changes(was, now, w, h) {
     const row = w * 4;
     const sameRow = (y) => now.compare(was, y * row, (y + 1) * row, y * row, (y + 1) * row) === 0;
@@ -796,6 +822,9 @@ class HudApp {
         // the tyres against BMW's target (tyres.js, the cluster only): their colours, the morning card in the warnings box
         this.tyreWatch = this.target === 'panel' ? new tyres.Watch({ file: path.join(ctx.dataDir || '.', 'tyre_target.json'), log: this.log }) : null;
         if (this.alerts) this.alerts.own = () => (this._demoTagOn() ? null : (this._runNote() || (this.tyreWatch ? this.tyreWatch.note(Date.now()) : null)));
+        // 0.33.0: the speed camera last (cams_show.js, set by main.js after this; read at each call): never under a DEMO tag
+        this.cams = null;
+        if (this.alerts) this.alerts.cam = (peek) => (this._demoTagOn() || !this.cams || typeof this.cams.note !== 'function' ? null : this.cams.note(Date.now(), peek));
         this.warmSt = {};                // the warm-up line's latch (smart_temps.js warmLine)
         this.activeName = null;          // the layout shown now ('off' = nothing)
         this.pixelBytes = 0;             // what the layout's image layers and glyph atlases cost of cluster-render's pixel memory
@@ -852,6 +881,7 @@ class HudApp {
             if (PLACE_KEYS.indexOf(key) >= 0) { if (!this.placeHold) this._guard('place', () => this._place()); }
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (key === 'autoStart') { /* read by main.js at the next start only */ }
+            else if (typeof key === 'string' && key.indexOf('cams') === 0) { /* 0.33.0: the cameras' model reads them (cams_show.js): no rebuild */ }
             else if (key !== 'demo') this._rebuild(); else this._status();
         });
     }
@@ -1153,6 +1183,15 @@ class HudApp {
         this.alertsDemo = this.alerts ? new AlertsDemo(this.alerts, this.demo.real, this.log, {
             why: () => this._alertsDemoWhy(),
             change: () => this._alertsDemoChange(),
+        }) : null;
+        // 0.33.0, «Показать на приборке» (the cameras' page): the same show with the cameras' five steps (cams_show.js
+        // demoNotes, in the page's language at its start) and their own switches; it takes alerts.demo only while it plays
+        this.camsDemo = this.alerts ? new AlertsDemo(this.alerts, this.demo.real, this.log, {
+            why: () => this._camsDemoWhy(),
+            change: () => this._alertsDemoChange(),
+        }, {
+            name: 'cams demo', showMs: CAMS_SHOW_MS, ownSwitch: true,
+            steps: () => (this.cams && typeof this.cams.demoNotes === 'function' ? this.cams.demoNotes() : []),
         }) : null;
         this.car.setRedline(this.setting('redline'));
         this.gBuf = [];                  // [t, lat, long] of the last G_AVG_MS
@@ -1685,6 +1724,7 @@ class HudApp {
 
     stop() {
         if (this.alertsDemo) this._guard('alerts demo stop', () => this.alertsDemo.stop('app stop', 'app'));
+        if (this.camsDemo) this._guard('cams demo stop', () => this.camsDemo.stop('app stop', 'app'));
         clearInterval(this.tickTimer);
         clearInterval(this.themeTimer);
         clearInterval(this.statusTimer);
@@ -1932,7 +1972,7 @@ class HudApp {
         const r = this.resolved;
         const name = this._layoutLabel(this.activeName) + (this.fitPlan ? ' · ' + visible.sizeKey(this.size) : '') + (r && r.source === 'fit' ? ' · fitted' : '');
         const d = this.car.data();
-        const demo = (d.demoShow ? ', playing the demo' : d.demo ? ', demo data' : '') + (this.alertsDemoPlaying() ? ', showing the BMW warnings demo' : '');
+        const demo = (d.demoShow ? ', playing the demo' : d.demo ? ', demo data' : '') + (this.alertsDemoPlaying() ? ', showing the BMW warnings demo' : '') + (this.camsDemoPlaying() ? ', showing the cameras demo' : '');
         const drawn = this._drawnNote();
         const conns = this._connCount();
         const layers = ', ' + this._layerCount(this._layerRefs().length) + (conns > 1 ? ' on ' + conns + ' connections' : '')
@@ -2115,6 +2155,7 @@ class HudApp {
     playDemo(at) {
         if (this.demoBlocked()) return false;
         if (this.alertsDemoPlaying()) this.alertsDemo.stop('the drive demo', 'drive');     // one demo at a time
+        if (this.camsDemoPlaying()) this.camsDemo.stop('the drive demo', 'drive');
         return this.demo.start(at);
     }
     stopDemo() { this.demo.stop('Stop pressed'); }
@@ -2149,6 +2190,7 @@ class HudApp {
         if (this.alertsDemoBlocked()) return false;
         if (this.alertsDemo.playing()) return true;
         if (this.demo.playing()) this.demo.stop('the BMW warnings demo');      // one demo at a time
+        if (this.camsDemoPlaying()) this.camsDemo.stop('the BMW warnings demo', 'drive');
         return this.alertsDemo.start(at);
     }
     stopAlertsDemo() { if (this.alertsDemo) this.alertsDemo.stop('Stop pressed', 'stop'); }
@@ -2159,6 +2201,72 @@ class HudApp {
     alertsDemoStep() { return this.alertsDemo ? this.alertsDemo.step() : null; }
     /** Its last stop: { why, key, at, ago }, or null. */
     alertsDemoEnded() { return this.alertsDemo ? this.alertsDemo.ended() : null; }
+
+    /* ---------------- «Показать на приборке» (0.33.0, the cameras' show: alerts_demo.js opts, the cluster only) ---------------- */
+
+    /**
+     * Why it can't start now, else null: as alertsDemoBlocked, but 'camsOff' («Камеры: предупреждать» off) and
+     * 'notCluster' («Показывать на» only the HUD) where BMW's show says 'alertsOff': it plays with BMW's warnings
+     * switched off (its own switch).
+     */
+    camsDemoBlocked() {
+        if (!this.camsDemo) return 'nocluster';
+        if (this.camsDemo.playing()) return null;
+        const parked = this.camsDemo.parkedWhy();
+        if (parked) return parked;
+        const why = this._alertsDemoWhy();
+        if (why === 'off' || why === 'held' || why === 'notready') return why;
+        const cw = this._camsWhy();
+        if (cw) return cw;
+        if (why) return why;
+        if (this.alerts._real()) return 'real';
+        return null;
+    }
+    /** Start it (27 s; at: ms into it); the drive demo and BMW's stop first. False when it can't. */
+    playCamsDemo(at) {
+        if (this.camsDemoBlocked()) return false;
+        if (this.camsDemo.playing()) return true;
+        if (this.demo.playing()) this.demo.stop('the cameras demo');            // one demo at a time
+        if (this.alertsDemoPlaying()) this.alertsDemo.stop('the cameras demo', 'drive');
+        return this.camsDemo.start(at);
+    }
+    stopCamsDemo() { if (this.camsDemo) this.camsDemo.stop('Stop pressed', 'stop'); }
+    camsDemoPlaying() { return !!(this.camsDemo && this.camsDemo.playing()); }
+    camsDemoLeft() { return this.camsDemo ? this.camsDemo.left() : 0; }
+    camsDemoStep() { return this.camsDemo ? this.camsDemo.step() : null; }
+    camsDemoEnded() { return this.camsDemo ? this.camsDemo.ended() : null; }
+    /** The cameras' own switches: 'camsOff', 'notCluster', or null (read from the kit's store as cams_show.js does). */
+    _camsWhy() {
+        const c = this.cams && typeof this.cams.cfg === 'function' ? this.cams.cfg() : null;
+        if (!c) return 'camsOff';
+        if (!c.on) return 'camsOff';
+        if (c.where === 'hud') return 'notCluster';
+        return null;
+    }
+    /** As _alertsDemoWhy for the cameras' show (its tick stops it by these): the cluster, then the cameras' switches. */
+    _camsDemoWhy() { return this._alertsDemoWhy() || this._camsWhy(); }
+    /**
+     * The HUD engine's directions window can carry the camera now (cams_show.js route 'own'): { ok, why, name }: why
+     * 'cluster' (this is the cluster's engine), 'off' (no layout drawn, not connected), 'yielded', 'claim' (another app
+     * has the HUD), 'notShown' (our target not shown), 'navOff' («Подсказки поворотов» off), 'noNav' (no directions
+     * window shown in this layout, its layer not shown).
+     */
+    camsCanShow() {
+        if (this.target !== 'hud') return { ok: false, why: 'cluster' };
+        if (!this.client || !this.client.ready || !this.activeName || this.activeName === 'off' || this.vstate.hold()) return { ok: false, why: 'off' };
+        if (this.screen && this.screen.yielded) return { ok: false, why: 'yielded' };
+        if (this.claimBy) return { ok: false, why: 'claim' };
+        const ts = this.targetState;
+        if (ts && ts.state !== 'shown' && ts.state !== 'lingering') return { ok: false, why: 'notShown' };
+        let nav = null;
+        this.widgets.forEach((x) => { if (!nav && x.w.type === 'nav' && x.c && x.ref) nav = x; });
+        if (!nav) return { ok: false, why: 'noNav' };
+        if (this._navMode() === 'off') return { ok: false, why: 'navOff' };
+        if (nav.w.showWhen && !this._shownNow(nav.w)) return { ok: false, why: 'noNav' };
+        const st = this.layerStates.get(nav.ci + ':' + nav.ref);
+        if (st && st.state !== 'shown' && !(st.state === 'stalled' && !st.long)) return { ok: false, why: 'noNav' };
+        return { ok: true, name: this._layoutLabel(this.activeName) };
+    }
     /** The layout drawn now shows BMW's warnings (a widget with "showWhen" alertUp, alertRed or alertAmber). */
     _alertWidgets() {
         const on = (sw) => (Array.isArray(sw) ? sw.some(on) : sw === 'alertUp' || sw === 'alertRed' || sw === 'alertAmber');
@@ -2203,7 +2311,7 @@ class HudApp {
         if (CAL_LAYOUTS[this.activeName] && !this.demo.playing()) this._rebuild(); else this._status();
     }
     /** The DEMO tag lights while either demo plays. */
-    _demoTagOn() { return !!(this.demo && this.demo.playing()) || this.alertsDemoPlaying(); }
+    _demoTagOn() { return !!(this.demo && this.demo.playing()) || this.alertsDemoPlaying() || this.camsDemoPlaying(); }
     /**
      * BMW's warning or the DEMO tag changed since the last tick: the alert texts (a "showWhen" with alert in it) and the
      * tag repaint at this tick, with the alert box's layer (shown or hidden at every tick). A text otherwise repaints at
@@ -2213,7 +2321,7 @@ class HudApp {
     _alertsTogether() {
         const n = this.alerts ? this.alerts.now() : null;
         this._alertTone(n);
-        const key = (this._demoTagOn() ? 'demo' : '') + (n ? '|' + n.red + '|' + n.head + '|' + n.title + '|' + n.sub + '|' + (n.tone || '') : '');
+        const key = (this._demoTagOn() ? 'demo' : '') + (n ? '|' + n.red + '|' + n.head + '|' + n.title + '|' + n.sub + '|' + (n.tone || '') + (n.sign ? '|' + n.sign : '') : '');
         if (key === this.alertKey) return;
         this.alertKey = key;
         this.widgets.forEach((x) => {
@@ -2235,16 +2343,75 @@ class HudApp {
      * literal colours. No new layer, no rebuild.
      */
     _alertTone(n) {
-        const tone = n && n.kind === 'run' ? (n.tone === 'record' ? 'record' : 'run') : '';
+        // 0.33.0: a speed camera under the limit (code n): a grey frame and bar with RUN_HEAD ('cam'); over it the literal
+        // amber ('' by day, 'camA' at night: dimmed) or the red box; at night 'cam' dims too (L-1, L-2)
+        const cam = n && n.kind === 'cam';
+        const tone = n && n.kind === 'run' ? (n.tone === 'record' ? 'record' : 'run') : cam && n.code === 'n' ? (this.nightOn ? 'camN' : 'cam') :
+            cam && n.code === 'a' && this.nightOn ? 'camA' : '';
+        // its bar (BOX u_bar on the amber and the red box, "camBox"): 0 for any other note; sent only when it changes
+        const bar = n && n.kind === 'cam' && typeof n.bar === 'number' && n.bar > 0 ? Math.round(Math.min(1, n.bar) * 50) / 50 : 0;
+        const now = Date.now();
         this.widgets.forEach((x) => {
+            if (x.camBox === undefined) { const sw = [].concat(x.w.showWhen || []); x.camBox = x.w.type === 'box' && !x.sheet && (sw.indexOf('alertAmber') >= 0 || sw.indexOf('alertRed') >= 0); }
+            if (x.camBox && x.c && x.ref && (x.bar || 0) !== bar && (bar === 0 || !(now - (x.barAt || 0) < CAM_BAR_MS && now >= (x.barAt || 0)))) {
+                x.bar = bar; x.barAt = now;
+                try { x.c.uniform(x.ref, 'u_bar', [bar]); } catch (e) { this.log.warn('alert bar: ' + e); }
+            }
             if (x.toneBox === undefined) x.toneBox = x.w.type === 'box' && !x.sheet && [].concat(x.w.showWhen || []).indexOf('alertAmber') >= 0;
             if (!x.toneBox || !x.c || !x.ref || (x.tone || '') === tone) return;
             x.tone = tone;
             const t = this.theme, w = x.w, green = VERDICT['SPOT ON'];
-            const line = tone === 'record' ? green : tone === 'run' ? color(t, 'line') : color(t, w.line || 'line');
-            const head = tone === 'record' ? green : tone === 'run' ? RUN_HEAD : color(t, w.headColor || 'head');
+            const night = (c) => [Math.round(c[0] * NIGHT_DIM), Math.round(c[1] * NIGHT_DIM), Math.round(c[2] * NIGHT_DIM), c[3] === undefined ? 255 : c[3]];
+            let line, head;
+            if (tone === 'cam' || tone === 'camN') {
+                const tl = color(this.themeDay || t, 'line');
+                const grey = Array.isArray(tl) && Math.max(tl[0], tl[1], tl[2]) - Math.min(tl[0], tl[1], tl[2]) < 40;
+                line = grey ? color(t, 'line') : tone === 'camN' ? night(CAM_LINE) : CAM_LINE;      // a grey line role dims with the theme
+                head = tone === 'camN' ? night(RUN_HEAD) : RUN_HEAD;
+            } else if (tone === 'camA') {
+                // the layout's literal amber dimmed as the theme is (a role is dimmed already)
+                const lit = (v) => Array.isArray(v);
+                line = lit(w.line) ? night(w.line) : color(t, w.line || 'line');
+                head = lit(w.headColor) ? night(w.headColor) : color(t, w.headColor || 'head');
+            } else {
+                line = tone === 'record' ? green : tone === 'run' ? color(t, 'line') : color(t, w.line || 'line');
+                head = tone === 'record' ? green : tone === 'run' ? RUN_HEAD : color(t, w.headColor || 'head');
+            }
             try { x.c.uniform(x.ref, 'u_line', rgba(line)); x.c.uniform(x.ref, 'u_head', rgba(head)); } catch (e) { this.log.warn('alert tone: ' + e); }
         });
+    }
+
+    /** The limit on the box's camera note now (0.33.0, cams_show.js sign), 0: none (another note, no limit). */
+    _camSign() {
+        const n = this.alerts && this.alerts.now();
+        return n && n.kind === 'cam' && typeof n.sign === 'number' && n.sign > 0 ? n.sign : 0;
+    }
+    /**
+     * The box's title with the camera's limit sign (0.33.0): the sign d = h - 4 across at the left (align left, the text
+     * 12 px after it) or the two in the middle (center); the text cut to what is left ("ellipsis"). Never throws: no
+     * sign when cam_draw.js is missing.
+     */
+    _camTitle(w, s, role, lim) {
+        const T = this.text, font = w.font, d = Math.max(8, w.h - 4), D = camDrawMod();
+        const room = Math.max(10, w.w - d - 12);
+        let str = s;
+        if (this.text.measure(str, font, w.spacing) > room) {
+            let t = str;
+            while (t.length > 1 && T.measure(t.replace(/\s+$/, '') + '...', font, w.spacing) > room) t = t.slice(0, -1);
+            str = t.replace(/\s+$/, '') + '...';
+        }
+        const tw = T.measure(str, font, w.spacing);
+        const x0 = w.align === 'center' ? Math.max(0, Math.round((w.w - (d + 12 + tw)) / 2)) : w.align === 'right' ? Math.max(0, w.w - tw - d - 12) : 0;
+        const buf = T.drawText(w.w, w.h, str, { font, color: color(this.theme, role), align: 'left', x: x0 + d + 12, spacing: w.spacing, glow: w.glow ? this.theme.glow : 0 });
+        // the disc dims at night only where the title's colour does (a role the night dims; Retro's literal white: not, L-5)
+        let dims = false;
+        if (this.nightOn && typeof role === 'string') {
+            // as dimTheme dims a role: a grey one, or one it always dims
+            const c0 = color(this.themeDay || this.theme, role);
+            dims = Array.isArray(c0) && c0.length >= 3 && (Math.max(c0[0], c0[1], c0[2]) - Math.min(c0[0], c0[1], c0[2]) < 40 || !!DIM_ALWAYS[role]);
+        }
+        if (D) { try { D.signInto(buf, w.w, w.h, x0, d, lim, { text: T, night: dims }); } catch (e) { this.log.warn('camera sign: ' + e); } }
+        return buf;
     }
 
     /** With "Change with the drive mode" on: Comfort then Sport, leaving out one whose layout is off (it would show nothing). */
@@ -2507,7 +2674,8 @@ class HudApp {
         const corners = {};
         TYRE_CORNERS.forEach((k) => { corners[k] = { tgt: this.tyres.tgt[k], p: this.tyres.p[k], t: this.tyres.t[k] }; });
         // 0.31.0: a run card showing holds the tyres' too (it would run out under it): theirs comes after, whole
-        const blocked = !!(this.alerts && this.alerts.realNow()) || this._demoTagOn() || !!this._runNote();
+        // 0.33.0: and a speed camera ahead in the box (never one inside a section, a zone or a mobile spot: minutes long)
+        const blocked = !!(this.alerts && this.alerts.realNow()) || this._demoTagOn() || !!this._runNote() || !!(this.alerts && this.alerts.camAhead());
         this.tyreWatch.tick(now, { seq: this.driveSeq || 0, tripMs: this.tripMs, demo: !!this.car.data().demo, blocked, psi: this._us('pressure'), corners });
     }
 
@@ -2781,6 +2949,8 @@ class HudApp {
                 return r.text;
             }
             case 'mapHead': case 'eta': {       // 0.30.0: the arrival (nav.js eta / etaText); MAP / '' without a route
+                // 0.33.0: the speed camera while one is up (cams_show.js mapHead: Latin, the head font's characters)
+                if (tok === 'mapHead' && this.cams && typeof this.cams.mapHead === 'function') { const h = this.cams.mapHead(); if (h) return h; }
                 const e = this.directions && typeof this.directions.eta === 'function' ? this.directions.eta(this._localOffset()) : null;
                 if (!e) return tok === 'mapHead' ? 'MAP' : '';
                 const t = this._navMods().Nav.etaText(e, this.setting('clock') !== '24h', this.setting('units') === 'us');
@@ -2899,6 +3069,10 @@ class HudApp {
             const why = this._alertsDemoWhy() || (CAL_LAYOUTS[this._layoutName()] ? 'noWidgets' : 'rebuild');
             this.alertsDemo.stop(AlertsDemo.STOP[why] || why, why);
         }
+        if (this.camsDemoPlaying()) {
+            const why = this._camsDemoWhy() || (CAL_LAYOUTS[this._layoutName()] ? 'noWidgets' : 'rebuild');
+            this.camsDemo.stop(AlertsDemo.STOP[why] || why, why);
+        }
         this.rebuildAtStop = false;
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
         this.placed = [];
@@ -2953,6 +3127,7 @@ class HudApp {
         this.hudHoliday = this._hudHoliday();      // the HUD's holiday colours (hud_holiday.js), null for none
         if (this.hudHoliday) this.theme = hudHoliday.theme(this.theme, this.hudHoliday);
         this.nightOn = this._nightDim();
+        this.themeDay = this.theme;              // before the night's dim (a camera sign's disc dims only with its title)
         if (this.nightOn) this.theme = dimTheme(this.theme, NIGHT_DIM);
         this.log.info('layout "' + layout.name + '"' + this._sourceNote() + ', theme ' + this.theme.name + (this.layoutTheme ? '' : ' (' + this.setting('hudTheme') + ')'));
         // full screen (Nov 14 2026): the layout's strip widgets (design/genlib.py full_screen) cover BMW's strip except a
@@ -3963,9 +4138,12 @@ class HudApp {
             // over its warning limit: the value flashes in the shift red
             // ("warnFlash": false: not on a tile that turns red itself, the Dyno theme's)
             if (w.warnFlash !== false && this._warning(w) && Math.floor(now / WARN_FLASH_MS) % 2 === 0) role = 'hot';
-            const key = s + '|' + role;
+            // 0.33.0: the speed camera's limit sign inside the title's own picture (cam_draw.js signInto: no widget more)
+            const sign = s && this.alerts && /\{\{alertTitle\}\}/.test(String(w.text || '')) ? this._camSign() : 0;
+            const key = s + '|' + role + (sign ? '|' + sign + '|' + (this.nightOn ? 1 : 0) : '');
             if (!force && key === x.last) return;
             x.last = key; x.lastPaint = now;
+            if (sign) { this._blitDiff(x, this._camTitle(w, s, role, sign)); return; }
             // "fit": smaller fonts to fall back on when the text is wider than the box (a readout slot showing a
             // longer value than its default, a long Check Control name) or has a character the font lacks (Retro's
             // seven-segment digits have no letters, + or °), on the same baseline
@@ -4288,13 +4466,26 @@ class HudApp {
         }
         const opts = { color: color(this.theme, x.w.color || 'fg'), align: x.w.align === 'left' ? 'left' : 'right',
             plate: x.w.plate === true ? color(this.theme, 'bg').slice(0, 3).concat([217]) : null };
-        this.navShown = !!m;
-        // "brief": the arrow and the distance only (BMW's own turn comes with the street, lanes and "then")
-        const d = m && x.w.brief === true ? Object.assign({}, m, { road: '', lanes: null, then: null }) : m;
-        const key = d ? M.Pic.navKey(d, opts) : '';
-        if (!force && key === x.last) return;
-        x.last = key;
-        M.Pic.drawNav(x.cv, d || null, opts);
+        // 0.33.0: the speed camera in our own HUD's window (cams_show.js pill: only while its route is 'own'): a turn closer
+        // than 300 m first, then a camera ahead within 300 m, then a turn, then the camera
+        const cam = this.target === 'hud' && up && this.cams && typeof this.cams.pill === 'function' ? this.cams.pill() : null;
+        const camFirst = !!cam && (!m || (cam.urgent && !(navMetres(m) < 300)));
+        this.navShown = !!m || !!cam;
+        if (camFirst) {
+            const D = camDrawMod();
+            const copts = Object.assign({}, opts, { hot: color(this.theme, 'hot') });
+            const ck = D ? D.pillKey(cam, copts) : '';
+            if (!force && ck === x.last) return;
+            x.last = ck;
+            if (D) D.pill(x.cv, cam, copts); else x.cv.clear();
+        } else {
+            // "brief": the arrow and the distance only (BMW's own turn comes with the street, lanes and "then")
+            const d = m && x.w.brief === true ? Object.assign({}, m, { road: '', lanes: null, then: null }) : m;
+            const key = d ? M.Pic.navKey(d, opts) : '';
+            if (!force && key === x.last) return;
+            x.last = key;
+            M.Pic.drawNav(x.cv, d || null, opts);
+        }
         const buf = Buffer.from(x.cv.d), was = x.px;
         x.px = buf;
         if (!was) { x.c.pixels(x.ref, null, buf); return; }

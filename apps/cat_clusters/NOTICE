@@ -67,6 +67,16 @@ folder) and hud.pack (the HUD's, from its hud/ folder), each with its fonts/ ins
 10. The head unit's keyboard (kit/speller.js) is our own code, written from the protocol alone (the HMI use case and
    its parameter numbers, as other iDrive 7 apps open it); no code was taken from them.
 
+11. The built-in camera base (cams/base.json, packed into cams.pack) is a database derived from OpenStreetMap: the
+   speed-camera nodes and enforcement relations of Serbia, Croatia, Montenegro, Albania, Kosovo, Slovenia, Bulgaria,
+   Romania, Greece and Hungary, and Serbia's toll plazas for the unofficial average-speed sections (which plazas form
+   the measured corridors is a fact reported by the Serbian press in July 2025; no press text is copied).
+   © OpenStreetMap contributors. The base is available under the Open Data Commons Open Database License (ODbL) 1.0,
+   https://opendatacommons.org/licenses/odbl/1-0/ (see https://www.openstreetmap.org/copyright); the app's code stays
+   MIT. It is rebuilt byte for byte from the saved OpenStreetMap answers in tools/fixtures/cams/base/ by
+   tools/cams_base.js. The camera packs the app downloads from the owner's own server carry their own attribution
+   (shown on the cameras page) and are never redistributed.
+
 ----------------------------------------------------------------------------------------------
 Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
 Copyright 2011 The Michroma Project Authors (https://github.com/googlefonts/Michroma-font)

@@ -242,6 +242,9 @@ module.exports = function studio(ctx) {
         if (s.drive !== undefined) setDrive(s.drive);
         // 0.32: Maps on cluster's status fields over the fake's (map_lost: the HUD map's stream lost); none: cleared
         if (ctx.waze && ctx.waze.extra) ctx.waze.extra(s.woc || null);
+        // 0.33.0: a speed camera (run-app.js CAM_PRESETS, as POST /api/bench/cam); none: off
+        ctx.state.fakeCam = typeof s.cam === 'string' ? s.cam : '';
+        toChild({ t: 'fakeCam', name: ctx.state.fakeCam });
         studio.scenario = s.id;
     }
     function loadScenarios() { return scenariosLib.load(scenariosDir, ctx.log); }

@@ -7,7 +7,7 @@
  * it has one owner: with --busy N the first N connections get the "busy" status and are closed.
  *
  *   node bench/fake-waze.js bench/.data/waze [--state showing|idle] [--target map|panel] [--busy N]
- *        [--patch [--state original|patched|pending|busy|error] [--own] [--possible 0|1] [--left N]]
+ *        [--patch [--state original|patched|pending|busy|error] [--own] [--possible 0|1] [--left N]] [--hud-cam <state>]
  *   kill -USR1 <pid>   flips the state between showing and idle (the phone's map coming and going)
  *   then run the bench with WAZE_STATUS=<dir>/status.json WAZE_CTL=<dir>/ctl.sock (and WOC_PATCH=<dir>/patch.sock,
  *   WOC_PENDING=<dir>/activation-pending with --patch; the bench's server sets them itself)
@@ -50,6 +50,9 @@ const sockPath = path.join(dir, 'ctl.sock'), statusPath = path.join(dir, 'status
 try { fs.unlinkSync(sockPath); } catch (e) { /* none */ }
 
 // the render's map fields (its control socket changes them, as the real render does)
+// --hud-cam <state> (0.33.0): woc 0.18's word on the speed camera under its HUD arrow (on, none, stale, absent, bad, no_map,
+// no_room); without it the field is left out, as woc 0.17 does
+const hudCam = opt('hud-cam', null);
 const map = {
     cluster: 1, hud: 1, hud_state: 'showing', hud_why: '', hud_reason: '', hud_width_pct: 57, hud_max_pct: 100, hud_x: 0, hud_y: 0, hud_width_asked: 0,
     hud_x_asked: 0, hud_y_asked: 0, hud_keep_shown: 0, turn_card: 'off', hud_turn_card: 1, hud_card: 'no_route', hide_bmw_guidance: 0, guide_disabled: 0,
@@ -57,6 +60,7 @@ const map = {
     mirror_zoom: 0, mirror_dx: 0, mirror_dy: 0, mirror_fps: 10, mirror_rate: 0, mirror_test_min: 0, mirror_retry_s: 0, mirror_detail: '',
 };
 
+if (hudCam) map.hud_cam = String(hudCam);
 function hosted() { try { return fs.readFileSync(path.join(dir, 'hosted'), 'utf8').trim() === '1'; } catch (e) { return false; } }
 function extra() {
     try {

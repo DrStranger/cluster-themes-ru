@@ -218,7 +218,9 @@ class Waze {
      * The map's fields of a status line (the file's, or the control socket's), strings cut short, numbers and 0 / 1 checked,
      * anything else null: cluster, hud (where the map shows: 0 | 1), hud_width_pct (the size in effect), hud_max_pct (the
      * widest that HUD shows), hud_x, hud_y (where it is), hud_width_asked, hud_x_asked, hud_y_asked (the settings),
-     * hud_keep_shown, hud_turn_card, hide_bmw_guidance (0 | 1), hud_why, hud_card, hud_others (strings); mirror: only when
+     * hud_keep_shown, hud_turn_card, hide_bmw_guidance (0 | 1), hud_why, hud_card, hud_others (strings); hud_cam (0.33.0,
+     * woc 0.18's word on the speed camera under its HUD arrow: on, none, stale, absent, bad, no_map, no_room; null when the
+     * line has no such field: an older Maps on cluster, shared/cams_show.js); mirror: only when
      * the line has "mirror" (a render that can copy CarPlay's screen): { mode, state, why, screen, crop, crop_now, zoom,
      * dx, dy, fps, rate, source }, else null.
      */
@@ -230,7 +232,7 @@ class Waze {
             cluster: bit(j.cluster), hud: bit(j.hud), hud_width_pct: num(j.hud_width_pct), hud_max_pct: num(j.hud_max_pct), hud_x: num(j.hud_x), hud_y: num(j.hud_y),
             hud_width_asked: num(j.hud_width_asked), hud_x_asked: num(j.hud_x_asked), hud_y_asked: num(j.hud_y_asked), hud_keep_shown: bit(j.hud_keep_shown),
             hud_turn_card: bit(j.hud_turn_card), hide_bmw_guidance: bit(j.hide_bmw_guidance), hud_why: str(j.hud_why, 24), hud_card: str(j.hud_card, 16),
-            hud_others: str(j.hud_others, 80), mirror: null,
+            hud_others: str(j.hud_others, 80), hud_cam: typeof j.hud_cam === 'string' ? j.hud_cam.slice(0, 16) : null, mirror: null,
         };
         if (typeof j.mirror === 'string') {
             m.mirror = { mode: str(j.mirror, 12), state: str(j.mirror_state, 12), why: str(j.mirror_why, 16), screen: str(j.mirror_screen, 12), crop: str(j.mirror_crop, 24),

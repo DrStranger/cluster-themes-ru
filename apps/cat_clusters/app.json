@@ -2,7 +2,7 @@
   "id": "cat_clusters",
   "title": "Cat Clusters",
   "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Maps on cluster's map set from here: where it shows, the HUD map, a lost map brought back. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "requires": {
     "cluster-render": "0.8.2",
     "cat-clusters-mirror": "0.2.0"
@@ -68,7 +68,16 @@
     "sig_probe.js",
     "woc_ctl.js",
     "page_map.js",
-    "position.js"
+    "position.js",
+    "cams_countries.js",
+    "cams_pack.js",
+    "cams_store.js",
+    "cams_match.js",
+    "cams.js",
+    "cams_show.js",
+    "cam_draw.js",
+    "hud_extras.js",
+    "page_cams.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -1975,6 +1984,104 @@
       "label": "Recorder: record trips",
       "type": "bool",
       "default": false
+    },
+    {
+      "key": "camsOn",
+      "label": "Speed cameras: warn",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "camsWhere",
+      "label": "Speed cameras: show on",
+      "type": "choice",
+      "default": "both",
+      "options": [
+        [
+          "both",
+          "Cluster and HUD"
+        ],
+        [
+          "cluster",
+          "Cluster only"
+        ],
+        [
+          "hud",
+          "HUD"
+        ]
+      ]
+    },
+    {
+      "key": "camsFixed",
+      "label": "Speed cameras: fixed and zones",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "camsRed",
+      "label": "Speed cameras: red light",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "camsAvg",
+      "label": "Speed cameras: average speed sections",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "camsMobile",
+      "label": "Speed cameras: mobile camera spots",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "camsWarn",
+      "label": "Speed cameras: warn from",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "By speed: 15 s, at least 300 m"
+        ],
+        [
+          300,
+          "300 m"
+        ],
+        [
+          500,
+          "500 m"
+        ],
+        [
+          1000,
+          "1000 m"
+        ]
+      ]
+    },
+    {
+      "key": "camsTol",
+      "label": "Speed cameras: red when over by",
+      "type": "choice",
+      "default": 5,
+      "options": [
+        [
+          0,
+          "0 km/h"
+        ],
+        [
+          3,
+          "3 km/h"
+        ],
+        [
+          5,
+          "5 km/h"
+        ],
+        [
+          10,
+          "10 km/h"
+        ]
+      ]
     },
     {
       "key": "uiLanguage",

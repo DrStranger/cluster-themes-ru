@@ -6,7 +6,7 @@
  * time. The recorder keeps its own watch of the same two interfaces (and its breaker, data/rec/.newwatch): the hub
  * makes both one real subscription.
  *
- *   const pos = new Position({ hub, dataDir, version, log, mono, now, setTimeout, clearTimeout, fs, LazyWatch, RecSignals });
+ *   const pos = new Position({ hub, dataDir, version, log, mono, now, setTimeout, clearTimeout, fs, LazyWatch, RecSignals, parked });
  *                   never throws (pos.broken); reads the two breakers once, here (the snapshot); writes nothing, watches nothing
  *   pos.want(on)    true: once per process, by the snapshot: 'skipped' (and a join, below), or the lazy watch (15 s, every
  *                   watch the hub began settled, the breaker, the watch); false: values ignored from now on (the hub's
@@ -16,7 +16,10 @@
  *   pos.onFix(fn)   fn(fix) on each new chosen fix; -> unsubscribe
  *   pos.view()      { state, src, hz: { nav, gnss }, q, ageS, hdg, retried, joined }: never a coordinate
  *   pos.retry()     «Проверить снова», only in 'skipped': the cameras' breaker removed (any version), the lazy watch
- *                   started in this process (S3 never restarts it; nothing native of ours was queued in this run)
+ *                   started in this process (S3 never restarts it; nothing native of ours was queued in this run); with
+ *                   opts.parked (() -> true when the car is parked: the lever in P) its native step also waits until
+ *                   the car is parked then (15 s after the press it may have driven off: a hang there would hold the
+ *                   engine units' values for the rest of the drive)
  *   pos.stop()
  *
  * The breakers, a snapshot (once, in the constructor: main.js makes this before the recorder starts, so it sees an old
@@ -26,6 +29,10 @@
  * every 30 s, while skipped and wanted, a second LazyWatch with joins only (Positioning, GPSData; no list, no breaker)
  * joins the recorder's watch should it run in this process (recording on): no native step, 'joined', the values come.
  * Read later never: a recorder's file made in this run (its watch running, or hung) only makes our lazy watch wait.
+ * A retry that went through (both settled, one ok) while the recorder's file of the snapshot was there leaves
+ * <data>/.cams-posok ('<that file's text> <its mtime ms>'): at the next starts that very file is no reason to skip (the
+ * recorder never removes its own file while recording is off: else every start would skip again). A file the recorder
+ * writes anew (another hang of its own) has another mtime and counts again.
  * A watch queued and not settled after 30 s: 'hung' (one log line); only an iDrive restart helps then (the native
  * queue is held: the engine units' values, nav and the warnings watch wait behind it).
  *
@@ -66,6 +73,8 @@ const LOG_EVERY_MS = 600000;        // one line per kind of trouble in 10 minute
 const MARK_MAX = 64;                // a breaker is read up to this many bytes
 const BREAKER = '.cams-poswatch';
 const REC_BREAKER = path.join('rec', '.newwatch');
+const POS_OK = '.cams-posok';       // a retry went through over the recorder's breaker of this text and mtime
+const GATE_MS = 1000;               // a retry's native step waits for the car parked: looked at this often
 const MIN_DELAY_MS = 15000;
 const WATCHDOG_MS = 30000;
 const R_EARTH = 6371008.8;
@@ -112,6 +121,9 @@ class Position {
         this.clearTimeout = typeof o.clearTimeout === 'function' ? o.clearTimeout : clearTimeout;
         this.fs = o.fs || require('fs');
         this.LazyWatch = typeof o.LazyWatch === 'function' ? o.LazyWatch : load('./lazy_watch');
+        this.parkedFn = typeof o.parked === 'function' ? o.parked : null;
+        this.gateTimer = null;
+        this.okWritten = false;
         this.RS = o.RecSignals && typeof o.RecSignals.decode === 'function' ? o.RecSignals : load('./rec_signals');
         if (typeof this.LazyWatch !== 'function' || !this.RS || typeof this.RS.decode !== 'function') throw new Error('lazy_watch.js or rec_signals.js missing');
         const IF = this.RS.IF;
@@ -122,6 +134,9 @@ class Position {
             cams: this.dataDir ? this._readMark(path.join(this.dataDir, BREAKER)) : null,
             rec: this.dataDir ? this._readMark(path.join(this.dataDir, REC_BREAKER)) : null,
         };
+        // the recorder's file a retry already went through (C-4): no reason to skip any more
+        this.recText = this.snap.rec === null ? null : this._recText();
+        if (this.recText !== null && this._readMark(path.join(this.dataDir, POS_OK)) === this.recText) this.snap.rec = null;
         this.wanted = false;
         this.asked = false;               // want(true) came once (the watch is once per process)
         this.mode = null;                 // 'watch' | 'skipped'
@@ -216,7 +231,7 @@ class Position {
             this._joinStop();
             if (this.lazy) { try { this.lazy.stop(); } catch (e) { /* gone */ } this.lazy = null; }
             this._say('info', 'cams pos: retry: watching again in this run');
-            this._watch();
+            this._watch(!!this.parkedFn);
             return true;
         } catch (e) { this._err('retry', e); return false; }
     }
@@ -228,6 +243,7 @@ class Position {
         this.wanted = false;
         try {
             this._joinStop();
+            if (this.gateTimer) { try { this.clearTimeout(this.gateTimer); } catch (e) { /* gone */ } this.gateTimer = null; }
             if (this.lazy) this.lazy.stop();
             this.listeners = [];
         } catch (e) { this._err('stop', e); }
@@ -250,12 +266,12 @@ class Position {
         this._joinArm();
     }
 
-    /** The lazy watch of Positioning and GPSData (its breaker <data>/.cams-poswatch), Vehicle2 joined. */
-    _watch() {
+    /** The lazy watch of Positioning and GPSData (its breaker <data>/.cams-poswatch), Vehicle2 joined; gated: a retry's (see retry). */
+    _watch(gated) {
         this.mode = 'watch';
         this.ent = { Positioning: 'off', GPSData: 'off' };
         this.lazy = new this.LazyWatch({
-            hub: this.hub, joins: [this.speedJoin], list: this.watches, breaker: this.dataDir ? path.join(this.dataDir, BREAKER) : null,
+            hub: gated ? this._gatedHub() : this.hub, joins: [this.speedJoin], list: this.watches, breaker: this.dataDir ? path.join(this.dataDir, BREAKER) : null,
             version: this.version, log: this.log || undefined, mono: this.mono, setTimeout: this.setTimeout, clearTimeout: this.clearTimeout, fs: this.fs,
             minDelayMs: MIN_DELAY_MS, watchdogMs: WATCHDOG_MS, onChange: (name, state, why) => this._entry(name, state, why),
         });
@@ -263,11 +279,66 @@ class Position {
         this._joinArm();
     }
 
+    /**
+     * The hub as the lazy watch sees it for a retry: one more thing to settle first, a promise kept once the car is
+     * parked (opts.parked, looked at every second from the lazy watch's first look on, 15 s after the press).
+     */
+    _gatedHub() {
+        const real = this.hub;
+        let gate = null;
+        const make = () => new Promise((res) => {
+            const look = () => {
+                this.gateTimer = null;
+                let ok = false;
+                try { ok = this.stopped || this.parkedFn() === true; } catch (e) { ok = false; }
+                if (ok) { res(); return; }
+                try {
+                    this.gateTimer = this.setTimeout(look, GATE_MS);
+                    if (this.gateTimer && typeof this.gateTimer.unref === 'function') this.gateTimer.unref();
+                } catch (e) { this._err('gate', e); res(); }
+            };
+            look();
+        });
+        return {
+            watch: function () { return real.watch.apply(real, arguments); },
+            loadConfig: (i) => (real && typeof real.loadConfig === 'function' ? real.loadConfig(i) : null),
+            get watches() { return real ? real.watches : null; },
+            proxies: { forEach: (fn) => { const px = real && real.proxies; if (px && typeof px.forEach === 'function') px.forEach(fn); if (!gate) gate = make(); fn(gate); } },
+        };
+    }
+
+    /** The recorder's breaker as '<its text> <its mtime ms>', or null. */
+    _recText() {
+        if (!this.dataDir) return null;
+        try {
+            const f = path.join(this.dataDir, REC_BREAKER);
+            const t = this._readMark(f), st = this.fs.statSync(f);
+            return t === null ? null : t.replace(/\s+/g, '') + ' ' + Math.round(st.mtimeMs !== undefined ? st.mtimeMs : st.mtime.getTime());
+        } catch (e) { return null; }
+    }
+
+    /** A retry went through over the recorder's breaker of the snapshot: <data>/.cams-posok (C-4; tmp, rename). */
+    _okMark() {
+        if (this.okWritten || !this.retried || this.recText === null || !this.dataDir) return;
+        const s = [this.ent.Positioning, this.ent.GPSData];
+        if (!s.every((x) => x === 'ok' || x === 'error' || x === 'absent') || !s.some((x) => x === 'ok')) return;
+        this.okWritten = true;
+        const file = path.join(this.dataDir, POS_OK), tmp = file + '.' + process.pid + '.tmp';
+        try {
+            this.fs.writeFileSync(tmp, this.recText, { mode: 0o600 });
+            this.fs.renameSync(tmp, file);
+        } catch (e) {
+            try { this.fs.unlinkSync(tmp); } catch (x) { /* never made */ }
+            this._err('posok', e);
+        }
+    }
+
     /** A watch's state (lazy_watch.js onChange): its log line. */
     _entry(name, state, why) {
         try {
             if (!Object.prototype.hasOwnProperty.call(this.ent, name)) return;
             this.ent[name] = state;
+            this._okMark();
             if (state === 'ok') this._say('info', 'cams pos: ' + name + ' subscribed');
             else if (state === 'error') this._say('info', 'cams pos: ' + name + ' not available: ' + String(why || 'error').slice(0, 120));
             else if (state === 'absent') this._say('info', 'cams pos: ' + name + ' not available: not in this unit\'s config');

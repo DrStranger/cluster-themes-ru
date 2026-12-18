@@ -43,3 +43,11 @@ the same query on a bbox, through `https://ovp.dresel.systems/api/interpreter`; 
 | `no_nvdb/823_multi.json` | `https://nvdbapiles.atlas.vegvesen.no/vegobjekter/api/v4/vegobjekter/823?inkluder=egenskaper,lokasjon,geometri&srid=4326&antall=1000` with `X-Client: catrec-cams` (88 objects, all of them) | NLOD 2.0 | 2026-12-17 08:29 | 7 objects: 1015215349 Lærdalstunnelen (MULTILINESTRING, 3 parts in order), 1015221364 Bømlafjordtunnelen (2 parts in reverse order), 373983116-118 and 373983119-120 (Eiksund S2 and S3, cut into pieces of 7 m to 2.3 km); `lokasjon` removed; `metadata` set to one page |
 
 All files together: about 140 KB; the largest, `osm/rs_tolls.json`, 24 KB.
+
+`../cams_car/europe_fixtures.json.gz` (for tools/cams_car_check.js): the `europe` pack that `tools/cams_check.js` §8 (`fullBuild`) builds from the fixtures above on 11a9eee's server code, gzip as served, 5 013 bytes, sha256 `903d2ad7…6f119b70`: 177 rows of 11 countries (zones of FR and FI, the RS toll sections, South Tyrol's two mobile rows with `it_bz` in its sources, NO without mobile zones); built twice, the same bytes; ODbL 1.0 and the licences of its sources, as in the pack's own `lic`.
+
+The built-in camera base (tools/cams_base.js, apps/cat_clusters/cams/base.json) is made from these whole answers:
+
+| file | source and request | licence | downloaded (UTC) | how it was cut |
+|---|---|---|---|---|
+| `base/osm_<CC>.json.gz` for RS HR ME AL XK SI BG RO GR HU | Overpass `https://ovp.dresel.systems/api/interpreter`, the builder's own query per country (server/cams/osm.js query(); RS with the toll booths), data of 2026-12-16T21:21:18Z | ODbL 1.0, © OpenStreetMap contributors | 2026-12-17 08:26-08:45 | `user`, `uid`, `changeset`, `bounds` and any tag whose value holds an e-mail address removed; road geometry kept only for the roads of forward/backward cameras (what query() of 0.31.1 asks); minified, gzip -9 (`tools/cams_base.js import`) |
