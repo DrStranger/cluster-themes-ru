@@ -26,6 +26,9 @@
  *      same hub, made in the same pass, wired as main.js wires it: onRun -> recorder.addRun) times it, and the
  *      segment's meta.runs, as the car wrote it and as the receiver stored it, is that run: the same kind, time,
  *      samples, rate, longest gap, quality, drive mode and gears as the car's 'sig run 0-100' log line.
+ *   E9 (0.33.0): the same drive (at a synthetic place) once more on two fresh receivers, the recorder made as before and
+ *      as main.js makes it now (TripRecorder.uplink, then opts.store + opts.uplink): the receivers stored the same bytes
+ *      (the SHA-256 lists of the segments equal).
  * The receiver needs Node 20 or later: under an older Node (node:8.16.2) it runs in a child process of RECV_NODE (a
  * Node 20+ binary), or the check says it is skipped. E2E_RECV=child runs it that way on a new Node too.
  * One line per check ("ok", "FAIL"), exit 1 on any failure, an uncaught exception or an unhandled rejection.
@@ -835,8 +838,176 @@ async function main() {
         rmrf(TMP);
         i18n.forceLanguage(null);
     }
+    await checkLinkE9();
     console.log('\n' + passed + ' ok, ' + failed + ' failed');
     return failed ? 1 : 0;
+}
+
+/* ---------------- E9 (0.33.0): the drive through TripRecorder.uplink: the same bytes on the receiver ---------------- */
+
+const E9_LAT = 10.0, E9_LON = 10.0;                     // a synthetic place (no real one)
+/** The position: along a heading of 45 degrees from the synthetic point (the story's speeds). */
+function e9PosAt(t) {
+    let d = 0;
+    for (let s = 0; s < t; s += 0.5) d += speedAt(s) / 3.6 * 0.5;
+    return { lat: E9_LAT + d * Math.SQRT1_2 / 111320, lon: E9_LON + d * Math.SQRT1_2 / (111320 * Math.cos(E9_LAT * Math.PI / 180)) };
+}
+
+/**
+ * One car on its own receiver: paired as in 2, then the story's drive (3 minutes, the clock set at 20 s, «Отправить
+ * сейчас» at 100 s, off at 175 s) on a virtual clock, everything sent. viaLink: the recorder made as main.js makes it
+ * now (TripRecorder.uplink, then opts.store + opts.uplink); else as in the story. -> { shas: [name sha256] of the
+ * segments the receiver stored, posted, segs, sameLink, skipped, err }.
+ */
+async function e9Run(viaLink, pki) {
+    const out = { shas: [], posted: 0, segs: 0, sameLink: null, skipped: null, err: null };
+    const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'rec-e2e-e9-'));
+    const dataDir = path.join(TMP, 'car'), runDir = path.join(TMP, 'run'), recvDir = path.join(TMP, 'server');
+    [dataDir, runDir, recvDir].forEach((d) => fs.mkdirSync(d));
+    const machineFile = path.join(TMP, 'machine-id');
+    fs.writeFileSync(machineFile, MACHINE_ID + '\n');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    let recv = null, front = null, rec = null;
+    try {
+        recv = await startReceiver({ RECV_DATA: recvDir, PORT: '0', RECV_HOST: '127.0.0.1', RECV_UI_USER: 'owner', RECV_UI_PASS: PASS, RECV_TZ: 'UTC', RECV_MIN_FREE: '0' }, []);
+        if (!recv) { out.skipped = 'the receiver needs Node 20 or later'; return out; }
+        front = await startFront(pki, recv.port);
+        const c = vclock();
+        const S = fakeSignals();
+        const hub = new SignalHub(S, quiet);
+        const settings = fakeSettings({ recOn: false, autoStart: true });
+        hub.watch(IF.CDS, '1', { statusEngineSpeed2: () => {} }, quiet);
+        hub.watch(IF.V2, '1', { statusCarSpeed2: () => {} }, quiet);
+        hub.watch(IF.VC, '1', { VehicleCondition: () => {} }, quiet);
+        const store = new RecStore({ dataDir, version: '0.29.0', log: quiet, machineIdPaths: [machineFile] });
+        const upOpts = { ca: pki.ca, globalLeasePath: path.join(runDir, 'lease.json'), statusPath: path.join(runDir, 'status.json'),
+            resolve4: (servers, host, cb) => { setImmediate(() => cb(null, host === HOST ? ['127.0.0.1'] : [])); return () => {}; },
+            randomBytes: () => Buffer.from(KEY_BYTES) };
+        class E2EUploader extends Uploader {
+            constructor(o) { super(Object.assign({}, o, upOpts)); }
+        }
+        const spec = { version: '0.29.0', config: { recorder: { upBytesPerMin: 8388608, upBurstBytes: 8388608 } } };
+        const common = { hub, settings, log: quiet, dataDir, spec, Uploader: E2EUploader, now: c.now, mono: c.monoFn, setInterval: c.setInterval, clearInterval: c.clearInterval,
+            setTimeout: c.setTimeout, clearTimeout: c.clearTimeout, uptime: c.uptime, bootId: BOOT, random: (n) => 'e2'.repeat(n) };
+        if (viaLink) {
+            const link = TripRecorder.uplink({ dataDir, spec, log: quiet, Uploader: E2EUploader, store, tripOpen: () => !!(rec && rec.trip) });
+            rec = new TripRecorder(Object.assign({}, common, { store: link.store, uplink: link.up }));
+            out.sameLink = rec.up === link.up && rec.store === link.store && rec.up instanceof E2EUploader;
+        } else rec = new TripRecorder(Object.assign({}, common, { store }));
+        rec.start();
+        await settle(60);
+        fs.writeFileSync(path.join(dataDir, 'uplink.json'), JSON.stringify({ interface: 'vethuplink', ip: '127.0.0.1', prefix: 28, router: '127.0.0.1', dns: ['10.9.9.9'], leaseSeconds: 3600, updated: 1 }));
+        // paired, as in 2
+        await web(recv.port, 'POST', '/cars/open', '');
+        settings.set('recOn', true);
+        await settle(80);
+        await waitFor(() => rec.store.stats().ready, 5000);
+        await waitFor(() => RecSignals.NEW.every((w) => rec.sig.newState[w[0]] === 'ok'), 5000);
+        c.go(1100);
+        await rec.setHost('Rec.Test:' + front.port);
+        rec.pageOpen(true);
+        await waitFor(() => { const u = rec.view().up; return u.state === 'pairing' && /^\d{6}$/.test(String(u.code)); }, 15000);
+        const code = String(rec.view().up.code);
+        const r = await web(recv.port, 'GET', '/cars');
+        const m = new RegExp('<td class="code">' + code.slice(0, 3) + ' ' + code.slice(3) + '</td>[\\s\\S]*?name="id" value="([0-9a-f]{16})"').exec(r.text);
+        await web(recv.port, 'POST', '/cars/approve', 'id=' + encodeURIComponent(m ? m[1] : ''));
+        rec.sendNow();
+        await waitFor(() => rec.view().up.state === 'idle', 15000);
+        rec.pageOpen(false);
+        // the story's drive (3)
+        const d = (iface, field, v) => S.deliver(iface, field, v);
+        const hooks = rec.hooks();
+        const asked = {};
+        let carOn = true, segAt = 0;
+        const segs = [];
+        const realAdd = store.add.bind(store);
+        store.add = (seg) => { segs.push(seg.meta); return realAdd(seg); };
+        d(IF.VEH, 'statusNewCurrentUnitsStatusExt', { unitOfMeasurementAirPressure: 1, unitOfMeasurementTemperature: 1 });
+        d(IF.ENV, 'ExteriorTemperature', { temperatureExterior: 90 });
+        d(IF.VC, 'VehicleCondition', { statusConditionVehicle: 'FAHRBEREITSCHAFT_HERSTELLEN' });
+        d(IF.FES, 'statusFESVehicleDynamicSwitchHMI', { actualValueModeDrivingExperience: 'SPORT' });
+        d(IF.MDRIVE, 'dataDisplayGearbox', { displayProgramGearbox: 'S_MINUS_PROGRAMM' });
+        d(IF.VI, 'DataPowerTrain2CRC', { rPMEngineMaximumAllowed: 140 });
+        d(IF.KOMBI, 'statusRangeTankStatus', { fluidLevelFuelTank: 41, range: 520, mileageKilometre: 12345 });
+        for (let k = 0; k <= 1800; k++) {
+            const t = k / 10;
+            const kmh = speedAt(t);
+            if (t >= 175 && carOn) { carOn = false; d(IF.VC, 'VehicleCondition', { statusConditionVehicle: 12 }); }
+            if (k === 100) d(IF.VC, 'VehicleCondition', { statusConditionVehicle: 'FAHREN' });
+            d(IF.V2, 'statusCarSpeed2', { speedVehicleCentreOfGravity: Math.round(kmh * 64) });
+            d(IF.CDS, 'statusEngineSpeed2', { actualValueRPMEngineCrankshaft: Math.round(rpmAt(t, carOn) * 4) });
+            const acc = (speedAt(t + 0.1) - kmh) / 3.6 / 0.1 / 9.80665;
+            d(IF.CDS2, 'statusLongitudinalAccelerationMassCenter', { longitudinalAccelerationCentreOfGravity: gRaw(acc) });
+            d(IF.CDS2, 'statusLateralAccelerationMassCenter', { lateralAccelerationCentreOfGravity: gRaw(0.2 * Math.sin(t / 7)) });
+            if (k % 2 === 0) {
+                if (t < 90) d(IF.FES, 'statusSwitchDriveDynamicSport2', { displayBoostPressure: Math.round(20 + kmh) });
+                d(IF.FES, 'statusActualValueTorque2', { actualValueTorqueCrankshaft: Math.round((carOn ? 80 + kmh * 3 : 0) / 0.5 + 2047) });
+                d(IF.FES, 'statusVehicleDynamicEngine', { displaySportEnginePower: Math.round(kmh / 2), displaySportEngineTorque: Math.round(kmh / 1.5) });
+            }
+            if (k % 10 === 0) {
+                d(IF.VI, 'statusGearboxDrive', { statusActualGearDrive: kmh < 1 ? 'N_OR_P' : 'G' + Math.min(8, 1 + Math.floor(kmh / 15)), statusActualStageDrive: kmh < 1 && t < 3 ? 'P' : 'D' });
+                d(IF.BDS, 'basicDataSet', { valueTemperatureTransmissionOil: 48 + 60 + Math.floor(t / 30), valueDistributionLongitudinalTorqueRearAxisFrontAxis: 3500,
+                    qualifierValueDistributionLongitudinalTorqueRearAxisFrontAxis: 2 });
+                const g = e9PosAt(t);
+                d(IF.GPS, 'GPSPositionCAN', { statusGPSLatitudeCAN: canRaw(g.lat + 0.00001), statusGPSLongitudeCAN: canRaw(g.lon) });
+                d(IF.GPS, 'GPSPositionExtendedCAN', { statusQualityPositionGPSCAN: 256, statusHeadingGPSCAN: 450, speedGPSCAN: Math.round(kmh * 10), statusHeightGPSCAN: 1500 });
+            }
+            if (k % 3 === 0) {
+                const g = e9PosAt(t);
+                d(IF.POS, 'currentLocation', { latitude: g.lat, longitude: g.lon, coordinatesValid: true, height: { rawLengthMeter: 150 }, heightValid: true, heading: 45, status: 'MATCHED' });
+            }
+            if (k % 50 === 0) d(IF.CDS, 'statusEngineTemperature', { temperatureEngineDrive: 48 + 88 + Math.floor(t / 60), temperatureEngineOilDrive: 48 + 95 + Math.floor(t / 45) });
+            if (k % 100 === 0) {
+                d(IF.TPMS, 'statusTyrePressure', { actualValuePressureTyreFLH: 25, actualValuePressureTyreFRH: 25, actualValuePressureTyreRLH: 27, actualValuePressureTyreRRH: 27 });
+                d(IF.TPMS, 'statusTyreTemperature', { actualValueTemperatureTyreFLH: 40 + 20, actualValueTemperatureTyreFRH: 40 + 21, actualValueTemperatureTyreRLH: 40 + 19, actualValueTemperatureTyreRRH: 40 + 19 });
+                d(IF.KOMBI, 'statusRangeTankStatus', { fluidLevelFuelTank: 41 - Math.floor(t / 100), range: 520 - Math.floor(t / 30), mileageKilometre: 12345 + Math.floor(t / 60) });
+            }
+            if (k % 2 === 0) {
+                const now = c.mono;
+                let id = null;
+                if (k % 4 === 0 && hooks.want('boost') > 0) id = now - (asked.baro || -Infinity) >= 60000 ? 'baro' : 'boost';
+                else id = UDS_ORDER.find((x) => { const w = x === 'boost' || x === 'baro' ? 0 : hooks.want(x); return w > 0 && now - (asked[x] || -Infinity) >= w; }) || null;
+                if (id) { asked[id] = now; hooks.put(id, UDS_VALUE[id]); }
+            }
+            if (k === 200) c.wall = SET_WALL;
+            if (k === 1000) rec.sendNow();
+            c.go(100);
+            if (segs.length > segAt) { segAt = segs.length; await waitFor(() => store.stats().pending === 0, 5000); }
+            if (k % 10 === 0) await settle(3);
+        }
+        await waitFor(() => store.list().length === 0 && store.stats().pending === 0 && rec.view().up.state === 'idle', 30000);
+        await sleep(50);
+        out.segs = segs.length;
+        out.posted = front.seen.filter((x) => x === 'POST /api/v1/segments').length;
+        const trip = segs.length ? segs[0].trip : '';
+        const segDir = path.join(recvDir, 'cars', CAR, 'trips', trip, 'seg');
+        out.shas = ls(segDir).filter((x) => /\.csv\.gz$/.test(x)).map((x) => x + ' ' + crypto.createHash('sha256').update(fs.readFileSync(path.join(segDir, x))).digest('hex'));
+    } catch (e) {
+        out.err = String(e && e.stack || e).slice(0, 400);
+    } finally {
+        try { if (rec) rec.stop(); } catch (e) { /* stopped */ }
+        if (front && front.server) await new Promise((res) => { try { front.server.close(() => res()); } catch (e) { res(); } setTimeout(res, 2000); });
+        if (recv) { try { await recv.close(); } catch (e) { /* closed */ } }
+        rmrf(TMP);
+    }
+    return out;
+}
+
+async function checkLinkE9() {
+    const pki = testPki.make({ host: HOST });
+    if (!pki) { console.log('info E9 skipped: no test certificates (' + testPki.why + ')'); return; }
+    try {
+        const A = await e9Run(false, pki);
+        if (A.skipped) { console.log('info E9 skipped: ' + A.skipped); return; }
+        const B = await e9Run(true, pki);
+        ok(!A.err && !B.err && B.sameLink === true, 'E9 the recorder made as main.js makes it now: TripRecorder.uplink, then its store and uploader taken (opts.store + opts.uplink)',
+            JSON.stringify([A.err, B.err, B.sameLink]));
+        ok(A.shas.length >= 4 && A.shas.length === A.segs && A.posted === A.segs && B.posted === B.segs && JSON.stringify(A.shas) === JSON.stringify(B.shas),
+            'E9 the story\'s drive (paired, 3 minutes, the clock set, «Отправить сейчас», off) through TripRecorder.uplink: the real receiver stored the same bytes (' +
+            A.shas.length + ' segments, the SHA-256 lists equal)', JSON.stringify({ a: A.shas.map((x) => x.slice(0, 30)), b: B.shas.map((x) => x.slice(0, 30)), posted: [A.posted, B.posted] }));
+    } finally {
+        testPki.cleanup(pki);
+    }
 }
 
 main().then((code) => process.exit(code), (e) => { console.log('FAIL ' + (e && e.stack || e)); process.exit(1); });

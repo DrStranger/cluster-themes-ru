@@ -36,6 +36,12 @@
  * by the monotonic clock, made in the same pass (its Vehicle2 field joins the engines' subscription). Both engines read
  * it (ctx.runs: the Drag theme, the card in the cluster's warnings box, the HUD's run card); its conditions at a start
  * come from the cluster's engine (else the HUD's); every finished run goes to the trip recorder's meta (addRun).
+ *
+ * One link to the owner's server for the process (0.33.0): the trip recorder's store and uploader, made by
+ * TripRecorder.uplink() with the arguments the recorder always gave them, before the recorder, which gets them; the
+ * cameras (next) add their job to the same uploader. Should the recorder not start, the link still runs when data/rec
+ * is there from before. One position service (shared/position.js, 0.33.0): made in the same pass, before the recorder
+ * starts (its snapshot of the GPS watch breakers), and idle until it is wanted.
  */
 const fs = require('fs');
 const path = require('path');
@@ -133,6 +139,10 @@ let probe = null;
 let clock = null;
 /** The trip recorder «Самописец» (shared/recorder.js), made with the engines; null when it did not start. */
 let recorder = null;
+/** The link (0.33.0): { store, up } from TripRecorder.uplink(), the recorder's and the cameras'; null when not made. */
+let link = null;
+/** The car's position (shared/position.js, 0.33.0), made with the engines, idle until wanted; null when it did not start. */
+let position = null;
 /** The run timer (shared/runs.js), one for the process, made with the engines; null when it did not start (Drag: 0.00). */
 let runs = null;
 /** Maps on cluster's link (shared/woc_ctl.js, 0.32) for the page's «Карта»; null when it did not start (the card says so). */
@@ -192,7 +202,12 @@ function startEngines(base) {
         const TripRecorder = require('./recorder');
         let Uploader = null;
         try { Uploader = require('./rec_upload'); } catch (err) { base.log.error('[rec] uploader not loaded: ' + (err && err.stack || err)); }
-        recorder = new TripRecorder({ hub, settings: base.settings, log: tagged(base.log, '[rec]'), dataDir: base.dataDir, spec: base.spec, Uploader, clock });
+        // the link first (store and uploader, as the recorder makes them), then the recorder with it
+        if (typeof TripRecorder.uplink === 'function') {
+            link = TripRecorder.uplink({ dataDir: base.dataDir, spec: base.spec, log: tagged(base.log, '[rec]'), Uploader, tripOpen: () => !!(recorder && recorder.trip) });
+        }
+        recorder = new TripRecorder({ hub, settings: base.settings, log: tagged(base.log, '[rec]'), dataDir: base.dataDir, spec: base.spec, Uploader, clock,
+            store: link && link.store ? link.store : undefined, uplink: link && link.up ? link.up : undefined });
         if (recorder.broken) {
             // its constructor caught and logged why; the page then shows «не запустился»
             base.log.error('[rec] recorder failed to start');
@@ -204,6 +219,21 @@ function startEngines(base) {
     } catch (err) {
         base.log.error('[rec] recorder failed to start: ' + (err && err.stack || err));
         recorder = null;
+    }
+    // the car's position (shared/position.js, 0.33.0): in this same pass, before the recorder starts (its snapshot of
+    // both GPS watch breakers sees an old data/rec/.newwatch before the recorder removes it); it watches nothing until
+    // it is wanted. Required here, not at the top: a broken module never stops the engines.
+    try {
+        const Position = require('./position');
+        position = new Position({ hub, dataDir: base.dataDir, version: (base.spec && base.spec.version) || '', log: tagged(base.log, '[cams]'),
+            LazyWatch: require('./lazy_watch'), RecSignals: require('./rec_signals') });
+        if (position.broken) { base.log.error('[cams] the position service failed to start'); position = null; } else {
+            const ps = position;
+            process.on('exit', () => { try { ps.stop(); } catch (err) { /* exiting anyway */ } });
+        }
+    } catch (err) {
+        base.log.error('[cams] the position service failed to start: ' + (err && err.stack || err));
+        position = null;
     }
     // the signal probe (shared/sig_probe.js): after the recorder, in this same synchronous pass, so its fields join the
     // one subscription per interface and its handlers come last. Required here, not at the top: a broken probe never
@@ -309,6 +339,20 @@ function startEngines(base) {
             engines.forEach((en) => { if (en.hud) en.hud.recHooks = null; });
             recorder = null;
         }
+    }
+    // no recorder (not made, or its start failed): the link still runs when data/rec is there from before (a server
+    // set, segments waiting); stopped at the exit
+    if (!recorder && link && link.store && link.up) {
+        try {
+            let had = false;
+            try { had = typeof link.store.dir === 'string' && fs.existsSync(link.store.dir); } catch (err) { had = false; }
+            if (had) {
+                link.store.start();
+                link.up.start();
+                const up = link.up;
+                process.on('exit', () => { try { up.stop(); } catch (err) { /* exiting anyway */ } });
+            }
+        } catch (err) { base.log.error('[rec] the link failed to start: ' + (err && err.stack || err)); }
     }
     return engines;
 }

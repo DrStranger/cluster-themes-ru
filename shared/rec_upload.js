@@ -6,6 +6,7 @@
  *   const up = new Uploader({ store, carId, dataDir, log, version, config });   // config: app.json config.recorder
  *   up.start(); up.stop(); up.kick(); up.view(); up.setHost(text) -> Promise; up.forget() -> Promise;
  *   up.reconnect() -> Promise; up.pageOpen(bool); up.onTrip(bool) (= setTrip); up.onWake(); up.onChange(fn) -> unsubscribe
+ *   up.addJob(job) -> remove(); up.nudge()     (0.33.0: another service's GET through the same link, see "jobs" below)
  *
  * How it goes, one step at a time (never two requests at once):
  *   server   data/rec/server.json {host, port, prefix, key, paired, ip, logAt, logSig}: written tmp -> fsync -> rename,
@@ -34,6 +35,17 @@
  *   alive    while a trip is open and there is a lease: some traffic at least every 60 s whatever the state (GET
  *            /healthz, no auth, outside the bucket): an iPhone hotspot drops a client after 90 s of silence.
  *   app log  after a trip, paired, at most every 6 h and only when it changed: the app's log, gzipped, to /api/v1/logs.
+ *   jobs     (0.33.0) addJob({ name, dueIn() -> ms | null, run(get) -> Promise }): one GET of another service (the
+ *            cameras' index and pack) in the same loop: only once paired, one request a step, taking turns with the
+ *            segments while some wait; the loop wakes for a job's time (at most an hour ahead). run gets
+ *            get(path, { etag, max, deadlineMs }) -> a Promise that never rejects: { status, json, body, etag, sha,
+ *            serial, count, len, retryAfter (ms | null), err ({ code } | null) }, one get a run (a second: EBUSY). With
+ *            max, the raw mode: a content-length over max cuts the request before the body (EMSGSIZE), the body comes
+ *            back as a Buffer, a few headers as text, the job's own deadline. What the answer means for the link is
+ *            the uploader's (2xx and 304: fine; 403 pending: pair again; 401 / 403: 'refused'; a certificate: 'tls';
+ *            no answer, 5xx, 429: the backoff); a 404, 422, 400 or any other 'later' or 'never' is the job's alone (a
+ *            'later' block would stop the segments). A run that asks nothing is not run again for 5 s at least.
+ *            With no job added none of this runs: the loop is 0.32.0's.
  *
  * Node 8 rules kept here: our own timers abort a request (the 'timeout' option does not), every answer is read to its
  * end (else the one kept-alive socket never comes back), an 'error' listener on every emitter, try/catch in every
@@ -78,6 +90,13 @@ const LOG_UP_MS = 6 * 3600000;
 const LOG_TEXT_MAX = 786432;
 const LOG_GZ_MAX = 307200;
 const SAVE_MAX = 4096;
+const JOB_WAIT_MAX_MS = 3600000;    // the loop wakes for a job's time at most this far ahead
+const JOB_RUN_MS = 600000;          // a job's run that has not settled by then no longer holds the loop
+const JOB_DEADLINE_MAX_MS = 300000; // a job's own deadline for its request, at most (under JOB_RUN_MS)
+const JOB_MAX_BYTES = 16777216;     // a job's raw answer, at most
+const JOB_NAME_RE = /^[a-z]{2,12}$/;
+const JOB_PATH_RE = /^\/[\x21-\x7e]{0,199}$/;
+const ETAG_RE = /^[\x21-\x7e]{1,100}$/;
 const PUBLIC_DNS = ['1.1.1.1', '9.9.9.9'];
 const ISSUER_ERRORS = ['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN'];
 const NEVER_STATUS = [400, 411, 413, 415, 422];
@@ -247,6 +266,19 @@ function hotspotOf(s) {
         s.state !== 'online' && s.wifi.paused === 'carplay');
 }
 
+/**
+ * What a job's get() hands back (never the request's Error: a message can carry an address): from _http's answer r,
+ * or none with the code given.
+ */
+function jobAnswer(r, code, nowMs) {
+    if (!r) return { status: 0, json: null, body: null, etag: null, sha: null, serial: null, count: null, len: null, retryAfter: null, err: { code } };
+    return {
+        status: r.status || 0, json: r.json && typeof r.json === 'object' ? r.json : null, body: Buffer.isBuffer(r.body) ? r.body : null,
+        etag: r.etag || null, sha: r.sha || null, serial: r.serial || null, count: r.count || null, len: r.len || null,
+        retryAfter: retryAfterMs(r.retryAfter, nowMs), err: r.err ? { code: errCode(r.err) } : null,
+    };
+}
+
 /** fs[name](...args, cb) as a Promise of { err, val }; never rejects. */
 function fsCall(fs, name, args) {
     return new Promise((resolve) => {
@@ -372,6 +404,8 @@ class Uploader {
         this._lastKey = '';
         this._loggedState = null;
         this._unsubQ = null;
+        this._jobs = [];            // addJob (0.33.0): none, the loop is 0.32.0's
+        this._jobTurn = false;      // segments wait and a job is due: it goes next, then a segment
     }
 
     /* ---------------- public ---------------- */
@@ -469,6 +503,25 @@ class Uploader {
             this._leaseAt = -Infinity;
             this._poke();
         } catch (e) { this._oops('onWake', e); }
+    }
+
+    /**
+     * A job (0.33.0, see the top): { name: 2-12 small letters, dueIn() -> ms (<= 0: now) | null (nothing to do), run(get)
+     * -> Promise }. Returns its removal. A job that is not one is not taken (the removal does nothing).
+     */
+    addJob(job) {
+        try {
+            if (!job || typeof job !== 'object' || typeof job.name !== 'string' || !JOB_NAME_RE.test(job.name) ||
+                typeof job.dueIn !== 'function' || typeof job.run !== 'function') return noop;
+            if (this._jobs.indexOf(job) < 0) this._jobs.push(job);
+            this._poke();
+            return () => { const i = this._jobs.indexOf(job); if (i >= 0) this._jobs.splice(i, 1); };
+        } catch (e) { this._oops('addJob', e); return noop; }
+    }
+
+    /** A job's time changed: a step now (a backoff or a block stays as it is). */
+    nudge() {
+        try { this._poke(); } catch (e) { this._oops('nudge', e); }
     }
 
     /** onChange(fn): fn(view) after the view changed (not throttled). Returns an unsubscribe. */
@@ -621,7 +674,8 @@ class Uploader {
     /** One step: at most one request. Returns the ms until the next step, or null: nothing to do (no timer). */
     async _cycle() {
         const gen = this._gen;
-        if (!this._cfg || !this._active()) return null;
+        if (!this._cfg) return null;
+        if (!this._active()) return this._jobWait();
         if (!(this.now() >= F.CLOCK_FLOOR_MS)) return CLOCK_RETRY_MS;
         const lease = await this._readLease();
         if (gen !== this._gen) return 0;
@@ -636,6 +690,10 @@ class Uploader {
         if (gen !== this._gen) return 0;
         if (!ip) return LEASE_MS;
         if (!this._cfg.paired) return this._pairStep(gen, ip);
+        // a job due: now when no segment waits, else every other step (segment, job, segment...)
+        const j = this._dueJob();
+        if (j && (this._jobTurn || !this._list().length)) { this._jobTurn = false; return this._jobStep(j, gen, ip); }
+        this._jobTurn = !!j;
         return this._sendStep(gen, ip);
     }
 
@@ -644,7 +702,93 @@ class Uploader {
         if (!cfg || !this._running) return false;
         if (this._page || this._tripOpen()) return true;
         if (!cfg.paired) return !!this._code;
-        return this._list().length > 0 || this._logWant;
+        return this._list().length > 0 || this._logWant || (cfg.paired && this._dueJob() !== null);
+    }
+
+    /* ---------------- jobs (0.33.0) ---------------- */
+
+    /** A job's dueIn(): ms or null (it threw: null, and a line once in 10 minutes). */
+    _dueOf(j) {
+        try {
+            const d = j.dueIn();
+            return typeof d === 'number' && !isNaN(d) ? d : null;
+        } catch (e) { this._oops('job ' + j.name, e); return null; }
+    }
+
+    /** The first job due now (dueIn <= 0), or null. */
+    _dueJob() {
+        for (let i = 0; i < this._jobs.length; i++) {
+            const d = this._dueOf(this._jobs[i]);
+            if (d !== null && d <= 0) return this._jobs[i];
+        }
+        return null;
+    }
+
+    /** ms to the next job's time (at most an hour), or null: none ahead (no job: always null, as before). */
+    _jobWait() {
+        let best = null;
+        for (let i = 0; i < this._jobs.length; i++) {
+            const d = this._dueOf(this._jobs[i]);
+            if (d !== null && d > 0 && (best === null || d < best)) best = d;
+        }
+        return best === null ? null : Math.min(best, JOB_WAIT_MAX_MS);
+    }
+
+    /**
+     * One job's step: its run(get), with at most one GET. -> 0 when it asked (the next step at once: the job says
+     * whether it wants more), else at least LEASE_MS (a job that keeps failing before it asks never spins the loop).
+     */
+    async _jobStep(j, gen, ip) {
+        let asked = false, sent = false, over = false, guard = null;
+        const get = (p, opts) => {
+            try {
+                if (over || gen !== this._gen) return Promise.resolve(jobAnswer(null, 'ESTALE'));
+                if (asked) return Promise.resolve(jobAnswer(null, 'EBUSY'));
+                asked = true;
+                const o = opts && typeof opts === 'object' ? opts : {};
+                if (typeof p !== 'string' || !JOB_PATH_RE.test(p)) return Promise.resolve(jobAnswer(null, 'EINVAL'));
+                const headers = { 'User-Agent': this._ua() };
+                if (typeof o.etag === 'string' && ETAG_RE.test(o.etag)) headers['If-None-Match'] = o.etag;
+                const max = posInt(o.max) ? Math.min(posInt(o.max), JOB_MAX_BYTES) : 0;
+                const deadline = posInt(o.deadlineMs) ? clamp(posInt(o.deadlineMs), 1000, JOB_DEADLINE_MAX_MS) : 0;
+                sent = true;
+                return this._send({ method: 'GET', path: p, headers: this._auth(headers), ip, raw: max, deadline }, gen).then((r) => {
+                    if (gen !== this._gen) return jobAnswer(null, 'ESTOPPED');
+                    this._jobAfter(r);
+                    return jobAnswer(r, null, this.now());
+                }, (e) => { this._oops('job ' + j.name, e); return jobAnswer(null, 'EIO'); });
+            } catch (e) { this._oops('job ' + j.name, e); return Promise.resolve(jobAnswer(null, 'EIO')); }
+        };
+        let p;
+        try { p = Promise.resolve(j.run(get)); } catch (e) { p = Promise.reject(e); }
+        await new Promise((resolve) => {
+            try {
+                guard = this._st(() => { guard = null; this._oops('job ' + j.name, codeErr('ETIMEDOUT')); resolve(); }, JOB_RUN_MS);
+                if (guard && typeof guard.unref === 'function') guard.unref();
+            } catch (e) { guard = null; }
+            p.then(() => resolve(), (e) => { this._oops('job ' + j.name, e); resolve(); });
+        });
+        over = true;
+        if (guard !== null) { this._ct(guard); guard = null; }
+        if (sent || gen !== this._gen) return 0;
+        const w = this._jobWait();
+        return Math.max(LEASE_MS, w === null ? 0 : w);
+    }
+
+    /**
+     * What a job's answer means for the link (the same as a segment's): 2xx and 304 fine; 403 pending: pair again;
+     * 401 / 403: 'refused'; a certificate: 'tls'; no answer, 5xx, 429: the backoff. The rest (a 404, 422, 400, any
+     * other 4xx or 'later' / 'never' answer, a body over the job's max) is the job's alone: nothing here.
+     */
+    _jobAfter(r) {
+        if (r.err && r.err.code === 'EMSGSIZE') return;
+        if (!r.err && (r.status === 304 || (r.status >= 200 && r.status < 300))) { this._lastHttp = r.status; this._ok(); return; }
+        const k = classify(r.status, r.json, r.err);
+        if (k === 'pending') { this._lastHttp = r.status; this._ok(); this._unpair(); return; }
+        if (k === 'refused') { this._lastHttp = r.status; this._setBlock('refused', this._laterMs(r, LATER_MS)); return; }
+        if (k === 'tls') { this._lastHttp = r.status || null; this._setBlock('tls', TLS_RETRY_MS, certKind(r.err)); return; }
+        const own4xx = !r.err && r.status >= 400 && r.status < 500 && r.status !== 429;
+        if ((k === 'backoff' || k === 'net') && !own4xx) { this._lastHttp = r.status || null; this._backoffBlock(r); }
     }
 
     _tripOpen() {
@@ -826,11 +970,14 @@ class Uploader {
     /**
      * One request: { status, json, retryAfter, err, reused }. Our own timers cut it (15 s to the handshake, 60 s in
      * all); the answer is always read to its end (64 KB kept), so the one kept-alive socket goes back to the agent.
+     * o.raw > 0 (a job's get, 0.33.0): the raw mode, below (rawAnswer); without it this is 0.32.0's request.
      */
     _http(o, useCa) {
         return new Promise((resolve) => {
             const cfg = this._cfg;
             const out = { status: 0, json: null, retryAfter: null, err: null, reused: false };
+            const raw = typeof o.raw === 'number' && o.raw > 0 ? o.raw : 0;
+            if (raw) Object.assign(out, { body: null, etag: null, sha: null, serial: null, count: null, len: null });
             let done = false, req = null, tConnect = null, tDead = null;
             const fin = () => {
                 if (done) return;
@@ -847,6 +994,43 @@ class Uploader {
                 fin();
             };
             const connected = () => { if (tConnect !== null) { this._ct(tConnect); tConnect = null; } };
+            /**
+             * The raw mode: a few headers as text (at most 100 characters, else null); a content-length over o.raw cuts
+             * the request before the body (EMSGSIZE), so does a body that grows over it; the body as a Buffer; JSON
+             * only for a short one that starts with '{' (an error's answer).
+             */
+            const rawAnswer = (res) => {
+                const h = res.headers || {};
+                const text = (k) => { const v = Array.isArray(h[k]) ? h[k][0] : h[k]; return typeof v === 'string' && v.length <= 100 ? v : null; };
+                out.etag = text('etag'); out.sha = text('x-sha256'); out.serial = text('x-cams-serial'); out.count = text('x-cams-count'); out.len = text('content-length');
+                if (out.len !== null && /^\s*\d+\s*$/.test(out.len) && Number(out.len) > raw) { res.on('error', noop); cut('EMSGSIZE'); return; }
+                const chunks = [];
+                let n = 0, ended = false;
+                const finish = () => {
+                    if (ended || done) return;            // cut already: the answer went as it was
+                    ended = true;
+                    try {
+                        out.body = Buffer.concat(chunks, n);
+                        if (n <= MAX_ANSWER && n > 0) {
+                            const t = out.body.toString('utf8');
+                            if (/^\s*\{/.test(t)) out.json = JSON.parse(t);
+                        }
+                    } catch (e) { out.json = null; }
+                    fin();
+                };
+                const broken = (e) => { if (ended) return; if (!out.err) out.err = e && e.code ? e : codeErr('ECONNRESET'); fin(); };
+                res.on('error', broken);
+                res.on('aborted', () => broken(null));
+                res.on('close', () => { if (res.complete) setImmediate(finish); else broken(null); });
+                res.on('data', (c) => {
+                    try {
+                        if (done) return;
+                        n += c.length;
+                        if (n > raw) cut('EMSGSIZE'); else chunks.push(c);
+                    } catch (e) { cut('EIO'); }
+                });
+                res.on('end', finish);
+            };
             this._cancels.add(cut);
             this._lastTraffic = this.mono();
             try {
@@ -866,7 +1050,7 @@ class Uploader {
                 if (TLS && typeof TLS.checkServerIdentity === 'function') ro.checkServerIdentity = checkIdentity;
                 if (this._bindLocal && this._lease && isIPv4(this._lease.ip)) ro.localAddress = this._lease.ip;
                 tConnect = this._st(() => { tConnect = null; cut('ECONNTIMEOUT'); }, CONNECT_MS);
-                tDead = this._st(() => { tDead = null; cut('ETIMEDOUT'); }, DEADLINE_MS);
+                tDead = this._st(() => { tDead = null; cut('ETIMEDOUT'); }, raw && o.deadline > 0 ? o.deadline : DEADLINE_MS);
                 req = this.https.request(ro);
                 req.on('error', (e) => { try { if (!out.err) out.err = e || codeErr('EIO'); } catch (x) { /* never */ } fin(); });
                 req.on('socket', (s) => {
@@ -882,6 +1066,7 @@ class Uploader {
                         out.status = res.statusCode || 0;
                         out.retryAfter = res.headers ? res.headers['retry-after'] : null;
                         connected();
+                        if (raw) { rawAnswer(res); return; }
                         const chunks = [];
                         let n = 0, ended = false;
                         const finish = () => {

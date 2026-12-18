@@ -67,7 +67,8 @@
     "lazy_watch.js",
     "sig_probe.js",
     "woc_ctl.js",
-    "page_map.js"
+    "page_map.js",
+    "position.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -192,12 +193,12 @@
       "_optional": "the car switching off: no new layer while it does (cluster-render's switch-off guard)"
     },
     "de.bmw.infotainment.navigation.positioning.Positioning": {
-      "_optional": "the car's position for the trip recorder (watched only while it is on)",
+      "_optional": "the car's position for the trip recorder and the cameras (watched only while either is on)",
       "_instances": "Main_Instance",
       "currentLocation": "rs"
     },
     "de.bmw.infotainment.GPSData": {
-      "_optional": "the GNSS position and fix quality for the trip recorder (watched only while it is on)",
+      "_optional": "the GNSS position and fix quality for the trip recorder and the cameras (watched only while either is on)",
       "GPSPositionCAN": "rs",
       "GPSPositionExtendedCAN": "rs"
     },

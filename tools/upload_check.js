@@ -33,6 +33,14 @@
  *  13. The app log after a trip: gzipped, the key scrubbed, at most every 6 h, only when it changed.
  *  14. Idle (no timer) with nothing to do; stop(); never throws (throwing store, fs, DNS, log, listeners, https).
  *  15. Privacy: the key, the host, the addresses and the phone's name never in a log line or the view.
+ *  16. (0.33.0) Jobs (addJob, another service's GET through this link) and the raw mode: without a job, scenarios 3-14
+ *      run again quietly, once as they are and once with a job never due (and one added and removed) on every
+ *      uploader: the same checks pass and every view, wake, block and timer is the same; with one: segment, job,
+ *      segment while segments wait; nothing before pairing; 404 none_yet, 422, 400 and a 404 without JSON are the
+ *      job's (the segments go on), 304 is fine (no backoff), 401 / 403 pending / 503 as for a segment; Retry-After to
+ *      ms; the raw mode (the body as a Buffer, its headers, a Content-Length over max cut before the body, a chunked
+ *      one cut too, an error's JSON, the job's own deadline); one get a run; a run that never asks (or fails): one
+ *      step in 5 s at most; the loop woken for a job's time (5 h ahead); nudge(); addJob refusing what is no job.
  * The uploader runs on a virtual clock (its timers are the check's); the network and the files are real.
  * Node 8 or later: ES2017 and Node 8 APIs only (meant to run under node:8.16.2 too; without openssl there, make the
  * certificates elsewhere with `node tools/lib/test_pki.js --out DIR` and set TEST_PKI_DIR=DIR). Data in a temporary
@@ -1496,6 +1504,330 @@ function checkPrivacy() {
     ok(!ALL_LOGS.some((l) => /^rec up: (request|keep-alive): /.test(l) && kinds[l] > HARNESSES.length * 3), 'log: trouble at most once per kind in 10 min (per uploader)');
 }
 
+/* ---------------- 16. jobs and the raw mode (0.33.0) ---------------- */
+
+const JOB_PATH = '/api/v1/cams/index';
+const PACK_PATH = '/api/v1/cams?set=europe&f=1';
+const jobReqs = (srv, p) => srv.reqs.filter((r) => r.path === (p || JOB_PATH));
+
+/**
+ * Scenarios 3-14 once more, quietly (their own checks collected, not counted), every uploader traced: each view()
+ * the uploader emits, each _wake (the timers it asks for), each block it sets, and what is left at the end (block,
+ * backoff, timer). withJobs: every uploader gets, before its start, a job that is never due and one added and removed.
+ * An uploader driven by pump() (real time: how many steps fit in it varies from run to run) is marked: it is held to
+ * the states and blocks it went through and its end, not to each step.
+ */
+async function rerun(srv, withJobs) {
+    const P = Uploader.prototype;
+    const orig = { start: P.start, _wake: P._wake, _emit: P._emit, _setBlock: P._setBlock };
+    const traces = new WeakMap();
+    const tr = (u) => { let t = traces.get(u); if (!t) { t = []; traces.set(u, t); } return t; };
+    const never = { name: 'never', dueIn: () => null, run: () => Promise.resolve() };
+    const gone = { name: 'gone', dueIn: () => 0, run: () => Promise.resolve() };
+    P.start = function () {
+        if (withJobs && !this.__jobs) { this.__jobs = true; this.addJob(never); this.addJob(gone)(); }
+        return orig.start.apply(this, arguments);
+    };
+    P._wake = function (ms) { tr(this).push('wake ' + ms); return orig._wake.apply(this, arguments); };
+    P._emit = function () {
+        try {
+            const v = this.view();
+            tr(this).push('view ' + [v.state, v.nextMs, v.http, v.why, v.paired, v.code, v.sent, v.total].join('|'));
+        } catch (e) { tr(this).push('view threw'); }
+        return orig._emit.apply(this, arguments);
+    };
+    P._setBlock = function (kind, ms) { tr(this).push('block ' + kind + ' ' + ms); return orig._setBlock.apply(this, arguments); };
+    const realOk = ok, realPump = pump;
+    const checks = [];
+    ok = (cond, what) => { checks.push((cond ? 'ok ' : 'FAIL ') + what); };
+    pump = function (h) { if (h) h.pumped = true; return realPump.apply(this, arguments); };
+    const from = HARNESSES.length;
+    try {
+        await checkLease(srv);
+        await checkClock(srv);
+        await checkDns(srv);
+        await checkTls();
+        await checkPairing(srv);
+        await checkUpload(srv);
+        await checkStatuses(srv);
+        await checkRealStore(srv);
+        await checkBudget(srv);
+        await checkKeepAlive(srv);
+        await checkSockets();
+        await checkServerJson(srv);
+        await checkAppLog(srv);
+        await checkIdleAndThrows(srv);
+    } finally {
+        ok = realOk;
+        pump = realPump;
+        Object.keys(orig).forEach((k) => { P[k] = orig[k]; });
+    }
+    const hs = HARNESSES.slice(from);
+    hs.forEach((h) => { try { h.up.stop(); } catch (e) { /* done */ } });
+    const snap = hs.map((h) => {
+        const u = h.up;
+        const t = tr(u).slice();
+        const end = 'end ' + [u._block ? u._block.kind : '-', u._backoff, u._timer !== null, u._jobTurn].join('|');
+        if (h.pumped) {
+            const uniq = (re) => Array.from(new Set(t.filter((x) => re.test(x)).map((x) => x.split(/[ |]/)[1]))).sort().join(',');
+            return ['pumped', 'states ' + uniq(/^view /), 'blocks ' + uniq(/^block /), end];
+        }
+        t.push(end);
+        return t;
+    });
+    return { checks, snap, jobs: hs.map((h) => h.up._jobs.length) };
+}
+
+/** A paired harness with a job: o.due() -> ms | null, o.run(get) (default: one get of JOB_PATH with o.opts). */
+function jobHarness(srv, o) {
+    const x = o || {};
+    const h = harness(srv, Object.assign({ paired: true }, x.h || {}));
+    h.runs = 0;
+    h.answers = [];
+    h.job = {
+        name: x.name || 'cams',
+        dueIn: () => (x.due ? x.due(h) : (h.runs === 0 ? 0 : null)),
+        run: x.run ? (get) => { h.runs++; return x.run(get, h); } : (get) => {
+            h.runs++;
+            return get(x.path || JOB_PATH, x.opts || {}).then((r) => { h.answers.push(r); });
+        },
+    };
+    h.remove = h.up.addJob(h.job);
+    return h;
+}
+
+async function checkJobs(srv) {
+    const logsFrom = ALL_LOGS.length;
+    // without a job: scenarios 3-14 the same, step for step
+    const A = await rerun(srv, false);
+    const B = await rerun(srv, true);
+    const diff = [];
+    A.snap.forEach((t, i) => {
+        const u = B.snap[i] || [];
+        if (t.join('\n') !== u.join('\n')) {
+            let k = 0;
+            while (k < t.length && t[k] === u[k]) k++;
+            diff.push('uploader ' + i + ' at ' + k + ': ' + t[k] + ' / ' + u[k]);
+        }
+    });
+    ok(A.checks.length > 150 && A.checks.every((c) => c.indexOf('ok ') === 0) && JSON.stringify(A.checks) === JSON.stringify(B.checks),
+        '16 no job (one never due, one added and removed): scenarios 3-14 pass their ' + A.checks.length + ' checks as without addJob',
+        A.checks.concat(B.checks).filter((c) => c.indexOf('ok ') !== 0).slice(0, 3).join(' | '));
+    const pumped = A.snap.filter((t) => t[0] === 'pumped').length;
+    ok(A.snap.length > 40 && A.snap.length === B.snap.length && !diff.length && B.jobs.every((n) => n === 1) && pumped <= 2,
+        '16 no job: every state, wake, block and timer of the ' + (A.snap.length - pumped) + ' uploaders of scenarios 3-14 the same as without addJob (' + pumped +
+        ' driven in real time: the same states, blocks and end)', diff.slice(0, 3).join(' | '));
+
+    // the queue: segment, job, segment
+    let h = jobHarness(srv);
+    h.store.add({ seq: 0, quiet: true });
+    h.store.add({ seq: 1, quiet: true });
+    srv.once(JOB_PATH, reply(200, { ok: true, format: 1, on: true, sets: [], cc: {} }));
+    await started(h);
+    await run(h, 1000);
+    const order = srv.reqs.map((r) => (r.path === JOB_PATH ? 'job' : r.path === '/api/v1/segments' ? 'seg' : r.path)).join(',');
+    const ja = srv.reqs.find((r) => r.path === JOB_PATH) || { headers: {} };
+    ok(order === 'seg,job,seg' && h.runs === 1 && h.store.sent() === 2, '16 the queue with segments waiting: segment, job, segment (one request a step)', order);
+    ok(ja.method === 'GET' && ja.url === '/rx' + JOB_PATH && ja.headers.authorization === 'Bearer ' + KEY && /^cat-clusters\/0\.29\.0 node\//.test(ja.headers['user-agent']) &&
+        !ja.headers['if-none-match'] && !ja.headers['x-car-id'], '16 the job\'s GET: the prefix, the Bearer key, the User-Agent, no If-None-Match without an etag', JSON.stringify(ja.headers));
+    const a0 = h.answers[0] || {};
+    ok(a0.status === 200 && a0.json && a0.json.format === 1 && a0.body === null && a0.etag === null && a0.err === null && a0.retryAfter === null,
+        '16 get without max: 0.32.0\'s answer (its JSON; no body, no headers)', JSON.stringify(a0));
+    ok(h.up.view().state === 'idle' && h.clock.timers.length === 0, '16 the job done (not due again): idle, no timer', JSON.stringify([h.up.view().state, h.clock.timers.length]));
+    h.up.stop();
+
+    // before pairing: no job at all; paired: the job
+    srv.approved.clear();
+    srv.pending.clear();
+    srv.pairOpen = true;
+    h = jobHarness(srv, { h: { paired: false } });
+    writeJson(h.serverFile, { v: 1, host: HOST, port: srv.port, prefix: srv.prefix, key: KEY, paired: false, ip: null });
+    srv.once(JOB_PATH, reply(200, { ok: true }));
+    h.up.pageOpen(true);
+    await started(h);
+    await run(h, 30000);
+    const early = jobReqs(srv).length;
+    srv.approve();
+    await run(h, 15000);
+    ok(early === 0 && srv.count('/api/v1/ping') >= 1 && h.up.view().paired === true && jobReqs(srv).length === 1 && h.runs === 1,
+        '16 not paired: the job waits (pairing first); paired: it runs', JSON.stringify([early, srv.count('/api/v1/ping'), h.up.view().paired, jobReqs(srv).length]));
+    h.up.pageOpen(false);
+    h.up.stop();
+
+    // 404 none_yet with Retry-After: the job's, the segments go on; retryAfter in ms
+    h = jobHarness(srv);
+    srv.once(JOB_PATH, reply(404, { ok: false, error: 'none_yet', retry: 'later' }, { 'Retry-After': '3600' }));
+    await started(h);
+    const n404 = h.answers[0] || {};
+    h.store.add();
+    await run(h, 100);
+    ok(n404.status === 404 && n404.json && n404.json.error === 'none_yet' && n404.retryAfter === 3600000 && n404.err === null,
+        '16 404 none_yet with Retry-After 3600: the job gets its JSON and retryAfter 3 600 000 ms', JSON.stringify(n404));
+    ok(h.up._block === null && h.up._backoff === 0 && h.store.sent() === 1 && h.up.view().state === 'idle',
+        '16 404 none_yet: no block on the link: a segment goes at once', JSON.stringify([h.up._block, h.store.sent()]));
+    h.up.stop();
+
+    // 422 and 400: the job's too; 304 is fine (no backoff); with the etag asked
+    const outcome = async (label, fn, opts, expect) => {
+        const hx = jobHarness(srv, { opts });
+        srv.once(JOB_PATH, fn);
+        await started(hx);
+        const r = hx.answers[0] || {};
+        hx.store.add();
+        await run(hx, 100);
+        const b = hx.up._block;
+        const bad = [];
+        if (r.status !== expect.status) bad.push('status ' + r.status);
+        if ((b ? b.kind : null) !== expect.block) bad.push('block ' + (b && b.kind));
+        if (expect.sent !== undefined && hx.store.sent() !== expect.sent) bad.push('sent ' + hx.store.sent());
+        if (expect.paired !== undefined && hx.up.view().paired !== expect.paired) bad.push('paired ' + hx.up.view().paired);
+        if (expect.backoff !== undefined && hx.up._backoff !== expect.backoff) bad.push('backoff ' + hx.up._backoff);
+        ok(!bad.length, '16 a job\'s ' + label + ': ' + (expect.block ? 'block ' + expect.block : 'no block') + (expect.sent ? ', a segment goes at once' : ''), bad.join(', '));
+        hx.up.stop();
+        return { h: hx, r };
+    };
+    const r304 = await outcome('304 (If-None-Match sent)', (s, rq, res) => { s.inm = rq.headers['if-none-match']; res.writeHead(304, { ETag: '"7-0123abcd"' }); res.end(); },
+        { etag: '"7-0123abcd"' }, { status: 304, block: null, sent: 1, backoff: 0 });
+    ok(srv.inm === '"7-0123abcd"' && r304.r.err === null, '16 304: If-None-Match carried the etag; no error', String(srv.inm));
+    await outcome('422 format_unsupported', reply(422, { ok: false, error: 'format_unsupported', retry: 'later' }, { 'Retry-After': '86400' }), {}, { status: 422, block: null, sent: 1 });
+    await outcome('400 bad_set', reply(400, { ok: false, error: 'bad_set', retry: 'never' }), {}, { status: 400, block: null, sent: 1 });
+    await outcome('404 (no JSON: an old receiver\'s proxy)', reply(404, 'Not Found'), {}, { status: 404, block: null, sent: 1 });
+    await outcome('401', reply(401, { ok: false, error: 'bad_token', retry: 'later' }, { 'Retry-After': '1800' }), {}, { status: 401, block: 'refused', sent: 0 });
+    await outcome('503', reply(503, { ok: false, error: 'busy', retry: 'backoff' }), {}, { status: 503, block: 'retry', sent: 0, backoff: L.BACKOFF_MIN_MS });
+    await outcome('403 pending', reply(403, { ok: false, error: 'pending', retry: 'later' }), {}, { status: 403, block: null, paired: false });
+
+    // the raw mode: a body up to max as a Buffer, the headers as text
+    const pack = crypto.randomBytes(3000);
+    const long = 'x'.repeat(101);
+    h = jobHarness(srv, { path: PACK_PATH, opts: { max: 4000, deadlineMs: 180000 } });
+    srv.once(PACK_PATH, reply(200, pack, { 'Content-Type': 'application/gzip', ETag: '"7-0123abcd"', 'X-Sha256': sha256hex(pack), 'X-Cams-Serial': '7', 'X-Cams-Count': '1234' }));
+    await started(h);
+    let r = h.answers[0] || {};
+    ok(r.status === 200 && Buffer.isBuffer(r.body) && r.body.equals(pack) && r.json === null && r.etag === '"7-0123abcd"' && r.sha === sha256hex(pack) && r.serial === '7' &&
+        r.count === '1234' && r.len === '3000' && r.err === null && h.up._block === null, '16 raw: the body as it came (Buffer), ETag, X-Sha256, X-Cams-Serial, X-Cams-Count, Content-Length as text',
+        JSON.stringify(Object.assign({}, r, { body: r.body ? r.body.length : null })));
+    h.up.stop();
+    // a content-length over max: cut before the body (the server holds the body back; the answer came first)
+    let bodySent = null;
+    h = jobHarness(srv, { path: PACK_PATH, opts: { max: 2 * MIB, deadlineMs: 180000 } });
+    srv.once(PACK_PATH, (s, rq, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': 3 * MIB, ETag: '"8-0123abcd"', 'X-Cams-Serial': '8', 'X-Sha256': long });
+        res.flushHeaders();
+        res.on('error', () => {});
+        bodySent = false;
+        setTimeout(() => { try { bodySent = true; res.end(crypto.randomBytes(3 * MIB)); } catch (e) { /* cut */ } }, 300);
+    });
+    await started(h);
+    r = h.answers[0] || {};
+    ok(r.status === 200 && r.err && r.err.code === 'EMSGSIZE' && r.body === null && r.len === String(3 * MIB) && r.etag === '"8-0123abcd"' && r.serial === '8' && r.sha === null &&
+        bodySent === false,
+        '16 raw: Content-Length over max -> cut before the body (EMSGSIZE), the headers still there; a header over 100 characters is none',
+        JSON.stringify([r.status, r.err, r.len, r.etag, bodySent]));
+    ok(h.up._block === null && h.up._backoff === 0, '16 raw: EMSGSIZE is the job\'s, no block, no backoff', JSON.stringify(h.up._block));
+    h.up.stop();
+    await sleep(350);
+    // a body that grows over max without a Content-Length (chunked): cut too
+    h = jobHarness(srv, { path: PACK_PATH, opts: { max: 4000 } });
+    srv.once(PACK_PATH, (s, rq, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/gzip' });
+        res.on('error', () => {});
+        res.write(crypto.randomBytes(3000));
+        setTimeout(() => { try { res.end(crypto.randomBytes(3000)); } catch (e) { /* cut */ } }, 20);
+    });
+    await started(h);
+    r = h.answers[0] || {};
+    ok(r.err && r.err.code === 'EMSGSIZE' && r.body === null && r.len === null, '16 raw: a chunked body over max -> EMSGSIZE', JSON.stringify(Object.assign({}, r, { body: r.body && r.body.length })));
+    h.up.stop();
+    // an error's JSON in the raw mode
+    h = jobHarness(srv, { path: PACK_PATH, opts: { max: 2 * MIB } });
+    srv.once(PACK_PATH, reply(404, { ok: false, error: 'none_yet', retry: 'later' }, { 'Retry-After': '3600' }));
+    await started(h);
+    r = h.answers[0] || {};
+    ok(r.status === 404 && r.json && r.json.error === 'none_yet' && Buffer.isBuffer(r.body) && r.retryAfter === 3600000, '16 raw: an error\'s JSON is read', JSON.stringify(r.json));
+    h.up.stop();
+    // the job's own deadline: not cut at 60 s, cut at 180 s (then the backoff: no answer)
+    let held = null;
+    h = jobHarness(srv, { path: PACK_PATH, opts: { max: 2 * MIB, deadlineMs: 180000 } });
+    srv.once(PACK_PATH, (s, rq, res) => { held = res; });
+    h.up.start();
+    await waitFor(() => h.up._ready);
+    await run(h, 0, 300);
+    await run(h, 61000, 300);
+    const at61 = h.up._busy && h.answers.length === 0;
+    await run(h, 120000, 300);
+    r = h.answers[0] || {};
+    ok(at61 && r.err && r.err.code === 'ETIMEDOUT' && h.up._block && h.up._block.kind === 'retry', '16 raw: the job\'s own deadline (180 s): open at 61 s, cut at 180 s; no answer -> the backoff',
+        JSON.stringify([at61, r.err, h.up._block && h.up._block.kind]));
+    h.up.stop();
+    if (held) { try { held.destroy(); } catch (e) { /* gone */ } }
+
+    // one get a run; a run that never asks: one step in 5 s at most, no request
+    let second = null;
+    h = jobHarness(srv, { run: (get) => get(JOB_PATH).then(() => get(JOB_PATH)).then((x) => { second = x; }) });
+    srv.once(JOB_PATH, reply(200, { ok: true }));
+    await started(h);
+    ok(second && second.status === 0 && second.err && second.err.code === 'EBUSY' && jobReqs(srv).length === 1, '16 one get a run: the second answers EBUSY, no request', JSON.stringify(second));
+    h.up.stop();
+    h = jobHarness(srv, { due: () => 0, run: () => Promise.resolve() });
+    await started(h);
+    await run(h, 60000);
+    ok(h.runs >= 1 && h.runs <= 13 && srv.reqs.length === 0, '16 a job that never asks (always due): at most one step in 5 s (' + h.runs + ' in 60 s), no request', String(h.runs));
+    h.up.stop();
+    h = jobHarness(srv, { due: () => 0, run: () => Promise.reject(new Error('job boom ' + KEY)) });
+    await started(h);
+    await run(h, 60000);
+    ok(h.runs >= 1 && h.runs <= 13 && srv.reqs.length === 0 && h.logs.some((l) => /^warn rec up: job cams: Error at [\w.]+\.js:\d+$/.test(l)),
+        '16 a job whose run fails: the same pace, a line with its kind and place', h.logs.filter((l) => /job/.test(l)).join(' | '));
+    h.up.stop();
+
+    // the loop wakes for a job's time: due in 5 h, nothing else to do
+    const t5 = { at: 0 };
+    h = jobHarness(srv, { due: (hh) => (hh.runs ? null : t5.at - hh.clock.mono) });
+    t5.at = h.clock.mono + 5 * 3600000;
+    srv.once(JOB_PATH, reply(200, { ok: true }));
+    await started(h);
+    const armed = h.clock.timers.length === 1 && h.clock.timers[0].at - h.clock.mono === 3600000;
+    await run(h, 5 * 3600000 - 1000);
+    const before5h = jobReqs(srv).length;
+    await run(h, 2000);
+    ok(armed && before5h === 0 && jobReqs(srv).length === 1 && h.runs === 1 && h.clock.timers.length === 0,
+        '16 a job due in 5 h, nothing else to do: woken hourly, the GET at 5 h, then idle', JSON.stringify([armed, before5h, jobReqs(srv).length, h.clock.timers.length]));
+    h.up.stop();
+
+    // nudge(): a job's time changed; addJob refuses what is not a job; the removal works
+    const flag = { due: false };
+    h = jobHarness(srv, { due: () => (flag.due && h.runs === 0 ? 0 : null) });
+    srv.once(JOB_PATH, reply(200, { ok: true }));
+    await started(h);
+    const idle0 = h.clock.timers.length === 0 && jobReqs(srv).length === 0;
+    flag.due = true;
+    h.up.nudge();
+    await run(h, 0);
+    ok(idle0 && jobReqs(srv).length === 1, '16 nudge(): a job due now runs at once (idle before)', JSON.stringify([idle0, jobReqs(srv).length]));
+    const before = h.up._jobs.length;
+    const bad = [null, 5, {}, { name: 'X', dueIn: () => 0, run: () => Promise.resolve() }, { name: 'cams', dueIn: 5, run: () => null }, { name: 'a', dueIn: () => 0, run: () => null }];
+    const rms = bad.map((j) => h.up.addJob(j));
+    h.remove();
+    ok(rms.every((f) => typeof f === 'function') && h.up._jobs.length === before - 1 && before === 1, '16 addJob: not a job -> not taken; the removal takes it off', JSON.stringify([before, h.up._jobs.length]));
+    h.up.stop();
+
+    // never throws: a dueIn that throws (a line, no job), a run that throws at once
+    h = jobHarness(srv, { due: () => { throw new Error('due boom'); } });
+    await started(h);
+    await run(h, 30000);
+    ok(srv.reqs.length === 0 && h.clock.timers.length === 0 && h.logs.some((l) => /^warn rec up: job cams: Error at [\w.]+\.js:\d+$/.test(l)), '16 a dueIn that throws: never due, logged by kind and place');
+    h.up.stop();
+    h = jobHarness(srv, { due: (hh) => (hh.runs < 2 ? 0 : null), run: () => { throw new Error('sync boom'); } });
+    await started(h);
+    await run(h, 30000);
+    ok(h.runs === 2 && srv.reqs.length === 0 && typeof h.up.view().state === 'string', '16 a run that throws at once: caught, the loop goes on');
+    h.up.stop();
+
+    const mine = ALL_LOGS.slice(logsFrom);
+    const leak = mine.filter((l) => l.indexOf(KEY) >= 0 || /Bearer|authorization/i.test(l) || l.indexOf(HOST) >= 0 || /\b127\.0\.0\.1\b/.test(l));
+    ok(!leak.length, '16 privacy: the jobs\' ' + mine.length + ' log lines: no key, header, host or address', leak.slice(0, 2).join(' | '));
+}
+
 /* ---------------- main ---------------- */
 
 async function main() {
@@ -1524,6 +1856,7 @@ async function main() {
             await checkAppLog(srv);
             await checkIdleAndThrows(srv);
             checkPrivacy();
+            await checkJobs(srv);
         }
         await sleep(50);
         ok(!problems.length, 'no uncaught exception or unhandled rejection', problems.slice(0, 3).join(' | '));

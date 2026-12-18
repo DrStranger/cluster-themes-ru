@@ -75,6 +75,13 @@
  *      a ninth pushes the first out (one log line a trip); 0-60mph never. rec_format cleanMeta: a good run as it is,
  *      every bad field dropped with a 'meta' / 'runs' warning, not a list [] and the warning, none [] and no warning,
  *      more than 8 the first 8; no prototype touched. RUN frozen, the rules runs.js times by.
+ *  34. (0.33.0) The link made outside (TripRecorder.uplink, then opts.store + opts.uplink, as main.js makes it) = the link
+ *      the recorder makes itself, over a whole day (start, a trip, «Отправить сейчас», the page, setHost, a sleep, a
+ *      second trip, forget, reconnect, the exit): the uploader's arguments but functions, carId() and tripOpen() at each
+ *      step, the uploader's calls, the segments, the view; one uploader made, not two; uplink() never throws.
+ *  35. (0.33.0) The cameras' GPS watch breaker (<data>/.cams-poswatch, shared/position.js): of this version, Positioning
+ *      and GPSData not watched (one line); another version's or none: watched; recording off and on removes it when it
+ *      was why (K-4), never when the recorder's own was; recording off at the start: the file untouched.
  * Node 8 or later: ES2017 and Node 8 APIs only (it is meant to run under node:8.16.2 too). Data in a temporary folder.
  */
 const fs = require('fs');
@@ -3145,6 +3152,185 @@ async function checkRuns() {
     }
 }
 
+/* ---------------- 34. the link made outside = the link made inside (0.33.0) ---------------- */
+
+/**
+ * One day of the recorder, made A: as before (Uploader: FakeUp, the recorder makes the link) or B: as main.js makes it
+ * now (TripRecorder.uplink, then opts.store + opts.uplink). -> { snaps, made, X, link }: what the uploader was given
+ * and asked, carId() and tripOpen(), the segments and the view at each step.
+ */
+async function linkDay(viaLink) {
+    const made = [];
+    class CountUp extends FakeUp { constructor(o) { super(o); made.push(this); } }
+    const dataDir = path.join(TMP, 'never');
+    const log = quietLog();
+    const store = fakeStore();
+    store.car = null;                                  // no car id before the store's start
+    const holder = {};
+    let link = null;
+    const extra = { log };
+    if (viaLink) {
+        link = TripRecorder.uplink({ dataDir, spec: { version: '0.29.0', config: { recorder: {} } }, log, Uploader: CountUp, store, tripOpen: () => !!(holder.rec && holder.rec.trip) });
+        extra.uplink = link.up;
+    }
+    const X = await mkRec({ dataDir, store: viaLink ? link.store : store, Uploader: CountUp, extra, start: false });
+    holder.rec = X.rec;
+    const snaps = [];
+    const snap = (label) => {
+        const up = X.rec.up, o = up ? up.o : {};
+        const args = {};
+        Object.keys(o).sort().forEach((k) => {
+            const v = o[k];
+            args[k] = typeof v === 'function' ? 'function' : v === X.rec.store ? 'the store' : v === X.rec.log ? 'the log' : v;
+        });
+        snaps.push(label + ' ' + JSON.stringify({ args, carId: o.carId ? o.carId() : 'none', tripOpen: o.tripOpen ? o.tripOpen() : 'none', calls: up ? up.calls.slice() : null,
+            segs: X.store.added.map((s) => [s.meta, s.body]), view: X.rec.view() }));
+    };
+    snap('made');
+    X.rec.start();
+    await settle(12);
+    for (let i = 0; i < 2000 && RecSignals.NEW.some((w) => X.rec.sig.newState[w[0]] === 'waiting' || X.rec.sig.newState[w[0]] === 'pending'); i++) await settle(1);
+    snap('started');
+    store.car = 'car-abc123';
+    snap('the store has its car id');
+    X.drive(65000, 50);
+    snap('a trip, one segment closed');
+    X.rec.sendNow();
+    snap('«Отправить сейчас»');
+    X.rec.pageOpen(true);
+    snap('the page open');
+    X.rec.pageOpen(false);
+    snap('the page closed');
+    await X.rec.setHost('rec.example.org');
+    await settle(4);
+    snap('setHost');
+    X.c.sleep(300000);
+    X.c.go(1000);
+    await settle(4);
+    snap('a sleep (the trip ends, onWake)');
+    X.drive(8000, 30);
+    snap('a second trip');
+    await X.rec.forget();
+    await settle(4);
+    snap('forget');
+    await X.rec.reconnect();
+    await settle(4);
+    snap('reconnect');
+    X.rec.stop();
+    snap('the exit');
+    return { snaps, made, X, link };
+}
+
+async function checkLinkOutside() {
+    const A = await linkDay(false);
+    const B = await linkDay(true);
+    const first = A.snaps.findIndex((s, i) => s !== B.snaps[i]);
+    ok(A.made.length === 1 && B.made.length === 1 && B.X.rec.up === B.link.up && B.X.rec.store === B.link.store && A.X.rec.up === A.made[0],
+        '34 the link from TripRecorder.uplink: the recorder takes opts.store with opts.uplink (one uploader made, not a second)',
+        JSON.stringify([A.made.length, B.made.length, B.X.rec.up === B.link.up]));
+    ok(A.snaps.length === 13 && first < 0 && B.snaps.length === A.snaps.length,
+        '34 the link made outside = made inside, a whole day (start, a trip, «Отправить сейчас», the page, setHost, a sleep, a second trip, forget, reconnect, the exit): ' +
+        'the uploader\'s arguments (but functions), carId() and tripOpen() at each step, its calls, the segments, the view',
+        first < 0 ? '' : A.snaps[first].slice(0, 300) + ' /// ' + String(B.snaps[first]).slice(0, 300));
+    const day = A.snaps.map((s) => JSON.parse(s.slice(s.indexOf(' {') + 1)));
+    ok(day[0].carId === null && day[2].carId === 'car-abc123' && day[3].tripOpen === true && day[1].tripOpen === false && day[8].tripOpen === false &&
+        day[3].segs.length >= 1 && day[12].calls.indexOf('stop') >= 0 && ['kick', 'pageOpen true', 'setHost', 'onWake', 'forget', 'reconnect'].every((c) => day[12].calls.indexOf(c) >= 0) &&
+        JSON.stringify(Object.keys(day[0].args)) === JSON.stringify(['carId', 'config', 'dataDir', 'log', 'store', 'tripOpen', 'version']) && day[0].args.store === 'the store' && day[0].args.log === 'the log',
+        '34 ... and the day did what it says: the car id once the store has it, a trip open while driving (not after the sleep), every call made; the arguments: store, carId, dataDir, log, version, config, tripOpen',
+        JSON.stringify([day[0].carId, day[2].carId, day[3].tripOpen, day[8].tripOpen, day[12].calls, Object.keys(day[0].args)]));
+    // uplink() itself: never throws, no uploader without a data folder, a throwing uploader logged
+    const lg = quietLog();
+    class Boom { constructor() { throw new Error('boom'); } }
+    const a = TripRecorder.uplink(null), b = TripRecorder.uplink({ Uploader: FakeUp, spec: { version: '0.33.0' } }), c = TripRecorder.uplink({ dataDir: path.join(TMP, 'never'), Uploader: Boom, log: lg });
+    ok(a.store && a.up === null && b.store && b.up === null && c.store && c.up === null && lg.lines.filter((l) => l === 'rec: uploader: boom').length === 1,
+        '34 uplink(): never throws; no data folder -> no uploader; an uploader that throws -> none, one line', lg.lines.join(' | '));
+}
+
+/* ---------------- 35. the cameras' GPS watch breaker (0.33.0) ---------------- */
+
+async function checkCamsBreaker() {
+    const V = '0.29.0';                                      // mkRec's app version
+    const LINE = /^rec: the cameras' GPS watch hung in the last run: Positioning and GPSData are not watched this time$/;
+    const AGAIN = /^rec: the GPS watches are tried again at the next start$/;
+    const setUp = (cams, own) => {
+        const d = newDir();
+        fs.mkdirSync(path.join(d, 'rec'));
+        if (cams !== null) fs.writeFileSync(path.join(d, '.cams-poswatch'), cams);
+        if (own !== null) fs.writeFileSync(path.join(d, 'rec', '.newwatch'), own);
+        return { d, cams: path.join(d, '.cams-poswatch'), own: path.join(d, 'rec', '.newwatch') };
+    };
+    const watched = (X) => X.S.watched.indexOf(IF.POS) >= 0 || X.S.watched.indexOf(IF.GPS) >= 0;
+    {
+        // this version's: not watched, one line; the file stays
+        const f = setUp(V, null);
+        const X = await mkRec({ dataDir: f.d, store: fakeStore(path.join(f.d, 'rec')) });
+        X.drive(5000, 50);
+        await settle(20);
+        const v = X.rec.view();
+        ok(!watched(X) && v.watch === 'skipped' && v.gps === 'none' && X.log.lines.filter((l) => LINE.test(l)).length === 1 && fs.readFileSync(f.cams, 'utf8') === V &&
+            !fs.existsSync(f.own), '35 <data>/.cams-poswatch of this version: Positioning and GPSData not watched, watch skipped, gps none, one line; the file stays',
+            JSON.stringify([watched(X), v.watch, v.gps, X.log.lines.filter((l) => /cameras/.test(l))]));
+        // K-4: recording off and on removes it (one line), not watched in this run
+        X.settings.set('recOn', false);
+        X.settings.set('recOn', true);
+        await settle(20);
+        ok(!fs.existsSync(f.cams) && X.log.lines.filter((l) => AGAIN.test(l)).length === 1 && !watched(X) && X.rec.view().watch === 'skipped',
+            '35 K-4: skipped for the cameras\' breaker, recording off and on removes it (one line: tried again at the next start), this run still without them',
+            JSON.stringify([fs.existsSync(f.cams), X.log.lines.filter((l) => AGAIN.test(l)).length]));
+        X.rec.stop();
+        const Y = await mkRec({ dataDir: f.d, store: fakeStore(path.join(f.d, 'rec')) });
+        ok(watched(Y) && Y.rec.view().watch === null && !Y.log.lines.some((l) => LINE.test(l)), '35 ... the start after: watched as usual');
+        Y.rec.stop();
+    }
+    {
+        // another version's: watched, the file left for the cameras (any version is theirs to remove)
+        const f = setUp('0.28.9', null);
+        const X = await mkRec({ dataDir: f.d, store: fakeStore(path.join(f.d, 'rec')) });
+        ok(watched(X) && X.rec.view().watch === null && fs.readFileSync(f.cams, 'utf8') === '0.28.9' && !X.log.lines.some((l) => /cameras/.test(l)),
+            '35 the cameras\' breaker of another version: watched, the file left as it is, no line');
+        X.rec.stop();
+    }
+    {
+        // none: as before
+        const f = setUp(null, null);
+        const X = await mkRec({ dataDir: f.d, store: fakeStore(path.join(f.d, 'rec')) });
+        ok(watched(X) && X.rec.view().watch === null && !X.log.lines.some((l) => /cameras|hung in the last run/.test(l)), '35 no breaker: watched, as before');
+        X.rec.stop();
+    }
+    {
+        // the recorder's own breaker there too: its own rules; the toggle removes its own, never the cameras'
+        const f = setUp(V, V);
+        const X = await mkRec({ dataDir: f.d, store: fakeStore(path.join(f.d, 'rec')) });
+        const lines0 = X.log.lines.slice();
+        X.settings.set('recOn', false);
+        X.settings.set('recOn', true);
+        await settle(20);
+        ok(!watched(X) && lines0.filter((l) => /GPS watches hung in the last run/.test(l)).length === 1 && !lines0.some((l) => LINE.test(l)) && !fs.existsSync(f.own) &&
+            fs.readFileSync(f.cams, 'utf8') === V && X.log.lines.filter((l) => AGAIN.test(l)).length === 1,
+            '35 skipped for the recorder\'s own breaker: its line, not the cameras\'; recording off and on removes its own, the cameras\' stays',
+            JSON.stringify([fs.existsSync(f.own), fs.existsSync(f.cams), X.log.lines.filter((l) => AGAIN.test(l) || LINE.test(l))]));
+        X.rec.stop();
+    }
+    {
+        // the recorder's own of another version (removed) and the cameras' of this one: skipped for the cameras'
+        const f = setUp(V, '0.28.9');
+        const X = await mkRec({ dataDir: f.d, store: fakeStore(path.join(f.d, 'rec')) });
+        ok(!watched(X) && !fs.existsSync(f.own) && fs.readFileSync(f.cams, 'utf8') === V && X.log.lines.filter((l) => LINE.test(l)).length === 1 && X.rec.view().watch === 'skipped',
+            '35 the recorder\'s own breaker of another version (removed) with the cameras\' of this one: not watched, the cameras\' line');
+        X.rec.stop();
+    }
+    {
+        // recording off at the start with the cameras' breaker: nothing watched anyway, the file untouched until a toggle
+        const f = setUp(V, null);
+        const X = await mkRec({ values: { recOn: false }, dataDir: f.d, store: fakeStore(path.join(f.d, 'rec')) });
+        X.c.go(60000);
+        await settle(20);
+        ok(!watched(X) && fs.readFileSync(f.cams, 'utf8') === V && X.log.lines.filter((l) => LINE.test(l)).length === 1,
+            '35 recording off at the start: nothing watched, the cameras\' file untouched (read, one line)');
+        X.rec.stop();
+    }
+}
+
 /* ---------------- 15. timing ---------------- */
 
 function timing() {
@@ -3208,6 +3394,8 @@ async function main() {
         await checkBeat();
         await checkCarClock();
         await checkRuns();
+        await checkLinkOutside();
+        await checkCamsBreaker();
         checkNode8();
         timing();
         await timingRec();

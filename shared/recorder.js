@@ -4,7 +4,9 @@
  * (rec_signals.js), 60 s to a segment (rec_format.js), segments queued on the flash (rec_store.js) and sent to the
  * owner's server by the uploader (rec_upload.js, given to the constructor).
  *
- *   const rec = new TripRecorder({ hub, settings, log, dataDir, spec, Uploader, clock });   // never throws, touches no disk
+ *   const link = TripRecorder.uplink({ dataDir, spec, log, Uploader, tripOpen });   // { store, up }: never throws, no disk
+ *   const rec = new TripRecorder({ hub, settings, log, dataDir, spec, Uploader, clock, store: link.store, uplink: link.up });
+ *                                           // never throws, touches no disk (without store + uplink: made as uplink() does)
  *   en.hud.recHooks = rec.hooks();          // { want(id), put(id, v), poll(poller) }: hud.js _startDme
  *   rec.start();                            // after the engines' start
  *   process.on('exit', () => rec.stop());   // the open segment, written synchronously
@@ -45,6 +47,13 @@
  * the app restarts): they are not watched in that run (view().watch 'skipped', gps 'none'); turning recording off or
  * on then removes it (tried again at the next start), as does another app version. A watch queued and not settled
  * after 30 s: view().watch 'hung' (the developer line says what waits).
+ * The cameras' breaker (0.33.0, shared/position.js: <data>/.cams-poswatch, the same kind of file for the same two
+ * interfaces): when the recorder's own is not there and that one has this version, they are not watched either (a hang
+ * of theirs must not come back through the recorder); turning recording off or on then removes it too.
+ *
+ * The link (0.33.0): TripRecorder.uplink(opts) makes the store and the uploader with exactly the arguments the recorder
+ * always gave them; main.js makes them so, hands them to the recorder (opts.store + opts.uplink) and to the cameras.
+ * Without both the recorder makes them the same way itself.
  *
  * Runs (0.31.0): the process's run timer (shared/runs.js) hands every finished 0-100 and 80-120 to addRun (main.js);
  * while recording is on and a trip is open each is kept (only rec_format RUN.KINDS, only its meta fields) for the next
@@ -90,6 +99,7 @@ const COLS = F.LEAD_COLS.length + F.COLUMNS.length;
 const UP_STATES = ['none', 'noserver', 'offline', 'hotspot', 'notrouted', 'clock', 'dns', 'tls', 'pairing', 'refused', 'sending', 'idle', 'retry', 'full'];
 const HOST_WHY = ['latin', 'format', 'https', 'none'];
 const NEW_MARK = '.newwatch';     // the GPS watch breaker in data/rec (see the top)
+const CAMS_MARK = '.cams-poswatch';   // the cameras' GPS watch breaker in data/ (shared/position.js)
 /** The recorder's own pace of each engine-unit value (rec_format COLUMNS: uds / pace); 0: it never asks. */
 const PACE = {};
 F.COLUMNS.forEach((c) => { if (c.uds && c.uds !== 'boost') PACE[c.uds] = c.pace > 0 ? c.pace : 0; });
@@ -114,11 +124,47 @@ function readBootId() {
 
 class TripRecorder {
     /**
+     * The link (0.33.0): the store (data/rec) and the uploader, made with exactly the arguments the recorder gives them
+     * (opts as the constructor's: dataDir, spec, log, Uploader, fs, store; tripOpen: () -> bool, whether the recorder's
+     * trip is open). -> { store, up } (up null without an Uploader, a data folder, or when its constructor threw; store
+     * null only when it could not be made). Never throws; touches no disk.
+     */
+    static uplink(opts) {
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const log = o.log && typeof o.log === 'object' ? o.log : null;
+        const err = typeof o.err === 'function' ? o.err : (kind, e) => {
+            try {
+                const what = e && e.code ? e.code : e && e.message ? String(e.message).split('\n')[0].slice(0, 160) : String(e).slice(0, 160);
+                if (log && typeof log.warn === 'function') log.warn('rec: ' + kind + ': ' + what);
+            } catch (x) { /* the log never stops it */ }
+        };
+        const out = { store: null, up: null };
+        try {
+            const dataDir = typeof o.dataDir === 'string' && o.dataDir ? o.dataDir : null;
+            const diskOk = !!o.store || dataDir !== null;
+            const spec = o.spec && typeof o.spec === 'object' ? o.spec : {};
+            const version = typeof spec.version === 'string' && /^[0-9A-Za-z.+-]{1,32}$/.test(spec.version) ? spec.version : '0';
+            const cfg = (spec.config && spec.config.recorder) || {};
+            const cap = intIn(cfg.capBytes, RecStore.MIN_CAP, 1e10) || RecStore.DEFAULT_CAP;
+            const store = o.store || new RecStore({ dataDir: dataDir || '.', capBytes: cap, version, log, fs: o.fs });
+            out.store = store;
+            // no data folder: nothing is ever written, so nothing to send either (server.json would land in the cwd)
+            if (typeof o.Uploader === 'function' && diskOk) {
+                try {
+                    out.up = new o.Uploader({ store, carId: () => (store && store.car) || null, dataDir, log, version, config: cfg, tripOpen: o.tripOpen });
+                } catch (e) { out.up = null; err('uploader', e); }
+            }
+        } catch (e) { err('uplink', e); }
+        return out;
+    }
+
+    /**
      * opts: hub (shared/signal_hub.js), settings (the kit's store: recOn, autoStart), log (tagged '[rec]'),
      * dataDir (the app's data folder), spec (app.json: version, config.recorder { capBytes, segmentMs, idleEndMs }),
      * Uploader (require('./rec_upload') or null), clock (shared/car_clock.js: tz_min; null or none: tz_min null). Tests only: now, mono, setTimeout, clearTimeout, uptime() (s | null),
-     * bootId (text or a function), random(bytes) -> hex, fs, store (a RecStore-like object). Never throws; touches no
-     * disk; its hub.watch calls are made here, at once.
+     * bootId (text or a function), random(bytes) -> hex, fs, store (a RecStore-like object). store + uplink (0.33.0):
+     * the link TripRecorder.uplink() made (main.js); uplink alone is not taken. Never throws; touches no disk; its
+     * hub.watch calls are made here, at once.
      */
     constructor(opts) {
         this.broken = false;
@@ -144,7 +190,6 @@ class TripRecorder {
         const cfg = (spec.config && spec.config.recorder) || {};
         this.segmentMs = intIn(cfg.segmentMs, 5000, 600000) || SEGMENT_MS;
         this.idleEndMs = intIn(cfg.idleEndMs, 10000, 3600000) || IDLE_END_MS;
-        const cap = intIn(cfg.capBytes, RecStore.MIN_CAP, 1e10) || RecStore.DEFAULT_CAP;
         this.now = typeof o.now === 'function' ? o.now : Date.now;
         this.mono = typeof o.mono === 'function' ? o.mono : hrMono;
         this.setTimeout = typeof o.setTimeout === 'function' ? o.setTimeout : setTimeout;
@@ -153,7 +198,12 @@ class TripRecorder {
         this.bootIdFn = typeof o.bootId === 'function' ? o.bootId : typeof o.bootId === 'string' ? () => o.bootId : readBootId;
         this.random = typeof o.random === 'function' ? o.random : (n) => crypto.randomBytes(n).toString('hex');
         this.fs = o.fs || fs;
-        this.store = o.store || new RecStore({ dataDir: this.dataDir || '.', capBytes: cap, version: this.version, log: this.log, fs: o.fs });
+        // the link: main.js's (opts.store with opts.uplink), else made here as TripRecorder.uplink makes it
+        const link = o.uplink && o.store ? { store: o.store, up: o.uplink }
+            : TripRecorder.uplink({ dataDir: this.dataDir, spec, log: this.log, fs: o.fs, store: o.store, Uploader: o.Uploader, tripOpen: () => !!this.trip,
+                err: (kind, e) => this._err(kind, e) });
+        if (!link.store) throw new Error('no store');
+        this.store = link.store;
         this.on = this._recOn();
         this.boot = '';
         this.trip = null;                 // { id, seq, startMono, startUtc, offSince, segs }
@@ -174,6 +224,7 @@ class TripRecorder {
         this.cpu = { at: -Infinity, n: 0, us: 0, maxUs: 0, segN: 0, segUs: 0 };
         this.gpsWas = null;
         this.newSkipped = false;          // the breaker: Positioning and GPSData not watched this run
+        this.camsSkip = false;            // ... because of the cameras' breaker (<data>/.cams-poswatch)
         this.sig = new RecSignals({
             hub: this.hub, log: this.log, mono: this.mono, now: this.now, active: () => this.on,
             err: (kind, e) => this._err(kind, e), setTimeout: this.setTimeout, clearTimeout: this.clearTimeout,
@@ -188,15 +239,9 @@ class TripRecorder {
             },
             poll: (p) => { this.poller = p && typeof p === 'object' ? p : null; },
         });
-        this.up = null;
-        // no data folder: nothing is ever written, so nothing to send either (server.json would land in the cwd)
-        if (typeof o.Uploader === 'function' && this.diskOk) {
-            try {
-                this.up = new o.Uploader({ store: this.store, carId: () => this.carId, dataDir: this.dataDir, log: this.log, version: this.version,
-                    config: cfg, tripOpen: () => !!this.trip });
-            } catch (e) { this.up = null; this._err('uploader', e); }
-            try { if (this.up && typeof this.up.onChange === 'function') this.up.onChange(() => this._changed()); } catch (e) { this._err('uploader onChange', e); }
-        }
+        // the link's uploader (none without a data folder: server.json would land in the cwd)
+        this.up = link.up || null;
+        try { if (this.up && typeof this.up.onChange === 'function') this.up.onChange(() => this._changed()); } catch (e) { this._err('uploader onChange', e); }
         try {
             if (this.settings && typeof this.settings.onChange === 'function') {
                 this.settings.onChange((key) => {
@@ -389,6 +434,10 @@ class TripRecorder {
         this._say('info', 'rec: ' + (on ? 'on' : 'off'));
         // the owner's toggle clears the breaker of the last run: the GPS interfaces are tried again at the next start
         if (this.newSkipped && this._mark(false)) this._say('info', 'rec: the GPS watches are tried again at the next start');
+        // ... and the cameras' one, when that was why (else the recorder's GPS would stay off for the whole version)
+        if (this.newSkipped && this.camsSkip) {
+            try { this.fs.unlinkSync(path.join(this.dataDir, CAMS_MARK)); this._say('info', 'rec: the GPS watches are tried again at the next start'); } catch (e) { /* gone */ }
+        }
         if (on) { this._startStore(); this._goOn(true); } else this._goOff();
         this._changed();
     }
@@ -469,17 +518,36 @@ class TripRecorder {
         return d ? path.join(d, NEW_MARK) : null;
     }
 
-    /** At start: the breaker from the last run, if it is this version's (another version's is removed). */
+    /**
+     * At start: the breaker from the last run, if it is this version's (another version's is removed). Without one of
+     * this version, the cameras' (<data>/.cams-poswatch, shared/position.js) of this version skips them too (another
+     * version's is the cameras' to remove).
+     */
     _readMark() {
         const f = this._markFile();
         if (!f) return;
         let v = null;
-        try { v = String(this.fs.readFileSync(f, 'utf8')).trim(); } catch (e) { return; }      // none: the usual case
+        try { v = String(this.fs.readFileSync(f, 'utf8')).trim(); } catch (e) { this._readCamsMark(); return; }      // none: the usual case
         if (v === this.version) {
             this.newSkipped = true;
             this.sig.skipNew = true;
             this._say('warn', 'rec: the GPS watches hung in the last run: Positioning and GPSData are not watched this time');
-        } else this._mark(false);
+        } else {
+            this._mark(false);
+            this._readCamsMark();
+        }
+    }
+
+    /** The cameras' breaker of this version: Positioning and GPSData not watched in this run (never written here; recording off and on removes it). */
+    _readCamsMark() {
+        if (!this.dataDir) return;
+        let v = null;
+        try { v = String(this.fs.readFileSync(path.join(this.dataDir, CAMS_MARK), 'utf8')).trim(); } catch (e) { return; }      // none: the usual case
+        if (v !== this.version) return;
+        this.newSkipped = true;
+        this.camsSkip = true;
+        this.sig.skipNew = true;
+        this._say('warn', 'rec: the cameras\' GPS watch hung in the last run: Positioning and GPSData are not watched this time');
     }
 
     /**
