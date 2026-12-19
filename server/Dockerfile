@@ -17,7 +17,7 @@ FROM ${NODE_IMAGE} AS web
 WORKDIR /web
 COPY server/web/package.json server/web/package-lock.json ./
 RUN npm ci --no-audit --no-fund --loglevel=error
-COPY server/web/index.html server/web/vite.config.ts server/web/tsconfig.json server/web/components.json ./
+COPY server/web/index.html server/web/login.html server/web/vite.config.ts server/web/tsconfig.json server/web/components.json ./
 COPY server/web/public/ ./public/
 COPY server/web/src/ ./src/
 # the droplet has 2 GB and no swap, with the other containers running: keep the build's heap small

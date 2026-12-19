@@ -4,11 +4,19 @@
  *
  *   load(env, over?) -> a frozen config, or throws an Error with .code 'config' and a message for the owner.
  *
- * It refuses to start when RECV_UI_PASS is missing or shorter than 12 characters (without the web page no pairing can
- * be approved, so a receiver without it is of no use), when a number or a choice is malformed, or when RECV_TZ is not a
- * time zone. Whether RECV_DATA is writable is checked by the store at start (store.js open()).
+ * It refuses to start when a number or a choice is malformed, when RECV_TZ is not a time zone, and when RECV_UI_PASS
+ * is set but shorter than 12 characters (a "$" eaten by Docker Compose cuts it: the message says how many it got).
+ * Whether RECV_DATA is writable is checked by the store at start (store.js open()).
  *
- * `over` (tests only) overrides any field after the environment, e.g. small limits and a virtual clock.
+ * The owner's password lives in RECV_DATA/auth/owner.json since Receiver 0.34.0 (lib/password.js). RECV_UI_USER and
+ * RECV_UI_PASS are read only by password.js, once, on the first start without that file (the migration from the
+ * Basic login of 0.33); they are never kept in the config. Without either, the receiver still starts and the car
+ * keeps uploading; the login page then says to set the password on the server (passwd.js).
+ *
+ * `over` (tests only) overrides any field after the environment, e.g. small limits and a virtual clock, and the
+ * login's test-only knobs: scrypt { N, r, p }, login { ... }, session { ... } (login.js, session.js) and
+ * cookieInsecure (cookies without Secure, for a browser on plain http: server/web/dev/seed.cjs). None of them is an
+ * environment variable.
  */
 const F = require('./format');
 
@@ -21,7 +29,7 @@ const LIMITS = {
     perCarRate: 20,             // requests per second per car (token bucket) ...
     perCarBurst: 200,           // ... with this burst
     globalInFlight: 32,         // uploads at once, all cars
-    failMax: 20,                // distinct wrong credentials per IP and kind (bearer / basic) ...
+    failMax: 20,                // distinct wrong car keys per IP (kind bearer; the login page has its own: login.js) ...
     failWindowMs: 10 * 60000,   // ... within 10 min ...
     blockMs: 15 * 60000,        // ... then 429 for 15 min
     pairPerIp: 10,              // POST /api/v1/pair per IP per 10 min
@@ -86,9 +94,11 @@ function tokens(env) {
 
 function load(env, over) {
     const e = env || {};
+    // RECV_UI_PASS / RECV_UI_USER: optional, the first start's migration only (password.js); checked here so a cut
+    // password stops the start instead of becoming the page's password. The length it got: a "$" in .env is eaten by
+    // Docker Compose (README), and a cut password shows here.
     const pass = e.RECV_UI_PASS === undefined ? '' : String(e.RECV_UI_PASS);
-    // the length it got: a "$" in .env is eaten by Docker Compose (README), and a cut password shows here
-    if (pass.length < 12) throw cfgError('RECV_UI_PASS must be set, 12 characters or more (the web page and pairing need it); got ' + pass.length + ' characters');
+    if (pass && pass.length < 12) throw cfgError('RECV_UI_PASS, when set, must be 12 characters or more (it becomes the page\'s password on the first start); got ' + pass.length + ' characters');
     if (pass.length > 256) throw cfgError('RECV_UI_PASS is longer than 256 characters');
     const user = e.RECV_UI_USER === undefined || e.RECV_UI_USER === '' ? 'owner' : String(e.RECV_UI_USER);
     if (user.length > 64 || user.indexOf(':') >= 0) throw cfgError('RECV_UI_USER must be at most 64 characters, without ":"');
@@ -101,8 +111,6 @@ function load(env, over) {
         host: e.RECV_HOST ? String(e.RECV_HOST) : '0.0.0.0',
         data: e.RECV_DATA ? String(e.RECV_DATA) : '/data',
         domain,
-        uiUser: user,
-        uiPass: pass,
         tokens: tokens(e),
         pair: choice(e, 'RECV_PAIR', 'on', ['on', 'off']),
         tz,
@@ -112,7 +120,11 @@ function load(env, over) {
         trustProxy: choice(e, 'RECV_TRUST_PROXY', '0', ['0', '1']) === '1',
         maxBody: int(e, 'RECV_MAX_BODY', MiB, 1024, 16 * MiB),
         now: Date.now,
-        hooks: null            // tests only: { beforeRoute(req), afterTmpWrite(file) }
+        hooks: null,           // tests only: { beforeRoute(req), afterTmpWrite(file) }
+        scrypt: null,          // tests only: { N, r, p } of new hashes (password.js; default N=2^15, r=8, p=3)
+        login: null,           // tests only: login.js LOGIN numbers (limiter, queue)
+        session: null,         // tests only: session.js LIFE numbers (30 days idle, 90 days at most, ...)
+        cookieInsecure: false  // tests only: cookies cc_sid / cc_pre without Secure (a browser on plain http)
     };
     Object.keys(LIMITS).forEach((k) => { cfg[k] = LIMITS[k]; });
     if (over && typeof over === 'object') Object.keys(over).forEach((k) => { cfg[k] = over[k]; });

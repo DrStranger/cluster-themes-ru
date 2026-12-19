@@ -4,11 +4,15 @@
  * (RFC 7578) for the form on /racebox. The pages have no script, so a file comes only as multipart.
  *
  *   const U = require('./racebox_upload');
- *   const r = await U.receive(req, { boundary, cap, fileField: 'file', onData: async (buf) => {...} });
+ *   const r = await U.receive(req, { boundary, cap, fileField: 'file', onData: async (buf) => {...}, beforeFile });
  *   -> { ok, error, fields: { name: value }, filename, bytes }
  *      error: 'too_big' (more than cap bytes in all: reading stopped, the request paused), 'aborted' (the client went
  *      away), 'bad' (not a well-formed body: no closing boundary, a part's headers over 8 KiB, more than 8 parts, a
- *      second file; reading stopped), 'no_file', 'io' (onData rejected)
+ *      second file; reading stopped), 'no_file', 'io' (onData rejected), 'csrf' (beforeFile said no: reading stopped)
+ *
+ * beforeFile(fields) (optional; receiver.js, Receiver 0.34.0): asked once, when the file part's headers are read, with
+ * the fields of the parts before it (the old page's form puts the session's _csrf first). false stops at once, before a
+ * single byte of the file reaches onData, so nothing is written. A body without a file part asks it at the end.
  *
  * The file's bytes go to onData as they come (awaited: back-pressure); the other fields are kept, 256 bytes each at
  * most. The request is read by its events (never destroyed here), so the caller can still answer. Only core modules;
@@ -66,6 +70,7 @@ function receive(req, opts) {
     let buf = Buffer.from('\r\n');
     let state = 'pre';                      // pre | after | head | data | end
     let cur = null;                         // { name, filename, file, chunks, n }
+    let asked = false;                      // beforeFile was asked
 
     const fail = (error) => ({ ok: false, error, fields, filename, bytes: fileBytes });
 
@@ -109,6 +114,12 @@ function receive(req, opts) {
                 if (++parts > PARTS_MAX || !h) return 'bad';
                 const isFile = h.name === fileField && h.filename !== null;
                 if (isFile && filename !== null) return 'bad';
+                if (isFile && o.beforeFile && !asked) {
+                    asked = true;
+                    let yes = false;
+                    try { yes = o.beforeFile(fields) === true; } catch (e) { yes = false; }
+                    if (!yes) return 'csrf';
+                }
                 if (isFile) filename = cleanName(Buffer.from(h.filename, 'latin1').toString('utf8'));
                 cur = { name: h.name, file: isFile, chunks: [], n: 0 };
                 state = 'data';
@@ -137,13 +148,18 @@ function receive(req, opts) {
             req.pause();
             buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
             pending = step().then((r) => {
-                if (r === 'bad') { finish(fail('bad')); return; }
+                if (r === 'bad' || r === 'csrf') { finish(fail(r)); try { req.pause(); } catch (e) { /* gone */ } return; }
                 if (!done) req.resume();
             }, () => finish(fail('io')));
         });
         // 'end' may come while the last piece is still being worked through (a paused stream that has ended)
         req.on('end', () => pending.then(() => {
             if (state !== 'end') return finish(fail('bad'));
+            if (o.beforeFile && !asked) {
+                let yes = false;
+                try { yes = o.beforeFile(fields) === true; } catch (e) { yes = false; }
+                if (!yes) return finish(fail('csrf'));
+            }
             if (filename === null) return finish(fail('no_file'));
             finish({ ok: true, error: null, fields, filename, bytes: fileBytes });
         }));

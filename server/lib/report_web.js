@@ -5,9 +5,10 @@
  *   - the sweep: a timer (first after cfg.reportFirstMs = 2 min, then every cfg.reportSweepMs = 1 min) finds the
  *     finished trips (the last segment came and no seq is missing, or nothing came for RECV_REPORT_WAIT_H hours) whose
  *     report is missing or out of date, and computes at most cfg.reportBatch (3) of them, one at a time, streaming
- *     segment by segment (report_calc.js). Reports of an older calculation go first, oldest first (sweep); then the
- *     trips that ended within a day (their message is waiting), then the older ones, each oldest first. A trip that
- *     got more segments later is computed again, quietly.
+ *     segment by segment (report_calc.js). Reports whose calculation found other runs (below RUNS_CALC) go first,
+ *     oldest first (sweep); then the trips that ended within a day (their message is waiting), then the older ones,
+ *     each oldest first; a report of calculation 2 (3 only adds the modes) waits with these by its trip's end. A trip
+ *     that got more segments later is computed again, quietly.
  *   - per report: reports/<car>/... (report_store.js); the Telegram message into tg/queue/ once per trip (when the
  *     bridge is on and a chat is bound, the trip is long enough and not older than a day); tg/in/answers.json.
  *   - the pages: /records («Рекорды»), /tg («Telegram»), the «Отчёт» box on the trip page; the actions /tg/code,
@@ -50,7 +51,8 @@ function readiness(v, now, waitH) {
  * The report's basis: what it was computed from (a late segment changes it; a variant of a seq does not) and how
  * (CALC: a report of an older calculation is made again once, quietly).
  */
-const CALC = 2;                      // 2: receiver 0.31.1, the car's own runs (meta.runs); none: 0.31.0
+const CALC = 3;                      // 3: receiver 0.34.0, the drive modes' time (modes); 2: 0.31.1, the car's own runs (meta.runs); none: 0.31.0
+const RUNS_CALC = 2;                 // the last calculation that changed the runs, and so the records (3 added only modes)
 function basisOf(v) {
     const missN = v.missing.reduce((a, m) => a + (m[1] - m[0] + 1), 0);
     return { segs: v.segs, last_seq: v.segs + missN - 1, final: !!v.final, missing_n: missN, calc: CALC };
@@ -242,6 +244,7 @@ async function make(ctx) {
             tyres: res.tyres,
             state_end: Object.assign({ at: v.end, tz_min: isNum(t.tz_min) ? t.tz_min : null }, res.last),
             cold_ms: res.cold_ms,
+            modes: res.modes,
             warnings,
             lost: v.lost, missing: v.missing,
             queued: prev && prev.queued ? prev.queued : null,
@@ -303,11 +306,13 @@ async function make(ctx) {
     }
 
     /**
-     * One pass of the timer: the finished trips without an up-to-date report, at most `batch`. Reports of an older
-     * calculation (basis.calc) go first, oldest first, before any other trip: a report's records are judged against
-     * the earlier trips' runs in index.json, and an older calculation ranks them otherwise (0.31.0 kept no source, so
-     * the car's own 4.80 stood there as the rows' 4.23 and a newer 5.10 of the car's beat it: review S-1 of
-     * 17.12.2026). Then the trips that ended within a day (their message is waiting), then the rest, each oldest first.
+     * One pass of the timer: the finished trips without an up-to-date report, at most `batch`. Reports of a calculation
+     * that found other runs (basis.calc below RUNS_CALC) go first, oldest first, before any other trip: a report's
+     * records are judged against the earlier trips' runs in index.json, and such a calculation ranks them otherwise
+     * (0.31.0 kept no source, so the car's own 4.80 stood there as the rows' 4.23 and a newer 5.10 of the car's beat
+     * it: review S-1 of 17.12.2026). Then the trips that ended within a day (their message is waiting), then the rest,
+     * each oldest first. A report of calculation 2 has the same runs as 3 (only modes are new), so it waits with the
+     * rest: a trip that ends after the update is not held back by every older report (its message neither).
      */
     async function sweep() {
         const d = await ensureDirs();
@@ -331,7 +336,7 @@ async function make(ctx) {
                 }
                 continue;
             }
-            if (e && !(e.basis && e.basis.calc === CALC)) older.push(v);
+            if (e && !(e.basis && e.basis.calc >= RUNS_CALC)) older.push(v);
             else (isNum(end) && now - end <= DAY ? fresh : old).push(v);
         }
         for (const v of again) {
@@ -448,4 +453,4 @@ async function make(ctx) {
     };
 }
 
-module.exports = { make, readiness, basisOf, sameBasis, sameSegs, recordsOf, indexRuns, LOG_FIELDS, REFUSED, CALC };
+module.exports = { make, readiness, basisOf, sameBasis, sameSegs, recordsOf, indexRuns, LOG_FIELDS, REFUSED, CALC, RUNS_CALC };

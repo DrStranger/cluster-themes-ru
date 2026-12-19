@@ -39,6 +39,7 @@ function Report({ d }: { d: Trip }) {
             {w}
           </Note>
         ))}
+        {r.modes && <Note title={r.modes.list.length > 1 ? 'Режимы езды' : 'Режим езды'}>{r.modes.text}</Note>}
       </div>
       <div className="mt-2 grid grid-cols-2 gap-x-10 gap-y-6 sm:flex sm:gap-x-16">
         {['0–100', '80–120'].map((label, i) => {

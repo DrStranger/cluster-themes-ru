@@ -2,14 +2,15 @@
 /**
  * http.js - the receiver's HTTP helpers: JSON answers with the car's retry hint (API.md "Errors"), the security headers
  * of every answer, capped body reads, draining a body before an early answer, the client's address, the same-origin
- * check of the web page's POSTs.
+ * check of the web page's POSTs, Set-Cookie values appended (appendCookie), the session's CSRF token put into every
+ * form of an old page (formToken: one choke point, sendHtml).
  */
 const net = require('net');
 
 /**
  * On every answer (API.md "Web UI"). Referrer-Policy is same-origin, not no-referrer: see sameOrigin() below. HSTS: a
  * browser that saw the page once over HTTPS never asks it over http again (a hostile Wi-Fi cannot strip it and show a
- * Basic prompt of its own); browsers ignore it over plain http (local tests, the car). Not includeSubDomains: the
+ * login page of its own); browsers ignore it over plain http (local tests, the car). Not includeSubDomains: the
  * owner's other names may be http.
  */
 const SECURITY = Object.freeze({
@@ -49,10 +50,36 @@ function apiError(res, status, code, retry, retryAfter, extra, hdrs) {
     sendJson(res, status, body, h);
 }
 
-/** An HTML answer. */
+const FORM_HOOK = Symbol('formToken');
+
+/**
+ * formToken(res, fn): every HTML page this answer sends through sendHtml goes through fn first (receiver.js, after the
+ * session gate: login.js injectToken, the session's CSRF token as the first child of every <form method="post">).
+ * Answers before the gate (the login page, refusals) never get one.
+ */
+function formToken(res, fn) {
+    res[FORM_HOOK] = typeof fn === 'function' ? fn : null;
+}
+
+/**
+ * Adds one Set-Cookie value to the answer, keeping those already set (a rotated session id and the cc_view choice on
+ * the same answer: setHeader would drop the first). Never throws.
+ */
+function appendCookie(res, value) {
+    try {
+        if (res.headersSent || typeof value !== 'string' || !value) return;
+        const prev = res.getHeader('set-cookie');
+        const list = prev === undefined ? [] : Array.isArray(prev) ? prev.slice() : [String(prev)];
+        list.push(value);
+        res.setHeader('set-cookie', list);
+    } catch (e) { /* gone */ }
+}
+
+/** An HTML answer. An old page's forms get the session's token (formToken above). */
 function sendHtml(res, status, html, extra) {
     try {
         if (res.headersSent || res.writableEnded) return;
+        if (typeof res[FORM_HOOK] === 'function') html = res[FORM_HOOK](html);
         res.writeHead(status, headers(Object.assign({
             'content-type': 'text/html; charset=utf-8',
             'content-length': Buffer.byteLength(html)
@@ -172,4 +199,4 @@ function sameOrigin(req, domain) {
     return yes;
 }
 
-module.exports = { SECURITY, headers, sendJson, apiError, sendHtml, redirect, readBody, drain, closeAfter, isPrivate, clientIp, sameOrigin };
+module.exports = { SECURITY, headers, sendJson, apiError, sendHtml, redirect, readBody, drain, closeAfter, isPrivate, clientIp, sameOrigin, formToken, appendCookie };

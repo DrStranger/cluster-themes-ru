@@ -348,14 +348,30 @@ async function checkSync() {
 /* ======================= 3. through the receiver ======================= */
 
 const PASS = 'correct horse battery';
-const AUTH = 'Basic ' + Buffer.from('owner:' + PASS).toString('base64');
+const RC = require(path.join(ROOT, 'tools', 'receiver_check.js'));
+const AUTH = RC.SESSION;            // the owner's session: request() logs in through the login page (receiver_check login())
 const LOGS = [];
 const CAR = 'car-aaaaaa', CAR2 = 'car-bbbbbb';
 const TOK = 'T'.repeat(40), TOK2 = 'U'.repeat(40);
 let NOW = Date.UTC(2026, 11, 14, 12, 0, 0);
 let HOOK = null;                    // racebox_web's sweep and match (cfg.raceboxHook)
 
-function request(srv, o) {
+/** request() with headers.authorization === AUTH: the owner's session cookie (and its CSRF token on a POST) instead. */
+async function request(srv, o) {
+    if (!o.headers || o.headers.authorization !== AUTH) return send(srv, o);
+    const go = async () => {
+        const s = await RC.sessionOf(srv);
+        const h = Object.assign({}, o.headers, { cookie: s.cookie });
+        delete h.authorization;
+        if ((o.method || 'GET') !== 'GET' && h['x-csrf-token'] === undefined) h['x-csrf-token'] = s.csrf;
+        return send(srv, Object.assign({}, o, { headers: h }));
+    };
+    let r = await go();
+    if (r.status === 303 && /^\/login(\?|$)/.test(String(r.headers.location || ''))) { RC.forget(srv); r = await go(); }
+    return r;
+}
+
+function send(srv, o) {
     return new Promise((resolve, reject) => {
         const headers = Object.assign({}, o.headers || {});
         const body = o.body === undefined ? null : Buffer.isBuffer(o.body) ? o.body : Buffer.from(String(o.body));
@@ -449,7 +465,7 @@ function readCsv(text) {
 async function checkReceiver() {
     const dir = tmpDir();
     const env = { RECV_DATA: dir, RECV_UI_PASS: PASS, PORT: '0', RECV_HOST: '127.0.0.1', RECV_TOKENS: CAR + ':' + TOK + ',' + CAR2 + ':' + TOK2 };
-    const over = { now: () => NOW, raceboxFirstMs: 3600000, raceboxMax: 8 * 1024 * 1024, raceboxHook: (h) => { HOOK = h; } };
+    const over = { now: () => NOW, raceboxFirstMs: 3600000, raceboxMax: 8 * 1024 * 1024, raceboxHook: (h) => { HOOK = h; }, scrypt: RC.SCRYPT_FAST };
     let srv = await Recv.start({ env, over, sink: (l) => LOGS.push(l) });
     const T0 = Date.UTC(2026, 11, 14, 10, 0, 0);           // the drive's true start
     const D = 1730;                                          // the car's clock is 1.73 s behind
@@ -543,8 +559,9 @@ async function checkReceiver() {
 
     // a stalled download (the client reads nothing) never holds the queue: an upload meanwhile still answers
     {
+        const stallCookie = (await RC.sessionOf(srv)).cookie;
         const stall = await new Promise((resolve) => {
-            const q = http.request({ host: '127.0.0.1', port: srv.port, path: base + '.csv', headers: { authorization: AUTH }, agent: false }, (res) => { res.pause(); resolve({ q, res }); });
+            const q = http.request({ host: '127.0.0.1', port: srv.port, path: base + '.csv', headers: { cookie: stallCookie }, agent: false }, (res) => { res.pause(); resolve({ q, res }); });
             q.end();
         });
         const t1 = Date.now();
@@ -572,7 +589,11 @@ async function checkReceiver() {
     r = await request(srv, { method: 'POST', path: '/racebox/upload', body: '--x\r\nbroken', headers: Object.assign({ authorization: AUTH, 'content-type': 'multipart/form-data; boundary=x' }, same(srv)) });
     ok(r.status === 400, '3 a broken multipart body: 400', r.status);
     r = await request(srv, { method: 'POST', path: '/racebox/upload', body: 'x', headers: { 'content-type': 'multipart/form-data; boundary=x' } });
-    ok(r.status === 401, '3 an upload without the owner\'s login: 401', r.status);
+    ok(r.status === 401 && r.headers.connection === 'close', '3 an upload without the owner\'s session: 401 at once, Connection: close (the body never read)', r.status);
+    r = await sendFile(srv, { name: 'a.csv', data: csv }, { car: CAR }, { 'x-csrf-token': 'A'.repeat(43) });
+    // the server answers before reading the file and closes: the client may see the reset while still sending (as over the cap)
+    ok((r.status === 403 && r.headers.connection === 'close') || r.error === 'ECONNRESET' || r.error === 'EPIPE',
+        '3 an upload with the session but a wrong token: 403 before the file is read (or the socket closed while sending)', r.status || r.error);
     for (const p of ['/racebox/car-aaaaaa/rb20261214T100000-zzzzzz', '/racebox/car-aaaaaa/../keys.json', '/racebox/CAR/' + id, '/racebox/car-aaaaaa/rb20261214T100000-000000.csv', base + '.gpx']) {
         r = await get(srv, p);
         ok(r.status === 404, '3 404: ' + p, r.status);
@@ -639,6 +660,15 @@ function checkPrivacy() {
 
 /* ======================= 5. memory ======================= */
 
+/** MB a bare node keeps resident after one production scrypt (password.js's parameters), at most 40. */
+function scryptResidueMb() {
+    const code = "const c=require('crypto');const a=process.memoryUsage().rss;c.scrypt('x',Buffer.alloc(16),32,{N:32768,r:8,p:3,maxmem:128*8*32773+1048576},()=>{" +
+        "setTimeout(()=>{process.stdout.write(String((process.memoryUsage().rss-a)/1048576));},200);});";
+    const r = child.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 20000 });
+    const v = Number(String(r.stdout).trim());
+    return isFinite(v) && v > 0 ? Math.min(40, v) : 0;
+}
+
 async function checkMemory() {
     // the receiver as its own process (server/receiver.js, as in the image) under a 96 MB heap; this process makes the files
     const dir = tmpDir();
@@ -700,7 +730,12 @@ async function checkMemory() {
             '5 a 3 h session at 25 Hz (' + (csv.length / 1048576).toFixed(0) + ' MB) and a 3 h trip, a receiver under a 96 MB heap: upload and match ' + tUp + ' ms, merged CSV ' + tCsv +
             ' ms (' + (c.buf.length / 1048576).toFixed(0) + ' MB), VBO ' + tVbo + ' ms; the process at most ' + (rssPeak / 1024).toFixed(0) + ' MB',
             { alive, loc: r.headers && r.headers.location, rows, want: sx.utc.length, tail: out.slice(-300) });
-        ok(rssPeak > 0 && rssPeak / 1024 < 230, '5 the process stays under 230 MB (the container has 256 MB)', rssPeak / 1024);
+        // the login's scrypt (password.js, 32 MiB, Receiver 0.34.0): macOS keeps the freed buffer resident (counted in
+        // RSS until the system wants it), Linux (the container: musl, glibc) unmaps it at once. What stays here after
+        // one scrypt in a bare node is measured and not counted against the container's limit (about 0 on Linux).
+        const left = scryptResidueMb();
+        info('5 the platform keeps ' + left.toFixed(1) + ' MB resident after a scrypt of the login (not counted below; 0 on Linux)');
+        ok(rssPeak > 0 && rssPeak / 1024 - left < 230, '5 the process stays under 230 MB (the container has 256 MB)', (rssPeak / 1024).toFixed(1) + ' MB, ' + left.toFixed(1) + ' MB of it the scrypt\'s freed buffer');
     } finally {
         clearInterval(poll);
         p.kill('SIGTERM');

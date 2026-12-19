@@ -43,6 +43,8 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 ```
 
 1. **DNS.** Сделайте у домена A-запись на IPv4-адрес VPS, например `rec.example.com`. Откройте на VPS порты 80 и 443.
+   AAAA-запись (IPv6) не делайте, если не включали IPv6 в Docker: без него Docker приводит всех посетителей по IPv6
+   к одному внутреннему адресу (`172.x.0.1`), и защита входа от перебора считает их одним (см. «Пароль»).
 2. **Файлы.** На VPS:
    ```sh
    git clone https://github.com/DrStranger/idrive7-apps.git dash
@@ -54,9 +56,10 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
    cp .env.example .env
    nano .env
    ```
-   Впишите `RECV_DOMAIN` (ваш домен), `RECV_UI_PASS` (пароль от страницы, не короче 12 символов) и `RECV_TZ`
-   (ваш часовой пояс, например `Europe/Belgrade`; без него даты на страницах будут по UTC). Логин — `RECV_UI_USER`,
-   по умолчанию `owner`.
+   Впишите `RECV_DOMAIN` (ваш домен) и `RECV_TZ` (ваш часовой пояс, например `Europe/Belgrade`; без него даты на
+   страницах будут по UTC). Пароль от страницы можно вписать сюда же (`RECV_UI_PASS`, не короче 12 символов; логин —
+   `RECV_UI_USER`, по умолчанию `owner`): при первом запуске сервер сохранит его у себя, и строку потом можно удалить.
+   Или оставьте `RECV_UI_PASS` пустым и задайте пароль командой после шага 5 (см. «Пароль» ниже).
    Не используйте в пароле символ `$` — или возьмите значение в одинарные кавычки: `RECV_UI_PASS='…'`. Иначе Docker
    Compose примет `$` за начало переменной и обрежет пароль (сервер тогда не запустится или войти не получится).
 4. **Папки для данных.**
@@ -77,8 +80,9 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
    ```
    Должно быть `200` и имя шифра. (Проверка имени — та же, что в машине: сертификаты Let's Encrypt без поля subject
    Node 8 сам по себе не принимает.)
-6. **Страница.** Откройте `https://rec.example.com` на телефоне, войдите (логин и пароль из `.env`), перейдите в
-   «Машины и сопряжение» и нажмите **«Открыть сопряжение на 10 минут»**.
+6. **Страница.** Откройте `https://rec.example.com` на телефоне, войдите на странице входа (логин и пароль — те, что
+   вы задали; менеджер паролей предложит их сохранить), перейдите в «Машины и сопряжение» и нажмите **«Открыть
+   сопряжение на 10 минут»**.
 7. **Машина.** У iDrive должен быть интернет (например, раздача с телефона). В машине: «Ещё › Самописец» →
    включите «Записывать поездки» → «Сервер» → наберите домен (`rec.example.com`) → не уходите со страницы, пока
    машина не покажет код.
@@ -109,8 +113,8 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 прежний вид. Страница собирается при `docker compose up -d --build` (первый раз — около минуты и ~400 МБ памяти
 сверх работающих контейнеров); в образ попадает только готовая страница (~1 МБ).
 
-**Резервная копия.** Поездки, отчёты, свои камеры и привязка Telegram — это папка `data/`, пароль и токен бота —
-файл `.env`. Копируйте их, например:
+**Резервная копия.** Поездки, отчёты, свои камеры, привязка Telegram и пароль страницы (`data/auth`, с 0.34.0) — это
+папка `data/`, токен бота — файл `.env`. Копируйте их, например:
 ```sh
 sudo tar czf ~/catrec-$(date +%F).tgz -C ~/dash/server data .env
 ```
@@ -125,10 +129,67 @@ docker compose up -d --build
 ```
 Вторая строка нужна при переходе на сервер 0.31.0 (появились папки `data/cams`, `data/cams/in` и `data/tg`); повторять
 её можно всегда. Если её пропустить, Docker создаст папки от root, и на страницах «Камеры» и «Telegram» будет «нет
-доступа к папке» — тогда выполните её и `docker compose restart`.
+доступа к папке» — тогда выполните её и `docker compose restart`. При переходе на 0.34.0 логин и пароль из `.env`
+сервер переносит к себе сам, войти можно с прежними (см. «Пароль»).
 
 **Журнал сервера:** `docker compose logs -f receiver` (сборщик камер — `cams`, Telegram — `tg`). Ключей, паролей,
-токена и координат в нём нет.
+токена, кук и координат в нём нет.
+
+## Пароль
+
+С 0.34.0 на сайт входят через его собственную страницу входа, а не через окно браузера. Логин и пароль прежние,
+менеджер паролей (iCloud, Google, 1Password) их сохранит и подставит. Вход держится 30 дней с последнего посещения,
+но не дольше 90 дней подряд; потом страница попросит войти снова. Кнопка **«Выйти»** — вверху на телефоне, внизу
+меню на компьютере и в шапке прежнего вида. Машина от входа не зависит: поездки приходят всегда.
+
+**Переход с 0.33 и старше.** Делать ничего не нужно. При первом запуске 0.34.0 сервер сам переносит `RECV_UI_USER` и
+`RECV_UI_PASS` из `.env` в `data/auth/owner.json` (только хэш scrypt, сам пароль не хранится нигде) и пишет в журнал
+`auth_migrated`. Дальше главный — этот файл: правка `RECV_UI_PASS` в `.env` пароль уже не меняет (в журнале
+`auth_env_ignored`). Менять пароль — только командой ниже. Саму строку `RECV_UI_PASS` не удаляйте, пока не убедились,
+что 0.34 работает: приёмник 0.33 без неё не запускается, и откат на 0.33 без этой строки оставит машину без приёма
+поездок. Если строку уже удалили — перед откатом впишите её обратно. После отката действует пароль из `.env`, а не
+заданный командой.
+
+**Сменить пароль** (или задать первый, или если забыли старый). На сервере, в папке `~/dash/server`:
+```sh
+docker compose exec receiver node server/lib/passwd.js
+```
+Команда дважды спросит новый пароль (не короче 12 символов, на экране не виден). Логин остаётся прежним (на новой
+установке — `RECV_UI_USER` из `.env`, без него `owner`), другой — `--user ИМЯ`. Пароль не попадает ни в журнал, ни в историю команд, ни в `.env`. После смены все входы на всех
+устройствах закрываются за пару секунд — войдите заново.
+
+Ещё ключи той же команды:
+- `--logout-all` — закрыть все входы (например, потерялся телефон); пароль остаётся.
+- `--unlock` — снять блокировку после неверных попыток (сама она снимается через 15 минут).
+- `--status` — логин, когда задан пароль, сколько открыто входов. Сам пароль и хэш не показывает.
+- `--stdin` — пароль одной строкой из скрипта: `docker compose exec -T receiver node server/lib/passwd.js --stdin`.
+
+Если приёмник остановлен: `docker compose run --rm receiver node server/lib/passwd.js` с теми же ключами.
+Запускайте команду как здесь, без `-u root`: в контейнере у root нет прав на файлы приёмника, и команда ответит «не
+читается (EACCES)», хотя с владельцем всё в порядке.
+
+**Защита от перебора.** 10 разных неверных паролей с одного адреса за 15 минут — этот адрес ждёт 15 минут (страница
+скажет сколько); другие адреса и машина работают как прежде. С IPv6 считается вся сеть /64, и не больше 20 попыток в
+минуту на /48. Против ботнета с тысячами адресов это не спасает: открытые входы работают, а новое устройство может
+ждать, пока атака не кончится.
+
+Всё это работает, только если сервер видит настоящие адреса. Если у домена есть AAAA-запись, а IPv6 в Docker не
+включён, все посетители по IPv6 приходят с одного адреса `172.x.0.1`: один чужой по IPv6 может держать страницу входа
+закрытой и для вас. Признак — строка `login_ip_private` в журнале (`docker compose logs receiver | grep login_`) или
+`docker-proxy` на `[::]:443` в `sudo ss -ltnp 'sport = :443'`. Что делать: убрать AAAA-запись (проще всего) или
+включить IPv6 в Docker (`"ipv6": true`, `"ip6tables": true` в `/etc/docker/daemon.json` и IPv6-сеть для compose).
+Вход проверяйте с телефона или другого компьютера, а не с самого сервера: запрос с сервера на свой же домен может
+прийти в Caddy с адреса моста Docker `172.x.0.1`, и тогда строка `login_ip_private` после такого входа ничего не
+значит.
+
+**Сообщение в Telegram.** Если Telegram подключён («Telegram по шагам»), о каждом новом входе приходит сообщение:
+устройство и время, например «Вход на сайт: iPhone · Safari, 19.12 в 03:15». Адреса в нём нет. Если это были не вы —
+смените пароль командой выше: все чужие входы закроются. Больше 200 неверных попыток за час — тоже сообщение.
+
+Если страница пишет «Пароль ещё не задан» или «Файл пароля повреждён» — задайте пароль той же командой. «Нет доступа
+к файлам пароля» на странице или «не читается» в ответе команды — у `data/auth` не тот владелец (например, после
+восстановления из копии): `sudo chown -R 1000:1000 data`. Перезапуск не нужен: приёмник сам увидит файлы через пару
+секунд, открытые входы останутся.
 
 ## Камеры
 
@@ -303,8 +364,8 @@ base. Ошибка — код 1 и строка `replay: error …` (напри�
 | variable | default | meaning |
 |---|---|---|
 | `RECV_DOMAIN` | (required for Caddy) | the domain; Caddy gets its certificate, the page's POSTs are checked against it |
-| `RECV_UI_USER` | `owner` | the page's login |
-| `RECV_UI_PASS` | (required) | the page's password, 12+ characters; without it the receiver does not start |
+| `RECV_UI_USER` | `owner` | the page's login, read once: on the first start without `data/auth/owner.json` (README «Пароль»); `passwd.js` takes it too while there is no such file |
+| `RECV_UI_PASS` | (empty) | optional since 0.34.0: read once, on the first start without `data/auth/owner.json`, and stored there as a scrypt hash; ignored afterwards (`auth_env_ignored`). Keep the line until 0.34 is confirmed: receiver 0.33 does not start without it, so put it back before any rollback to 0.33 (which then knows only this password). When set it must have 12+ characters, or the receiver does not start. Empty: set the password with `node server/lib/passwd.js` (README «Пароль») |
 | `RECV_TZ` | `UTC` | time zone of the dates on the page and in the CSV; Serbia's camera update runs between 03:00 and 05:00 in it; a trip's Telegram message uses it when the car gave no zone |
 | `RECV_MAX_BYTES` | `4294967296` (4 GiB) | how much the trips may take; then 507 (the car keeps its segments) |
 | `RECV_MIN_FREE` | `1073741824` (1 GiB) | free disk space to keep; below it 507 and /healthz 503 |
@@ -358,9 +419,14 @@ Never a TLS-1.3-only ("modern") profile: the car's Node 8 has OpenSSL 1.0.2.
 
 ## Security
 
-- The page: Basic auth (put it behind HTTPS only), a strict Content-Security-Policy, nothing cached; its buttons are
-  POSTs checked to come from the page itself (Sec-Fetch-Site / Origin). 20 wrong passwords from one address lock it
-  out for 15 minutes. The new look (server/web) runs one script and one style sheet of its own, fonts bundled, nothing
+- The page: a login page of its own since 0.34.0 (lib/login.js, «Пароль» above; HTTPS only). The password is kept
+  only as a scrypt hash in `data/auth/owner.json` (0600, the folder 0700); a login gives a session cookie
+  `__Host-cc_sid` (HttpOnly, Secure, SameSite=Strict; the server keeps only its SHA-256, in `data/auth/sessions.json`),
+  good for 30 days without a visit and 90 days at most. A strict Content-Security-Policy, nothing cached; its buttons
+  are POSTs checked to come from the page itself (Sec-Fetch-Site / Origin) and to carry the session's CSRF token. 10
+  different wrong passwords from one address lock that address out for 15 minutes (the car's key is counted apart);
+  a new login is told in Telegram with the device, never the address. The log never holds the password, a cookie, a
+  session id or a token. The login page has no script at all. The new look (server/web) runs one script and one style sheet of its own, fonts bundled, nothing
   from another site (its CSP: script, style, font, image and fetch from this site only). Its data (`/ui/api/*`, GET
   only) carries coordinates only in a track's map points and the «на карте» link (the list's pictures and the log never);
   the map's tiles come through the receiver (`/ui/tiles/`, lib/tiles.js), so the browser never asks a tile server, and

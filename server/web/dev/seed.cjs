@@ -7,8 +7,9 @@
  *   node server/web/dev/seed.cjs [--data DIR] [--port 8091] [--fresh]
  *
  * It fills DIR (default server/data-dev, ignored by git) once, then keeps serving it on 127.0.0.1:PORT with the owner's
- * login dev / dev-password-12 and a pairing request waiting on /cars, the page from server/web/dist (npm run build;
- * RECV_WEB_DIR elsewhere). --fresh empties DIR first.
+ * login dev / dev-password-12 (the login page: RECV_UI_PASS migrated into DIR/auth/owner.json at the first start, the
+ * cookies without Secure, cc_sid / cc_pre, since this is plain http) and a pairing request waiting on /cars, the page
+ * from server/web/dist (npm run build; RECV_WEB_DIR elsewhere). --fresh empties DIR first.
  */
 const fs = require('fs');
 const os = require('os');
@@ -179,7 +180,7 @@ function req(port, o) {
         const r = http.request({ host: '127.0.0.1', port, method: o.method, path: o.path, headers: o.headers }, (res) => {
             const b = [];
             res.on('data', (c) => b.push(c));
-            res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(b).toString('utf8') }));
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(b).toString('utf8') }));
         });
         r.on('error', reject);
         r.end(o.body);
@@ -193,9 +194,27 @@ async function upload(port, s) {
     } });
 }
 
-const BASIC = 'Basic ' + Buffer.from(USER + ':' + PASS).toString('base64');
+/** The owner's login as the browser does it: the form and its token cookie, the POST, then the session's CSRF token. */
+let SESSION = null;
+const cookieOf = (r, name) => ((r.headers['set-cookie'] || []).map((c) => c.split(';')[0]).find((c) => c.indexOf(name + '=') === 0) || null);
+async function login(port) {
+    if (SESSION) return SESSION;
+    const same = { origin: 'http://127.0.0.1:' + port, 'sec-fetch-site': 'same-origin' };
+    const g = await req(port, { method: 'GET', path: '/login' });
+    const pre = cookieOf(g, 'cc_pre');
+    const tok = (/name="_csrf" value="([^"]+)"/.exec(g.text) || [])[1];
+    const body = new URLSearchParams({ user: USER, pass: PASS, _csrf: tok || '', next: '/' }).toString();
+    const p = await req(port, { method: 'POST', path: '/login', body, headers: Object.assign({ cookie: pre || '', 'content-type': 'application/x-www-form-urlencoded', 'content-length': Buffer.byteLength(body) }, same) });
+    const sid = cookieOf(p, 'cc_sid');
+    if (p.status !== 303 || !sid) throw new Error('login: ' + p.status);
+    const a = await req(port, { method: 'GET', path: '/ui/api/app', headers: { cookie: sid } });
+    SESSION = { cookie: sid, csrf: JSON.parse(a.text).csrf, same };
+    return SESSION;
+}
+
 async function form(port, p) {
-    return req(port, { method: 'POST', path: p, body: '', headers: { authorization: BASIC, 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port, 'content-length': 0 } });
+    const s = await login(port);
+    return req(port, { method: 'POST', path: p, body: '', headers: Object.assign({ cookie: s.cookie, 'x-csrf-token': s.csrf, 'content-type': 'application/x-www-form-urlencoded', 'content-length': 0 }, s.same) });
 }
 
 /**
@@ -230,7 +249,8 @@ function raceboxCsv() {
 async function uploadRacebox(port, csv) {
     const b = '----dashseed' + crypto.randomBytes(6).toString('hex');
     const body = Buffer.concat([Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="file"; filename="RaceBox Track Session.csv"\r\nContent-Type: text/csv\r\n\r\n'), Buffer.from(csv), Buffer.from('\r\n--' + b + '--\r\n')]);
-    return req(port, { method: 'POST', path: '/racebox/upload', body, headers: { authorization: BASIC, origin: 'http://127.0.0.1:' + port, 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } });
+    const se = await login(port);
+    return req(port, { method: 'POST', path: '/racebox/upload', body, headers: Object.assign({ cookie: se.cookie, 'x-csrf-token': se.csrf, 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length }, se.same) });
 }
 
 /**
@@ -299,7 +319,8 @@ async function main() {
     env.RECV_WEB_DIR = process.env.RECV_WEB_DIR || path.join(__dirname, '..', 'dist');
     // the map's tiles (lib/tiles.js): RECV_TILES=off, another provider, a contact for its User-Agent, the cache's size
     for (const k of ['RECV_TILES', 'RECV_TILES_URL', 'RECV_TILES_CONTACT', 'RECV_TILES_MAX_MB']) if (process.env[k]) env[k] = process.env[k];
-    const srv = await R.start({ env, sink: (line) => { if (/"lvl":"(warn|error)"/.test(line)) process.stderr.write(line + '\n'); } });
+    // cookies without Secure (cc_sid, cc_pre): a browser on plain http would drop __Host- ones (tests and this seed only)
+    const srv = await R.start({ env, over: { cookieInsecure: true }, sink: (line) => { if (/"lvl":"(warn|error)"/.test(line)) process.stderr.write(line + '\n'); } });
     if (!seeded) {
         let n = 0;
         for (let i = 0; i < DRIVES.length; i++) {

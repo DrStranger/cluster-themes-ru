@@ -10,7 +10,9 @@
  *   /racebox/<car>/<id>               one file: the match with each trip, speed and G charts, the track, downloads
  *   /racebox/<car>/<id>.csv | .vbo    the merged file (streamed): .csv Telemetry Overlay's custom CSV, .csv?f=openlap
  *                                     RaceBox's layout (OpenLap), .vbo; ?src=1: the file as uploaded
- *   POST /racebox/upload              multipart/form-data: file (+ car when there are several), at most 40 MiB
+ *   POST /racebox/upload              multipart/form-data: file (+ car when there are several), at most 40 MiB; the
+ *                                     session's CSRF token in x-csrf-token (the new page) or as the first part, _csrf
+ *                                     (the old page's form: http.js puts it there)
  *   POST /racebox/delete, /racebox/rematch   form-encoded: car, id
  *   the «RaceBox» box on /t/<car>/<trip> when a file covers the trip
  *
@@ -266,7 +268,12 @@ async function make(ctx) {
 
     const back = (res, m, car, id) => H.redirect(res, (car && id ? '/racebox/' + car + '/' + id : '/racebox') + '?m=' + m);
 
-    async function upload(req, res) {
+    /**
+     * POST /racebox/upload. o.beforeFile (receiver.js): the session's CSRF check when the request had no x-csrf-token
+     * header (the old page's form sends _csrf as the first part): asked before the file's first byte, a no is 403 with
+     * Connection: close and nothing written (racebox_upload.js).
+     */
+    async function upload(req, res, o) {
         // an answer before the body was read: read it away (at most uploadMax), else close the connection after
         const skip = async () => { if ((await H.drain(req, uploadMax)) !== 'ok') { res.setHeader('connection', 'close'); H.closeAfter(req, res); } };
         const boundary = U.boundaryOf(req.headers['content-type']);
@@ -283,7 +290,7 @@ async function make(ctx) {
         const out = fs.createWriteStream(tmp, { flags: 'wx', mode: 0o600 });
         const done = pipeline(gz, out).then(() => null, (err) => err);
         const r = await U.receive(req, {
-            boundary, cap: uploadMax, fileField: 'file',
+            boundary, cap: uploadMax, fileField: 'file', beforeFile: o && o.beforeFile ? o.beforeFile : null,
             onData: (buf) => {
                 hash.update(buf);
                 if (gz.write(buf)) return Promise.resolve();
@@ -302,6 +309,10 @@ async function make(ctx) {
             if (werr) log.warn('racebox_upload', { result: 'error', reason: werr.code || 'error' });
             if (r.error === 'too_big') return H.sendHtml(res, 413, ctx.ui.page('Слишком много', '<h1>Файл больше ' + Math.round(uploadMax / MiB) + ' МБ</h1><p><a href="/racebox">Назад</a></p>'), H.closeAfter(req, res));
             if (r.error === 'aborted') { try { res.destroy(); } catch (e) { /* gone */ } return; }
+            if (r.error === 'csrf') {
+                log.warn('racebox_upload', { result: 'refused', reason: 'csrf' });
+                return H.sendHtml(res, 403, ctx.ui.page('Отклонено', '<h1>Запрос отклонён</h1><p>Страница устарела: обновите её и пришлите файл ещё раз. <a href="/racebox">Назад</a></p>'), H.closeAfter(req, res));
+            }
             if (r.error === 'bad') return H.sendHtml(res, 400, ctx.ui.page('Отклонено', '<h1>Запрос отклонён</h1><p><a href="/racebox">Назад</a></p>'), H.closeAfter(req, res));
             return back(res, werr ? 'error' : r.error === 'no_file' ? 'no_file' : 'error');
         }
@@ -681,7 +692,7 @@ async function make(ctx) {
             return (req, res, url) => (m[3] ? download(req, res, url, m[1], m[2], m[3]) : filePage(req, res, url, m[1], m[2]));
         },
         actions: { prefix: '/racebox/', names: ['delete', 'rematch'], run: (req, res, name, form) => action(req, res, name, form) },
-        uploads: { prefix: '/racebox/', names: ['upload'], max: uploadMax, run: (req, res) => upload(req, res) },
+        uploads: { prefix: '/racebox/', names: ['upload'], max: uploadMax, run: (req, res, name, o) => upload(req, res, o) },
         nav: [{ href: '/racebox', label: 'RaceBox' }],
         tripBox: (car, trip) => tripBox(car, trip),
         data: { list: listData, file: fileData, trip: tripData },     // the same as data for the new page (lib/ui_web.js)

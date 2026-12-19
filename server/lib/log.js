@@ -5,7 +5,8 @@
  *
  * Privacy: callers pass only the fields below, never a whole object from a request. A field whose name is not in
  * FIELDS is dropped, and a string field is cut to 120 characters. So no key, Authorization header, request body,
- * coordinate or pairing code ever reaches the log: the names that could carry one are simply not in the list.
+ * coordinate, pairing code, Cookie header, session id or CSRF token ever reaches the log: the names that could carry
+ * one are simply not in the list, and NEVER keeps a module from adding them.
  */
 
 const FIELDS = new Set([
@@ -16,7 +17,9 @@ const FIELDS = new Set([
 ]);
 /** Names a module may never allow: they could carry a key, a code, a chat or a position (allow() below). */
 const NEVER = new Set(['key', 'token', 'code', 'chat', 'chat_id', 'pass', 'password', 'auth', 'authorization', 'lat', 'lon', 'latitude', 'longitude',
-    'pos', 'position', 'coords', 'text', 'body', 'url', 'query', 'header', 'headers', 'secret']);
+    'pos', 'position', 'coords', 'text', 'body', 'url', 'query', 'header', 'headers', 'secret',
+    // the login page (0.34.0): a session id, its cookie or its CSRF token is a key to the page
+    'cookie', 'cookies', 'sid', 'session', 'csrf', 'next']);
 const FREE = new Set(['msg', 'detail', 'reason']);   // free text: cleaned (below)
 const LEVELS = { info: 1, warn: 2, error: 3 };
 

@@ -132,11 +132,14 @@ another car is that car's own file.
 ## Upload
 
 `POST /racebox/upload`, `multipart/form-data`: `file`, and `car` when the receiver knows several cars (else the only
-one; without `car`, the only car with a trip at the file's time). The receiver checks Basic auth and the same-origin
-headers, then hands the request to the module (`uploads` in receiver.js's module contract): the body is streamed
-through sha256 and gzip into `racebox/tmp`, never held whole. Answers: 303 to the file's page (`?m=ok`, `dup`) or to
-`/racebox?m=…` (`bad`, `no_time`, `which_car`, `no_car`, `many`, `full`, `error`, `nodir`), 400 (a broken body), 403
-(another site), 413 (over 40 MiB, the connection closed), 415 (not multipart). `POST /racebox/delete` and
+one; without `car`, the only car with a trip at the file's time). The receiver checks the login session (none: 401
+at once with `Connection: close`, the body never read) and the same-origin headers, then hands the request to the
+module (`uploads` in receiver.js's module contract): the session's CSRF token comes as the `x-csrf-token` header (the
+new page) or as a `_csrf` part before the file (the old page's form), and the module asks for it before the file's
+first byte (`beforeFile`). The body is streamed through sha256 and gzip into `racebox/tmp`, never held whole. Answers:
+303 to the file's page (`?m=ok`, `dup`) or to `/racebox?m=…` (`bad`, `no_time`, `which_car`, `no_car`, `many`, `full`,
+`error`, `nodir`), 400 (a broken body), 401 (no session), 403 (another site, or no or a wrong token: nothing written,
+the connection closed), 413 (over 40 MiB, the connection closed), 415 (not multipart). `POST /racebox/delete` and
 `/racebox/rematch` are form-encoded (`car`, `id`) like every other button.
 
 ## Privacy

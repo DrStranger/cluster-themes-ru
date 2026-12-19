@@ -36,11 +36,11 @@ keep-alive socket stays usable. A `Content-Length` over the cap is answered at o
 (Caddy or nginx on the same host or Docker network), the **rightmost** `X-Forwarded-For` entry: the one our own proxy
 added. Entries a client puts in front of it are ignored.
 
-**Failure limiter.** Per address and kind (`bearer` for the API, `basic` for the web page): 20 *different* wrong
-credentials within 10 min block that kind for 15 min: `429 too_many_failures` (backoff, Retry-After = the seconds
-left), right credentials included. The same stale key asked again and again counts once; a request without
-credentials is not a failure. The car's stale key never locks the owner's phone out of the page (they share the
-hotspot's address), and the other way round.
+**Failure limiter.** Per address (kind `bearer`): 20 *different* wrong keys within 10 min block the API for that
+address for 15 min: `429 too_many_failures` (backoff, Retry-After = the seconds left), right keys included. The same
+stale key asked again and again counts once; a request without a key is not a failure. The web page's login counts
+its own failures apart (below, «Login»), so the car's stale key never locks the owner's phone out of the page (they
+share the hotspot's address), and the other way round. `/api/*` never reads a cookie.
 
 ## POST /api/v1/segments
 
@@ -235,6 +235,9 @@ while it has a lease, a server and an open trip, whatever its upload state. It i
 
 ```
 RECV_DATA/keys.json                                    cars, sha256 of each key, pending pairings (0600)
+RECV_DATA/auth/owner.json                              the page's login and the password's scrypt hash, its generation (0600)
+RECV_DATA/auth/sessions.json                           the page's sessions: sha256 of each id, times, a device label (0600)
+RECV_DATA/auth/lock                                    only while owner.json is written (passwd.js, a rehash): one writer at a time
 RECV_DATA/cars/<car>/trips/<trip>/seg/SSSSSS.csv.gz    the segment exactly as uploaded, never changed
 RECV_DATA/cars/<car>/trips/<trip>/seg/SSSSSS.json      its summary: meta, sha, per-column n/min/max/last, distance,
                                                        1 s min/max series, GPS points (1/s, real samples only), G-G
@@ -271,7 +274,7 @@ one. Derived views use each seq's first version; variants are kept and counted.
 **utc back-fill:** a segment written before the car's clock was set (meta `clock` `unset`) takes `off_ms` from the
 nearest segment (by seq) of the same trip and boot whose clock was set; with none, the trip's time is unknown.
 
-## The web page (Basic auth, `RECV_UI_USER` / `RECV_UI_PASS`)
+## The web page (login page and session cookie, since 0.34.0)
 
 `/` trips, `/t/<car>/<trip>` a trip, `/t/<car>/<trip>.csv` (`?excel=1`: `;`, decimal commas, BOM, CRLF, and
 `fresh` as `0x<hex>`: bare, Excel would read a mask like `00000000000000e5` as a number and lose its bits),
@@ -279,10 +282,59 @@ nearest segment (by seq) of the same trip and boot whose clock was set; with non
 the records, `/tg` Telegram. Its POSTs (`/cars/open`, `close`, `approve`, `reject`, `revoke`; `/cams/modes`,
 `sources`, `refresh`, `accept_held`, `manual_add`, `manual_del`, `mark_accept`, `mark_reject`, `unhide`; `/tg/code`,
 `unbind`, `test`) must come from the page itself: `Sec-Fetch-Site: same-origin`, or an `Origin` naming this host,
-else 403; a module's form is `application/x-www-form-urlencoded` of at most 4096 bytes. The merged CSV's header is `utc_ms,time,mono_ms,fresh,` then every format-1 column in order, then
+else 403; a module's form is `application/x-www-form-urlencoded` of at most 4096 bytes. Every one also carries the
+session's CSRF token (below), else 403 and nothing is done. The merged CSV's header is `utc_ms,time,mono_ms,fresh,` then every format-1 column in order, then
 later columns sorted by name; `fresh` is re-numbered for that header.
 
-### The new look (same Basic auth)
+### Login
+
+The password is set on the server (README «Пароль»: `node server/lib/passwd.js`, or `RECV_UI_USER` / `RECV_UI_PASS`
+read once, on the first start without `RECV_DATA/auth/owner.json`). A Basic `Authorization` header is never read.
+While `RECV_DATA/auth` or a file in it cannot be read (a folder root owns after a restore), the form says «Нет доступа
+к файлам пароля», every login is 401 and no session is honoured or ended; the receiver tries again by itself (every
+2 s at most), so a `chown` needs no restart and the sessions are kept.
+
+| Path | What |
+|---|---|
+| `GET /healthz`, `/api/*`, `GET /robots.txt` | public as before (`robots.txt`: `Disallow: /`) |
+| `GET /login?next=` | the form (the site's look when built: `dist/login.html`, no script; else a plain one), and a cookie `__Host-cc_pre` (1 h) with the form's token; with a live session 303 to `next`. `?m=out`, `expired`, `changed` add a line |
+| `POST /login` | `application/x-www-form-urlencoded`, at most 4096 bytes: `user`, `pass`, `_csrf` (the `__Host-cc_pre` cookie's value), `next`; same origin only. Right: 303 to `next` with `__Host-cc_sid`, the pre cookie cleared. Wrong: 401 and the form again; 429 with `Retry-After` when blocked or more than 10 a minute; 403 for a stale form or another site; 503 `Retry-After: 2` when the checks queue is full |
+| `POST /logout` | `_csrf` in the form (or `x-csrf-token`), same origin: that session ends, 303 to `/login?m=out` with `Clear-Site-Data: "cache"`; `GET` is 405 |
+| `GET /ui/assets/*`, `/ui/<icon>.svg` (`.png`, `.ico`) | the built page's files and icons, public (the login page needs them; no data) |
+
+`next` is a path on this site only (no `//`, no `/login`, at most 512 characters), else `/`.
+
+**The session.** `__Host-cc_sid`: 32 random bytes in base64url; `Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict`,
+`Max-Age` the shorter of 30 days and what is left of 90. The server keeps only its SHA-256 (`auth/sessions.json`). A
+visit after 24 h gets a new id on whatever answer it gets (the old one works 120 s more, and each answer to it sets
+the new id again, so one lost answer does not end the session); a visit renews the 30 days;
+after 90 days a new login. A new password (or `passwd.js --logout-all`) ends every session; at most 20 are kept.
+
+**Without a session:**
+
+| request | answer |
+|---|---|
+| `GET` of a page or a download | 303 to `/login?next=<the path>` (`&m=expired` or `m=changed` when the cookie's session ended that way; that cookie cleared) |
+| `GET /ui/api/*` | 401 `{"error":"login"}` (the new page then goes to `/login?next=`) |
+| a link from another site (`Sec-Fetch-Site: cross-site`, no cookie sent by `SameSite=Strict`) | 200, a one-hop page that opens the same address from this site, so a live session's cookie goes along |
+| `POST` of a form | 401, the page «Нужен вход» with a link to log in and come back |
+| `POST /racebox/upload` | 401 at once, `Connection: close`, the file never read |
+
+**CSRF.** Every POST behind the login carries the session's token: the `x-csrf-token` header (the new page; it reads
+the token from `/ui/api/app` and, on a 403, reads it again and retries once) or the form's `_csrf` field (the old
+pages: the server puts it in every `<form method="post">` it sends; a RaceBox upload as the first part, read before
+the file's first byte). Missing or wrong: 403, nothing done, the file never read. The token lives as long as its
+session.
+
+**Login limiter** (its own, apart from the car's): 10 *different* wrong logins from one address (IPv6: its /64) within
+15 min block that address for 15 min, the right password included; at most 10 `POST /login` a minute per address and
+20 per IPv6 /48; a login already found wrong in the last 15 min is refused without checking. `passwd.js --unlock`
+clears the blocks. More than 200 failed logins in an hour are logged (`login_storm`) and told in Telegram; there is no
+global lock. A new login is told in Telegram too (the device and the time, never the address). The log names the
+events (`login_ok`, `login_failed`, `blocked`, `logout`, `csrf_refused`) with the address, never the password, a
+cookie, a session id, a token or `next`.
+
+### The new look (same login)
 
 The page in `server/web` (React, Tailwind, shadcn/ui), built into `server/web/dist` and served by `lib/ui_web.js` on
 the old pages' paths: `/`, `/t/<car>/<trip>`, `/cars`, `/records`, `/tg`, `/cams`, `/racebox`, `/racebox/<car>/<id>`
@@ -296,9 +348,9 @@ It reads JSON, GET only:
 
 | Path | What |
 |---|---|
-| `/ui/api/app` | version, `RECV_TZ`, which modules there are, pairings waiting |
+| `/ui/api/app` | version, `RECV_TZ`, which modules there are, pairings waiting, the session's CSRF token (`csrf`) and the login name (`user`) |
 | `/ui/api/trips?p=N` | the trips page by page, newest first; disk use; the month; km per day for 14 days |
-| `/ui/api/trip?car=&trip=[&more=1]` | one trip: its figures, the charts' 600 columns, G-G, the report, the RaceBox files that cover it, the track (`pts` in metres from its own corner for the drawing without a map, `ll` the same points' latitude and longitude for the map, `osm` the first point for «на карте»); `more=1`: the other sensors' charts |
+| `/ui/api/trip?car=&trip=[&more=1]` | one trip: its figures, the charts' 600 columns, G-G, the report (with `modes`: the drive modes' shares, or null), the RaceBox files that cover it, the track (`pts` in metres from its own corner for the drawing without a map, `ll` the same points' latitude and longitude for the map, `osm` the first point for «на карте»); `more=1`: the other sensors' charts |
 | `/ui/api/thumbs?car=&trips=a,b` | the list's pictures, up to 50 trips: 48 speeds and the track's shape in 0..100 (no coordinates) |
 | `/ui/api/cars?m=`, `/ui/api/tg?m=` | pairing and keys; Telegram; `m`: the message code a button's redirect carries |
 | `/ui/api/records` | the records |
@@ -306,4 +358,6 @@ It reads JSON, GET only:
 | `/ui/api/racebox?m=`, `/ui/api/racebox/file?car=&id=&m=` | «RaceBox»: the files; one file: its figures, the match in words, the charts' columns, its track in metres |
 | `/ui/tiles/<z>/<x>/<y>.png` | the map's tiles (OpenStreetMap, `RECV_TILES_URL`) through the receiver and its cache in `data/tiles` (`RECV_TILES_MAX_MB`): the provider asked with `catrec-tiles/<version> (+RECV_TILES_CONTACT or the site)` and the site's Referer, its cache headers honoured (7 days when none, an hour at least), an expired tile with `If-None-Match`; a 403/418/429 stops the asking for an hour. 404 for a tile that does not exist or `RECV_TILES=off`, 502/503 when the provider fails and nothing is cached (the page then draws the track alone) |
 
-Its buttons post the very forms above (same checks); the page reads the `m` code from where the answer redirects.
+Its buttons post the very forms above (same checks, the CSRF token as `x-csrf-token`); the page reads the `m` code
+from where the answer redirects. Without a session every `/ui/api/*` answers 401 `{"error":"login"}`, and
+`/ui/tiles/*` 303 to the login like a page.

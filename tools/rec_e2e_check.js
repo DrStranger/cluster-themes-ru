@@ -69,7 +69,6 @@ const VERBOSE = process.argv.indexOf('--verbose') >= 0;
 
 const HOST = 'rec.test';
 const PASS = 'e2e-owner-password-1';
-const AUTH = 'Basic ' + Buffer.from('owner:' + PASS).toString('base64');
 const KEY_BYTES = Buffer.from('5eed0f0e2e0c0ffee0ddba11fa11c0de0123456789abcdeffedcba9876543210', 'hex');
 const KEY = Uploader.urlB64(KEY_BYTES);                 // the canary: never in a log line, the view or the page
 const KEY_SHA = crypto.createHash('sha256').update(KEY).digest('hex');
@@ -278,17 +277,9 @@ function startFront(pki, recvPort) {
     });
 }
 
-/** The owner's browser on the receiver's own page (Basic login, same origin). -> { status, headers, text, buf } */
-function web(port, method, p, form) {
+/** One request to the receiver's page as it is. -> { status, headers, text, buf } */
+function webRaw(port, method, p, headers, body) {
     return new Promise((resolve, reject) => {
-        const body = typeof form === 'string' ? Buffer.from(form) : null;
-        const headers = { authorization: AUTH, host: '127.0.0.1:' + port };
-        if (body) {
-            headers['content-type'] = 'application/x-www-form-urlencoded';
-            headers['content-length'] = String(body.length);
-            headers.origin = 'http://127.0.0.1:' + port;
-            headers['sec-fetch-site'] = 'same-origin';
-        }
         const req = http.request({ host: '127.0.0.1', port, method, path: p, headers, agent: false }, (res) => {
             const parts = [];
             res.on('data', (d) => parts.push(d));
@@ -299,6 +290,69 @@ function web(port, method, p, form) {
         req.setTimeout(30000, () => req.abort());
         if (body) req.end(body); else req.end();
     });
+}
+
+/** The value a Set-Cookie of the answer gives `name`, or null. */
+function cookieOf(r, name) {
+    const list = [].concat(r.headers['set-cookie'] || []);
+    for (let i = 0; i < list.length; i++) {
+        const m = /^([^=;]+)=([^;]*)/.exec(list[i]);
+        if (m && m[1] === name) return m[2];
+    }
+    return null;
+}
+
+/**
+ * The owner's session on the receiver at port (Receiver 0.34.0, the login page): GET /login, POST /login with the
+ * form's token and its cookie, then the session's CSRF token from /ui/api/app. Once per port.
+ */
+const SESS = {};
+function webSession(port) {
+    if (SESS[port]) return Promise.resolve(SESS[port]);
+    const host = '127.0.0.1:' + port;
+    let pre = null, tok = '';
+    return webRaw(port, 'GET', '/login', { host }).then((g) => {
+        pre = cookieOf(g, '__Host-cc_pre');
+        const m = /name="_csrf" value="([^"]*)"/.exec(g.text);
+        tok = m ? m[1] : '';
+        const body = Buffer.from('user=owner&pass=' + encodeURIComponent(PASS) + '&_csrf=' + encodeURIComponent(tok) + '&next=%2F');
+        return webRaw(port, 'POST', '/login', {
+            host, cookie: '__Host-cc_pre=' + (pre || ''), 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(body.length),
+            origin: 'http://' + host, 'sec-fetch-site': 'same-origin'
+        }, body);
+    }).then((r) => {
+        const sid = cookieOf(r, '__Host-cc_sid');
+        if (r.status !== 303 || !sid) throw new Error('the owner\'s login: ' + r.status);
+        const cookie = '__Host-cc_sid=' + sid;
+        return webRaw(port, 'GET', '/ui/api/app', { host, cookie }).then((a) => {
+            SESS[port] = { cookie, csrf: JSON.parse(a.text).csrf };
+            return SESS[port];
+        });
+    });
+}
+
+/** The owner's browser on the receiver's own page (logged in through the login page, same origin). -> { status, headers, text, buf } */
+function web(port, method, p, form) {
+    return webSession(port).then((s) => new Promise((resolve, reject) => {
+        const body = typeof form === 'string' ? Buffer.from(form) : null;
+        const headers = { cookie: s.cookie, host: '127.0.0.1:' + port };
+        if (body) {
+            headers['content-type'] = 'application/x-www-form-urlencoded';
+            headers['content-length'] = String(body.length);
+            headers.origin = 'http://127.0.0.1:' + port;
+            headers['sec-fetch-site'] = 'same-origin';
+            headers['x-csrf-token'] = s.csrf;
+        }
+        const req = http.request({ host: '127.0.0.1', port, method, path: p, headers, agent: false }, (res) => {
+            const parts = [];
+            res.on('data', (d) => parts.push(d));
+            res.on('end', () => { const buf = Buffer.concat(parts); resolve({ status: res.statusCode, headers: res.headers, buf, text: buf.toString('utf8') }); });
+            res.on('error', reject);
+        });
+        req.on('error', reject);
+        req.setTimeout(30000, () => req.abort());
+        if (body) req.end(body); else req.end();
+    }));
 }
 
 /* ---------------- the drive ---------------- */

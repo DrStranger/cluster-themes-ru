@@ -6,7 +6,7 @@
  *   const C = require('./report_calc');
  *   const calc = new C.TripCalc();
  *   await T.eachSegment(t, readGz, unzipMax, (p, e, off) => { calc.segment(p, e, off); });   // one segment at a time
- *   const r = calc.finish();          // { runs, runs_n, dropped, runs_bad, tyres, cold_ms, rows, segs, last }
+ *   const r = calc.finish();          // { runs, runs_n, dropped, runs_bad, tyres, cold_ms, modes, rows, segs, last }
  *
  * Streaming: one segment's rows at a time; between segments the state is a few numbers, the last half minute of rows
  * (the runs' conditions) and bounded tyre windows, so the memory does not grow with the trip (the runs' list aside).
@@ -25,6 +25,10 @@
  * still, the last 0 may be minutes old). Rows further apart than RUN.GAP_MS (the recorder stopped), time going back,
  * another boot or a missing segment end the stretch: its silence runs out (a finish waiting is fixed, a run is
  * aborted) and a new timer starts.
+ *
+ * The drive modes (receiver 0.34.0): the time between two rows goes to the drive_mode the earlier row holds (a step over
+ * TH.modeGapMs, time going back, another boot or a missing segment: to none), a wire number as its name (MODE_CODES).
+ * finish() gives them as [{ mode, ms }], the longest first; a trip without the column or with it always empty: [].
  */
 const path = require('path');
 const F = require('./format');
@@ -61,7 +65,9 @@ const TH = Object.freeze({
     tyreSlack: 0.02,        // bar: 'not better than two trips ago' allows this much reading noise
     tyreDrop: 0.20,         // bar: a wheel lost this much against the other wheel of its axle between start and end of a trip
     tyreTrips: 3,           // slow puncture: low in each of the last 3 trips with tyre data
-    tyreHist: 20            // trips kept in tyres.json
+    tyreHist: 20,           // trips kept in tyres.json
+    modeGapMs: 5000,        // the drive modes' time: a step between rows up to this (a stalled tick too); longer: none
+    modesKeep: 32           // the drive modes kept per trip (a column of odd text: the first 32 codes)
 });
 
 const WHEELS = ['fl', 'fr', 'rl', 'rr'];
@@ -71,6 +77,32 @@ const RAW_NONE = 65535;           // Vehicle2's "no value" (shared/runs.js)
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 const r2 = (v) => Math.round(v * 100) / 100;
 const r3 = (v) => Math.round(v * 1000) / 1000;
+
+/**
+ * FES's drive mode as a wire number (actualValueModeDrivingExperience, the catalog shared/hud.js DRIVE_MODE_NAMES
+ * follows) -> the name the car's binding gives; 0 and 61..63 carry no mode.
+ */
+const MODE_CODES = Object.freeze({
+    1: 'SPORT_DYNAMIC', 2: 'SPORT_EXPERT', 3: 'SPORT_INDIVIDUAL', 4: 'COMFORT', 5: 'COMFORT_PLUS', 6: 'COMFORT_INDIVIDUAL',
+    7: 'ECO_PRO_EFFICIENT', 8: 'ECO_PRO_PLUS', 9: 'ECO_PRO_INDIVIDUAL', 10: 'ADAPTIVE',
+    15: 'PHEV_SPORT_STANDARD', 16: 'PHEV_SPORT_INDIVIDUAL', 17: 'PHEV_HYBRID_STANDARD', 18: 'PHEV_HYBRID_ECO',
+    19: 'PHEV_HYBRID_COMFORT', 20: 'PHEV_ELECTRIC_STANDARD', 21: 'PHEV_ELECTRIC_INDIVIDUAL', 22: 'PHEV_BATTERYCONTROL',
+    23: 'PHEV_SPORT_PLUS', 28: 'BOOST'
+});
+const NO_MODE = new Set([0, 61, 62, 63]);
+
+/** A drive_mode cell as the report counts it: a wire number as its name, an unknown text as it is (40 characters at most); null for none. */
+function modeCode(x) {
+    if (typeof x !== 'string' && !isNum(x)) return null;
+    const s = String(x).trim();
+    if (!s) return null;
+    if (/^\d+$/.test(s)) {
+        const n = Number(s);
+        if (NO_MODE.has(n)) return null;
+        return MODE_CODES[n] || s.slice(0, 40);
+    }
+    return s.slice(0, 40);
+}
 
 /* ---------------- runs ---------------- */
 
@@ -264,6 +296,8 @@ class TripCalc {
         this.rows = 0;
         this.segs = 0;
         this.prevVal = {};           // no fresh mask: each column's value in the row before (a sample is a change)
+        this.modeAt = null;          // the drive mode the row before holds (modeCode), or null
+        this.modeMs = new Map();     // drive mode -> ms
     }
 
     /**
@@ -298,6 +332,8 @@ class TripCalc {
             const r = rows[ri];
             const t = Number(r[1]);
             if (!isNum(t)) continue;
+            // the drive modes: the step since the row before is that row's mode's (lastT is null after a hole or a boot)
+            if (this.modeAt !== null && this.lastT !== null && t > this.lastT && t - this.lastT <= TH.modeGapMs) this._modeAdd(this.modeAt, t - this.lastT);
             if (this.lastT !== null && (t <= this.lastT || t - this.lastT > TH.gapMs)) {
                 const back = t < this.lastT;
                 this.gap();
@@ -324,6 +360,7 @@ class TripCalc {
             const amb = num(ix.amb); if (amb !== null) this.c.amb = amb;
             const oil = num(ix.oil); this.c.oil = oil;
             this.c.mode = txt(ix.mode);
+            this.modeAt = modeCode(this.c.mode);
             this.c.prog = txt(ix.prog);
             this.c.glong = num(ix.glong);
             this.hist.push({ t, seq, off: this.cur.off, timed: this.cur.timed, gear, amb: this.c.amb, oil, mode: this.c.mode, prog: this.c.prog, glong: this.c.glong });
@@ -367,6 +404,13 @@ class TripCalc {
         this.first = true;
         this.prevSpeed = undefined;
         this.prevVal = {};
+    }
+
+    /** ms more in drive mode m (at most TH.modesKeep modes: an odd column's further codes are not counted). */
+    _modeAdd(m, ms) {
+        const was = this.modeMs.get(m);
+        if (was === undefined && this.modeMs.size >= TH.modesKeep) return;
+        this.modeMs.set(m, (was || 0) + ms);
     }
 
     /* ---- the rows kept for the runs' conditions ---- */
@@ -448,7 +492,7 @@ class TripCalc {
         if (!run.timed) this.found.push(run);
     }
 
-    /** -> { runs, runs_n, dropped, runs_bad, tyres: { start, end, med, delta, temps_end }, cold_ms, rows, segs, last } */
+    /** -> { runs, runs_n, dropped, runs_bad, tyres: { start, end, med, delta, temps_end }, cold_ms, modes: [{ mode, ms }], rows, segs, last } */
     finish() {
         this.rowRuns.reset();
         this._settle(Infinity);
@@ -481,6 +525,8 @@ class TripCalc {
             runs_bad: this.runsBad.slice(),
             tyres,
             cold_ms: Math.round(this.coldMs),
+            modes: Array.from(this.modeMs).map((x) => ({ mode: x[0], ms: Math.round(x[1]) })).filter((x) => x.ms > 0)
+                .sort((a, b) => b.ms - a.ms || (a.mode < b.mode ? -1 : a.mode > b.mode ? 1 : 0)),
             rows: this.rows,
             segs: this.segs,
             last: {
@@ -518,4 +564,4 @@ function warnings(view, calc, slow, drop) {
     return out;
 }
 
-module.exports = { TH, WHEELS, PARTNER, KINDS, RowRuns, Wheel, TripCalc, median, relative, slowWheels, dropWheels, cmpRuns, bestRun, warnings, keepRuns, dedup };
+module.exports = { TH, WHEELS, PARTNER, KINDS, MODE_CODES, RowRuns, Wheel, TripCalc, median, relative, slowWheels, dropWheels, cmpRuns, bestRun, warnings, keepRuns, dedup, modeCode };

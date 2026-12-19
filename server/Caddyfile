@@ -23,7 +23,7 @@
 		max_size 2MB
 	}
 	encode gzip
-	# HSTS (the receiver sends it too): a browser never asks the Basic-auth page over http again
+	# HSTS (the receiver sends it too): a browser never asks for the site over plain http again
 	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy receiver:8080
 }

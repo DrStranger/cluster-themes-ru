@@ -43,6 +43,11 @@
  *      the trip's last row, lost first samples; the order (ok, the car's own, faster) for the best, the records and the
  *      tens; the word «машина» in the message and on the pages; a report of receiver 0.31.0 computed again once; after
  *      the update the reports of 0.31.0 before any newer trip, oldest first (no record over 0.31.0's estimates).
+ *  14. (receiver 0.34.0) The drive modes: the time in each (the row before's mode; across a segment border, not across
+ *      a hole, a recorder pause or another boot; a stalled tick counts), wire numbers as names, none for 0 and 61..63,
+ *      an empty or missing column: none, at most 32 codes; the Russian names, unknown codes as they came; the shares
+ *      (whole, summing to 100, «<1%»); the trip page's line, the runs' «Режим / КПП» and /records in Russian, the
+ *      trip's JSON (/ui/api/trip: report.modes, the runs' mode); an older report or none: no line; markup escaped.
  * Node 20 or later (the server runs Node 24).
  */
 const fs = require('fs');
@@ -426,7 +431,7 @@ async function checkReports() {
     ok(repA.dist_km === Math.round(vA.dist_m / 10) / 100 && repA.max_kmh === vA.max.speed_kmh && repA.duration_ms === vA.duration_ms && repA.drive_ms === vA.moving_ms &&
         repA.start === vA.start && repA.end === vA.end && repA.temps.oil_max === 95 && repA.temps.gearbox_max === 80 && repA.tz_min === 60,
     '2 the report\'s numbers are the trip\'s (distance, max speed, duration, driving time, start, end, temperatures, tz)', JSON.stringify([repA.dist_km, vA.dist_m, repA.max_kmh, vA.max.speed_kmh]));
-    ok(JSON.stringify(repA.basis) === JSON.stringify({ segs: 4, last_seq: 3, final: true, missing_n: 0, calc: W.CALC }) && W.CALC === 2 && repA.state_end.odo_km === 12345 && repA.state_end.range_km === 420 &&
+    ok(JSON.stringify(repA.basis) === JSON.stringify({ segs: 4, last_seq: 3, final: true, missing_n: 0, calc: W.CALC }) && W.CALC === 3 && repA.state_end.odo_km === 12345 && repA.state_end.range_km === 420 &&
         repA.state_end.fuel_l === 38, '2 its basis and the state at the end (odometer, range, fuel)', JSON.stringify([repA.basis, repA.state_end]));
     const zA = runOf(repA, '0-100');
     ok(zA.length === 1 && Math.abs(zA[0].t_s - EXP_0100) <= 0.05 && repA.best['0-100'] && repA.records.indexOf('0-100') >= 0,
@@ -598,8 +603,8 @@ async function checkPages() {
     ok(/Мост Telegram не отвечает с 16\.12\.2026 18:10\. Сообщения ждут в очереди\. На сервере: docker compose ps tg; docker compose logs tg/.test(r.text), '5 /tg: the bridge\'s pulse is 20 min old: not answering', r.text.slice(-700));
     fs.writeFileSync(path.join(out, 'status.json'), JSON.stringify({ on: true, why: null, bot: 'catrec_test_bot', at: NOW }));
     r = await get(srv, '/tg');
-    ok(r.text.indexOf('не отвечает') < 0 && /<form method="post" action="\/tg\/code"><button>Получить код<\/button><\/form>/.test(r.text) && /Бот: @catrec_test_bot/.test(r.text),
-        '5 /tg: on, no chat: «Получить код»');
+    ok(r.text.indexOf('не отвечает') < 0 && /<form method="post" action="\/tg\/code">\s*<input type="hidden" name="_csrf" value="[A-Za-z0-9_-]{43}"><button>Получить код<\/button><\/form>/.test(r.text) && /Бот: @catrec_test_bot/.test(r.text),
+        '5 /tg: on, no chat: «Получить код» (its form with the session\'s CSRF token)', r.text.slice(r.text.indexOf('<main>'), r.text.indexOf('<main>') + 600));
     r = await formPost(srv, '/tg/code');
     ok(r.status === 303 && r.headers.location === '/tg?m=code', '5 POST /tg/code: 303 back to /tg', r.status);
     r = await get(srv, '/tg?m=code');
@@ -622,7 +627,8 @@ async function checkPages() {
     fs.writeFileSync(path.join(out, 'status.json'), JSON.stringify({ on: true, bot: '<b>x</b>', at: NOW, last_err: 'blocked' }));
     fs.writeFileSync(path.join(out, 'sent.json'), JSON.stringify({ v: 1, sent: [{ id: 'trip-' + CAR + '-' + tripA, at: NOW - 60000, ok: true }, { id: 'test-1', at: NOW, ok: false, code: '<i>' }] }));
     r = await get(srv, '/tg');
-    ok(/Отчёты приходят в чат ••••0123 с 16\.12\.2026\./.test(r.text) && /action="\/tg\/test"><button>Проверить/.test(r.text) && /action="\/tg\/unbind"><button>Отвязать/.test(r.text) &&
+    ok(/Отчёты приходят в чат ••••0123 с 16\.12\.2026\./.test(r.text) && /action="\/tg\/test">\s*<input type="hidden" name="_csrf" value="[^"]+"><button>Проверить/.test(r.text) &&
+        /action="\/tg\/unbind">\s*<input type="hidden" name="_csrf" value="[^"]+"><button>Отвязать/.test(r.text) &&
         r.text.indexOf(String(CHAT)) < 0 && /Бот заблокирован в чате/.test(r.text) && r.text.indexOf('<b>x</b>') < 0 && r.text.indexOf('<i>') < 0 && /не отвечено|не отправлено: ошибка/.test(r.text),
     '5 /tg bound: the chat\'s last 4 digits only, «Проверить», «Отвязать», blocked, the last messages; a bot name or code with markup is not shown', r.text.slice(r.text.indexOf('<main>')));
     r = await formPost(srv, '/tg/test');
@@ -644,8 +650,12 @@ async function checkPages() {
     ok(r.status === 403 && /<a href="\/tg">Назад<\/a>/.test(r.text) && fs.readFileSync(path.join(dir, 'tg', 'in', 'control.json'), 'utf8') === ctlBefore, '5 a POST from another site: 403 with «Назад» to /tg, control.json untouched', r.status);
     const noAuth = [await RC.request(srv, { path: '/records' }), await RC.request(srv, { path: '/tg' }),
         await RC.request(srv, { method: 'POST', path: '/tg/code', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + srv.port } })];
-    ok(noAuth.every((x) => x.status === 401) && fs.readFileSync(path.join(dir, 'tg', 'in', 'control.json'), 'utf8') === ctlBefore,
-        '5 without the owner\'s password: /records, /tg and POST /tg/code are 401', noAuth.map((x) => x.status).join(' '));
+    // receiver 0.34.0: without a session a page goes to the login page, a POST gets 401 and does nothing
+    ok(noAuth[0].status === 303 && noAuth[0].headers.location === '/login?next=%2Frecords' && noAuth[1].status === 303 && noAuth[1].headers.location === '/login?next=%2Ftg' &&
+        noAuth[2].status === 401 && fs.readFileSync(path.join(dir, 'tg', 'in', 'control.json'), 'utf8') === ctlBefore,
+        '5 without a session: /records and /tg 303 to /login?next=, POST /tg/code 401, control.json untouched', noAuth.map((x) => x.status + ' ' + (x.headers.location || '')).join(' '));
+    r = await RC.request(srv, { method: 'POST', path: '/tg/code', body: '', headers: { authorization: RC.SESSION, 'x-csrf-token': null, 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + srv.port, 'sec-fetch-site': 'same-origin' } });
+    ok(r.status === 403 && fs.readFileSync(path.join(dir, 'tg', 'in', 'control.json'), 'utf8') === ctlBefore, '5 POST /tg/code with the session but without its CSRF token: 403, control.json untouched', r.status);
     r = await formPost(srv, '/tg/nothing');
     ok(r.status === 405, '5 an unknown action under /tg/: not taken', r.status);
     await srv.close();
@@ -1202,8 +1212,10 @@ async function checkCarRuns() {
     ok(pg.status === 200 && boxOf(pg.text).indexOf('машина') < 0 && /4,2\d с/.test(boxOf(pg.text)), '13 ... the old trip\'s: no «машина»');
     pg = await get(srv, '/records');
     ok(/<dt>0–100<\/dt><dd>4,93 с <span class="muted">машина<\/span> · /.test(pg.text) && pg.text.indexOf(P.CAR_NOTE) > 0, '13 /records: the best 0-100 is the car\'s own, marked «машина», with the note', pg.text.slice(pg.text.indexOf('<h1>'), pg.text.indexOf('<h1>') + 600));
-    // a report of receiver 0.31.0 (its basis without calc): computed again once, quietly
-    const qn = fs.readdirSync(path.join(dir, 'tg', 'queue')).length;
+    // a report of receiver 0.31.0 (its basis without calc): computed again once, quietly. The checks' login on the new
+    // server queues its own note (receiver 0.34.0: test-login-*), so only the trip messages are counted
+    const tripQ = () => fs.readdirSync(path.join(dir, 'tg', 'queue')).filter((f) => /^trip-/.test(f)).length;
+    const qn = tripQ();
     const ixf = path.join(dir, 'reports', CAR, 'index.json');
     const ix2 = readJ(ixf);
     delete ix2.trips[tNew].basis.calc;
@@ -1220,7 +1232,7 @@ async function checkCarRuns() {
     NOW += 60000;
     const sw = await srv.hook.sweep();
     const r3 = readJ(rf);
-    ok(said && sw.done === 1 && r3.basis.calc === W.CALC && r3.runs.length === 2 && r3.runs[0].source === 'car' && r3.queued && fs.readdirSync(path.join(dir, 'tg', 'queue')).length === qn,
+    ok(said && sw.done === 1 && r3.basis.calc === W.CALC && r3.runs.length === 2 && r3.runs[0].source === 'car' && r3.queued && tripQ() === qn,
         '13 a report made by receiver 0.31.0 (no calc in its basis): «пересчитается по новым правилам», then computed again once with the car\'s runs, no second message', JSON.stringify([said, sw, r3.basis]));
     await srv.close();
 
@@ -1352,8 +1364,10 @@ async function checkOneWriter() {
     const acts = [await formPost(srv, '/tg/code'), await formPost(srv, '/tg/test')];
     fs.chmodSync(path.join(rd, 'tg', 'out'), 0o700);
     const badR = LOGS.slice(m0).filter((l) => /"lvl":"(warn|error)"/.test(l));
+    const q10 = fs.readdirSync(path.join(rd, 'tg', 'queue')).sort();
     ok(pages.every((p) => p.status === 200) && acts.every((a) => a.status === 303 && /m=(code|test)$/.test(a.headers.location)) && !badR.length &&
-        fs.readdirSync(path.join(rd, 'tg', 'queue')).length === 2, '10 the receiver with tg/out 0500: report, queue, pages and actions work; no write error', badR.join(' ').slice(0, 300) + acts.map((a) => a.headers.location).join(','));
+        q10.length === 3 && q10.filter((f) => /^trip-/.test(f)).length === 1 && q10.indexOf('test-1.json') >= 0 && q10.filter((f) => /^test-login-\d+-[0-9a-f]{6}\.json$/.test(f)).length === 1,
+    '10 the receiver with tg/out 0500: report, queue (the trip, «Проверить», the login\'s note), pages and actions work; no write error', badR.join(' ').slice(0, 300) + acts.map((a) => a.headers.location).join(',') + ' ' + q10.join(','));
     await srv.close();
 }
 
@@ -1450,6 +1464,190 @@ async function checkLogFields() {
     ok(NET_BAD.length === 0, '12 the network fuse: no request to any host but 127.0.0.1, no DNS lookup', NET_BAD.slice(0, 5).join(', '));
 }
 
+/* ======================= 14. drive modes ======================= */
+
+const MODE_SI_C = (t) => (t < 62 ? 'SPORT_INDIVIDUAL' : 'COMFORT');
+const modesOf = (res) => JSON.stringify(res.modes);
+const modeList = (pairs) => JSON.stringify(pairs.map((x) => ({ mode: x[0], ms: x[1] })));
+
+function checkModesCalc() {
+    // 100 s at 10 Hz (rows 0..999), two segments of 60 s: SPORT INDIVIDUAL to 62 s, then COMFORT; each step is the mode
+    // of the row before it: rows 0..619 give 620 steps, rows 620..998 give 379
+    const base = { durS: 100, off: T0 - MONO0, rowMs: 100, speed: () => 50, vals: { drive_mode: MODE_SI_C, program: () => 'D' } };
+    let res = calcRows(sim(base), base);
+    ok(modesOf(res) === modeList([['SPORT_INDIVIDUAL', 62000], ['COMFORT', 37900]]), '14 the time in each mode: SPORT_INDIVIDUAL 62 000 ms, COMFORT 37 900 ms (the step across the segment border too)', modesOf(res));
+    res = calcRows(sim(base), base, [0, 2]);
+    ok(modesOf(res) === modeList([['SPORT_INDIVIDUAL', 61900], ['COMFORT', 37900]]), '14 seq 1 missing: the step across the hole goes to no mode', modesOf(res));
+    let o = Object.assign({}, base, { gaps: [[30, 40]] });
+    res = calcRows(sim(o), o);
+    ok(modesOf(res) === modeList([['SPORT_INDIVIDUAL', 51900], ['COMFORT', 37900]]), '14 a recorder pause of 10.1 s (over 5 s): not counted', modesOf(res));
+    o = Object.assign({}, base, { gaps: [[30, 30.9]] });
+    res = calcRows(sim(o), o);
+    ok(modesOf(res) === modeList([['SPORT_INDIVIDUAL', 62000], ['COMFORT', 37900]]), '14 a stalled tick (one step of 1 s, over the runs\' 500 ms): counted', modesOf(res));
+    // another boot between the segments: the step across is no mode's
+    const rows = sim(base);
+    const segs = segsOf(rows.slice(0, 600), { trip: '20261216-1830-md0001', off: base.off, final: false }).concat(
+        segsOf(rows.slice(600), { trip: '20261216-1830-md0001', off: base.off, seq0: 1, boot: '3f1c2b9a-0000-4000-8000-0000000000b2' }));
+    res = calcSegs(segs);
+    ok(modesOf(res) === modeList([['SPORT_INDIVIDUAL', 61900], ['COMFORT', 37900]]), '14 another boot between the segments: the step across goes to no mode', modesOf(res));
+    // wire numbers: 3 is SPORT_INDIVIDUAL (one entry with the name), 0 and 61 carry no mode
+    o = Object.assign({}, base, { vals: { drive_mode: (t) => (t < 20 ? 3 : t < 40 ? 'SPORT_INDIVIDUAL' : t < 50 ? 0 : t < 60 ? '61' : t < 80 ? 'COMFORT' : 4) } });
+    res = calcRows(sim(o), o);
+    ok(modesOf(res) === modeList([['SPORT_INDIVIDUAL', 40000], ['COMFORT', 39900]]), '14 wire numbers: 3 and SPORT_INDIVIDUAL one entry, 4 is COMFORT; 0 and 61 no mode', modesOf(res));
+    // unknown codes as they came; an empty cell is no mode
+    o = Object.assign({}, base, { vals: { drive_mode: (t) => (t < 10 ? '' : t < 30 ? 'MATCHED' : 'COMFORT') } });
+    res = calcRows(sim(o), o);
+    ok(modesOf(res) === modeList([['COMFORT', 69900], ['MATCHED', 20000]]), '14 an unknown code is kept as it came; the empty start is no mode', modesOf(res));
+    res = calcRows(sim(Object.assign({ durS: 60, off: T0 - MONO0 }, DRIVE)), {});
+    ok(Array.isArray(res.modes) && res.modes.length === 0, '14 no drive_mode in the rows: modes []', modesOf(res));
+    o = Object.assign({}, base, { vals: { drive_mode: () => '' } });
+    res = calcRows(sim(o), o);
+    ok(res.modes.length === 0, '14 the column always empty: modes []', modesOf(res));
+    // an odd column: a new code each row, 40 of them; the first 32 are counted
+    o = Object.assign({}, base, { durS: 10, vals: { drive_mode: (t, i) => 'CODE_' + (i % 40) } });
+    res = calcRows(sim(o), o);
+    ok(res.modes.length === C.TH.modesKeep && C.TH.modesKeep === 32 && res.modes.every((x) => /^CODE_([0-9]|[12][0-9]|3[01])$/.test(x.mode)), '14 at most 32 codes a trip (the first ones)', res.modes.length);
+    ok(C.modeCode(' 3 ') === 'SPORT_INDIVIDUAL' && C.modeCode(7) === 'ECO_PRO_EFFICIENT' && C.modeCode('11') === '11' && C.modeCode('63') === null && C.modeCode(null) === null &&
+        C.modeCode('x'.repeat(60)) === 'x'.repeat(40), '14 modeCode: a number as its name, an unknown number as it is, 63 none, 40 characters at most');
+}
+
+function checkModeNames() {
+    const want = {
+        SPORT_INDIVIDUAL: 'Спорт индивидуальный', COMFORT: 'Комфорт', ECO_PRO_EFFICIENT: 'Эко Про', SPORT: 'Спорт', SPORT_PLUS: 'Спорт+', SPORT_DYNAMIC: 'Спорт',
+        SPORT_EXPERT: 'Спорт+', COMFORT_PLUS: 'Комфорт+', COMFORT_INDIVIDUAL: 'Комфорт индивидуальный', ECO_PRO_PLUS: 'Эко Про+', ECO_PRO_INDIVIDUAL: 'Эко Про индивидуальный',
+        ADAPTIVE: 'Адаптивный', PHEV_SPORT_PLUS: 'Спорт+', PHEV_HYBRID_ECO: 'Гибрид Эко Про', 3: 'Спорт индивидуальный', sport: 'Спорт', comfort: 'Комфорт', eco: 'Эко Про',
+        'SPORT PLUS': 'Спорт+', NEW_MODE_X: 'NEW_MODE_X', 42: '42'
+    };
+    const bad = Object.keys(want).filter((k) => P.modeName(k) !== want[k]);
+    ok(!bad.length, '14 the Russian names (SPORT_INDIVIDUAL «Спорт индивидуальный», COMFORT «Комфорт», ...); an unknown code as it came', bad.map((k) => k + '=' + P.modeName(k)).join(' '));
+    const unnamed = Object.keys(C.MODE_CODES).filter((n) => !/[А-Яа-я]/.test(P.modeName(n)) && C.MODE_CODES[n] !== 'BOOST');
+    ok(!unnamed.length && P.modeName('') === null && P.modeName('0') === null && P.modeName(undefined) === null, '14 every wire number has a Russian name (BOOST aside); none for empty and 0', unnamed.join(' '));
+    let m = P.modeShares([{ mode: 'SPORT_INDIVIDUAL', ms: 62000 }, { mode: 'COMFORT', ms: 37900 }]);
+    ok(m && m.text === 'Спорт индивидуальный 62%, Комфорт 38%' && JSON.stringify(m.list) === JSON.stringify([
+        { code: 'SPORT_INDIVIDUAL', label: 'Спорт индивидуальный', ms: 62000, pct: 62 }, { code: 'COMFORT', label: 'Комфорт', ms: 37900, pct: 38 }]),
+    '14 the shares: «Спорт индивидуальный 62%, Комфорт 38%», each with its code, ms and percent', JSON.stringify(m));
+    m = P.modeShares([{ mode: 'A', ms: 1 }, { mode: 'B', ms: 1 }, { mode: 'C', ms: 1 }]);
+    ok(m && m.list.reduce((a, x) => a + x.pct, 0) === 100 && m.list.every((x) => x.pct === 33 || x.pct === 34), '14 three equal shares: whole percents summing to 100', m && m.text);
+    m = P.modeShares([{ mode: 'SPORT_INDIVIDUAL', ms: 99700 }, { mode: 'ECO_PRO_EFFICIENT', ms: 300 }]);
+    ok(m && m.text === 'Спорт индивидуальный 99%, Эко Про <1%', '14 a share under half a percent: «<1%», the longest 99, not 100', m && m.text);
+    m = P.modeShares([{ mode: 'SPORT', ms: 3000 }, { mode: 'SPORT_DYNAMIC', ms: 1000 }, { mode: 'COMFORT', ms: 4000 }]);
+    ok(m && m.text === 'Комфорт 50%, Спорт 50%' && m.list[1].code === 'SPORT' && m.list[1].ms === 4000, '14 two codes of one name: one entry (its longest code)', m && JSON.stringify(m.list));
+    m = P.modeShares([{ mode: 'COMFORT', ms: 5 }]);
+    ok(m && m.text === 'Комфорт 100%', '14 one mode: «Комфорт 100%»', m && m.text);
+    const none = [undefined, null, [], 'x', [{ mode: '', ms: 5 }, { mode: '0', ms: 4 }, { ms: 3 }, null, { mode: 'A', ms: -1 }, { mode: 'B', ms: 'x' }]];
+    ok(none.every((x) => P.modeShares(x) === null), '14 none, an older report (no modes), broken entries only: null');
+}
+
+async function checkModesPages() {
+    const dir = tmpDir();
+    NOW = T0;
+    const srv = await startRecv(dir);
+    const trip = '20261216-1820-mp0001', plain = '20261216-1810-mp0002';
+    const o = Object.assign({}, DRIVE, { speed: launchV(3), vals: Object.assign({}, DRIVE.vals, { drive_mode: MODE_SI_C, program: () => 'S' }) });
+    const segs = tripSegs(trip, 100, T0 - 10 * 60000, o);
+    await upload(srv, segs);
+    await upload(srv, tripSegs(plain, 100, T0 - 20 * 60000, DRIVE));
+    await srv.hook.sweep();
+    await srv.hook.sweep();
+    const calc = calcSegs(segs);
+    const repF = path.join(dir, 'reports', CAR, trip + '.json');
+    const rep = readJ(repF);
+    ok(rep && rep.runs.length === 2 && rep.runs.every((x) => x.drive_mode === 'SPORT_INDIVIDUAL') && modesOf(calc) === modeList([['SPORT_INDIVIDUAL', 62000], ['COMFORT', 37900]]),
+        '14 the trip through the receiver: 0-100 and 80-120 in SPORT_INDIVIDUAL; calc gives the modes', rep && JSON.stringify([rep.runs.map((r) => r.drive_mode), calc.modes]));
+    if (!rep) { await srv.close(); return; }
+    ok(JSON.stringify(rep.modes) === modesOf(calc) && rep.basis.calc === 3 && W.CALC === 3, '14 the report keeps report_calc\'s modes (receiver 0.34.0: calculation 3)', JSON.stringify([rep.modes, rep.basis]));
+    let r = await get(srv, '/t/' + CAR + '/' + trip);
+    const b = r.text.slice(r.text.indexOf('<h2>Отчёт'));
+    ok(r.status === 200 && b.indexOf('<p>Режимы езды: Спорт индивидуальный 62%, Комфорт 38%</p>') > 0 && b.indexOf('<td>Спорт индивидуальный / S</td>') > 0 && b.indexOf('SPORT_INDIVIDUAL') < 0,
+        '14 the trip page: «Режимы езды: Спорт индивидуальный 62%, Комфорт 38%»; the run\'s «Режим / КПП» in Russian, no raw code', b.slice(0, 900));
+    r = await get(srv, '/ui/api/trip?car=' + CAR + '&trip=' + trip);
+    const jr = r.json && r.json.report;
+    ok(jr && jr.state === 'ok' && jr.modes && jr.modes.text === 'Спорт индивидуальный 62%, Комфорт 38%' && jr.modes.list.length === 2 && jr.modes.list[0].code === 'SPORT_INDIVIDUAL' &&
+        jr.modes.list[0].pct === 62 && jr.modes.list[1].ms === 37900 && jr.runs[0].mode === 'Спорт индивидуальный / S',
+    '14 the trip\'s JSON (/ui/api/trip): report.modes { text, list [{ code, label, ms, pct }] }, the run\'s mode in Russian', r.status + ' ' + JSON.stringify(jr && [jr.modes, jr.runs && jr.runs[0]]));
+    r = await get(srv, '/records');
+    const rj = await get(srv, '/ui/api/records');
+    ok(r.text.indexOf('Спорт индивидуальный / S') > 0 && r.text.indexOf('SPORT_INDIVIDUAL') < 0 && rj.json && rj.json.cars[0].last.some((x) => x.mode === 'Спорт индивидуальный / S'),
+        '14 /records and its JSON: the runs\' mode in Russian', rj.json && JSON.stringify(rj.json.cars[0].last.map((x) => x.mode)));
+    // the trip without the column: no line, modes null
+    const repP = readJ(path.join(dir, 'reports', CAR, plain + '.json'));
+    r = await get(srv, '/t/' + CAR + '/' + plain);
+    const jp = (await get(srv, '/ui/api/trip?car=' + CAR + '&trip=' + plain)).json;
+    ok(repP && (repP.modes === undefined || (Array.isArray(repP.modes) && !repP.modes.length)) && r.text.indexOf('Режим езды') < 0 && r.text.indexOf('Режимы езды') < 0 &&
+        jp && jp.report && jp.report.state === 'ok' && jp.report.modes === null, '14 a trip without drive_mode: no line on the page, modes null in the JSON', jp && JSON.stringify(jp.report && jp.report.modes));
+    // an older report (no modes) shows no line; one code with markup is shown as text
+    delete rep.modes;
+    fs.writeFileSync(repF, JSON.stringify(rep));
+    r = await get(srv, '/t/' + CAR + '/' + trip);
+    ok(r.text.indexOf('Режимы езды') < 0 && r.text.indexOf('Режим езды') < 0 && /<h2>Отчёт<\/h2>/.test(r.text), '14 a report without modes (receiver 0.33): no line');
+    // a report of calculation 2 (receiver 0.33) is computed again once, quietly: now with its modes
+    const ix = await srv.hook.rs.index(CAR);
+    rep.basis = Object.assign({}, rep.basis, { calc: 2 });
+    ix.trips[trip].basis = Object.assign({}, ix.trips[trip].basis, { calc: 2 });
+    fs.writeFileSync(repF, JSON.stringify(rep));
+    r = await get(srv, '/t/' + CAR + '/' + trip);
+    const stale = /Отчёт скоро пересчитается по новым правилам/.test(r.text);
+    await srv.hook.sweep();
+    const again = readJ(repF);
+    r = await get(srv, '/t/' + CAR + '/' + trip);
+    ok(stale && again && again.basis.calc === 3 && JSON.stringify(again.modes) === modesOf(calc) && r.text.indexOf('<p>Режимы езды: Спорт индивидуальный 62%, Комфорт 38%</p>') > 0,
+        '14 a report of receiver 0.33 (calculation 2, no modes): «пересчитается по новым правилам», then computed again with the modes', JSON.stringify(again && [again.basis, again.modes]));
+    rep.modes = [{ mode: '<img src=x>', ms: 5000 }];
+    rep.runs[0].drive_mode = 'NEW_MODE<b>';
+    fs.writeFileSync(repF, JSON.stringify(rep));
+    r = await get(srv, '/t/' + CAR + '/' + trip);
+    ok(r.text.indexOf('<img src=x>') < 0 && r.text.indexOf('<p>Режим езды: &lt;img src=x&gt; 100%</p>') > 0 && r.text.indexOf('NEW_MODE&lt;b&gt; / S') > 0 && r.text.indexOf('NEW_MODE<b>') < 0,
+        '14 an unknown code as it came, escaped (one mode: «Режим езды»)', r.text.slice(r.text.indexOf('<h2>Отчёт'), r.text.indexOf('<h2>Отчёт') + 400));
+    await srv.close();
+}
+
+// the update to calculation 3 over many reports of calculation 2 (review R034-2): those have the same runs (3 adds only
+// the modes), so a trip that ends after the update goes first, with its message on time; they follow, oldest first
+async function checkModesOrder() {
+    const dir = tmpDir();
+    NOW = T0;
+    let srv = await startRecv(dir);
+    fs.writeFileSync(path.join(dir, 'tg', 'out', 'status.json'), JSON.stringify({ on: true, bot: 'catrec_test_bot', at: NOW }));
+    fs.writeFileSync(path.join(dir, 'tg', 'out', 'chat.json'), JSON.stringify({ chat_id: CHAT, bound_at: T0 - 9 * 24 * HOUR, bind_n: 1 }));
+    const olds = ['20261210-0900-mo0001', '20261211-0900-mo0002', '20261212-0900-mo0003', '20261213-0900-mo0004'];
+    for (let i = 0; i < olds.length; i++) await upload(srv, tripSegs(olds[i], 120, T0 - (6 - i) * 24 * HOUR, DRIVE));
+    await srv.hook.sweep();
+    await srv.hook.sweep();
+    const ixf = path.join(dir, 'reports', CAR, 'index.json');
+    const repOf = (t) => readJ(path.join(dir, 'reports', CAR, t + '.json'));
+    const ix = readJ(ixf);
+    const made = olds.every((t) => ix.trips[t] && repOf(t));
+    olds.forEach((t) => {
+        ix.trips[t].basis.calc = 2;
+        const r = repOf(t);
+        r.basis.calc = 2;
+        delete r.modes;
+        fs.writeFileSync(path.join(dir, 'reports', CAR, t + '.json'), JSON.stringify(r));
+    });
+    fs.writeFileSync(ixf, JSON.stringify(ix));
+    await srv.close();
+    srv = await startRecv(dir);
+    const fresh = '20261216-1815-mo0005';
+    NOW += 60000;
+    await upload(srv, tripSegs(fresh, 120, NOW - 5 * 60000, DRIVE));
+    NOW += 60000;
+    const s1 = await srv.hook.sweep();
+    const rf = repOf(fresh);
+    let q = null;
+    try { q = readJ(path.join(dir, 'tg', 'queue', 'trip-' + CAR + '-' + fresh + '.json')); } catch (e) { q = null; }
+    const doneOld = olds.filter((t) => readJ(ixf).trips[t].basis.calc === W.CALC);
+    ok(made && W.RUNS_CALC === 2 && s1.done === 3 && s1.left === 2 && rf && rf.basis.calc === W.CALC && rf.queued && q && q.silent === false &&
+        JSON.stringify(doneOld) === JSON.stringify(olds.slice(0, 2)),
+    '14 after the update over reports of calculation 2: a trip that just ended is made in the first pass, its message on time (not silent); then the older ones, oldest first',
+    JSON.stringify([made, s1, !!rf, rf && rf.queued, q && q.silent, doneOld]));
+    const s2 = await srv.hook.sweep();
+    const ixAll = readJ(ixf);
+    ok(s2.done === 2 && s2.left === 0 && olds.every((t) => ixAll.trips[t].basis.calc === W.CALC && Array.isArray(repOf(t).modes)) &&
+        fs.readdirSync(path.join(dir, 'tg', 'queue')).filter((f) => /^trip-/.test(f)).length === 1,
+    '14 ... the rest of calculation 2 made again quietly in the next pass (their modes now, no message)', JSON.stringify(s2));
+    await srv.close();
+}
+
 async function main() {
     if (process.argv[2] === '--heap-child') return heapChild(process.argv[3]);
     const t0 = Date.now();
@@ -1468,6 +1666,7 @@ async function main() {
         if (want(10)) await checkOneWriter();
         if (want(11)) await checkFiles();
         if (want(13)) await checkCarRuns();
+        if (want(14)) { checkModesCalc(); checkModeNames(); await checkModesPages(); await checkModesOrder(); }
         if (want(12)) await checkLogFields();
     } finally {
         rmAll();

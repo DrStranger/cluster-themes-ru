@@ -8,6 +8,10 @@ export type AppInfo = {
   pending: number;
   pairOpen: boolean;
   tiles: boolean;
+  /** the session's CSRF token: every POST of the page sends it as x-csrf-token (lib/api.ts) */
+  csrf: string | null;
+  /** the owner's login name */
+  user: string | null;
 };
 
 export type Max = { speed: number | null; rpm: number | null; boost: number | null; oil: number | null; coolant: number | null; gearbox: number | null };
@@ -68,6 +72,8 @@ export type Report =
       stale: 'segs' | 'rules' | null;
       partial: boolean;
       warnings: string[];
+      /** the drive modes' shares of the trip (receiver 0.34.0); null for an older report or none recorded */
+      modes?: { text: string; list: { code: string; label: string; ms: number; pct: number }[] } | null;
       runs: Run[];
       runsMore: number;
       notes: { inexact: boolean; car: boolean };

@@ -1,16 +1,23 @@
 'use strict';
 /**
  * ui_web.js - the owner's web page (server/web: React, Tailwind, shadcn/ui), a receiver module (receiver.js
- * MODULE_FILES). Behind the same Basic login as the old pages:
+ * MODULE_FILES). Behind the same login as the old pages (lib/login.js: a live session, else /login), but for the
+ * built files the login page itself needs (publicFile below):
  *
  *   /, /t/<car>/<trip>, /cars, /records, /tg, /cams, /racebox, /racebox/<car>/<id>
  *                          the page (dist/index.html) when it is built; ?old=1 gives the old pages instead (kept in a
  *                          cookie until ?old=0), and without dist/ the old pages are all there is. The downloads (.csv,
  *                          .gpx, .vbo, logs) and every POST stay the old pages' (receiver.js asks screen() first).
- *   /ui/assets/<file>      its built files (names carry a hash: cached for a year); /ui/<screen> -> /<screen>
+ *   /ui/assets/<file>      its built files (names carry a hash: cached for a year), and /ui/favicon.svg: public, with
+ *                          no session (the login page's style sheet and fonts; static files of the bundle, no data);
+ *                          /ui/<screen> -> /<screen>
+ *   dist/login.html        the login page in the site's look (a second Vite entry, no script): receiver.js asks
+ *                          loginTemplate() and fills its placeholders (login.js fillTemplate); without it, or with
+ *                          ?old=1's cookie, the plain form of the old pages
  *   /ui/tiles/<z>/<x>/<y>.png   the map under the tracks, through the receiver and its cache (lib/tiles.js): the
  *                          browser never asks a tile server. RECV_TILES=off: none (the page draws the track alone).
- *   /ui/api/app            the frame: version, time zone, which modules there are, pairings waiting
+ *   /ui/api/app            the frame: version, time zone, which modules there are, pairings waiting; the session's
+ *                          CSRF token (csrf: the page's POSTs send it as x-csrf-token) and the login name (user)
  *   /ui/api/trips?p=N      the trips, newest first; disk use; the month; km per day for two weeks
  *   /ui/api/trip?car=&trip=[&more=1]   one trip: its numbers, the charts' columns, the G-G grid, the track (in metres
  *                          from its own corner for the drawing without a map, and its points' latitude and longitude for
@@ -38,6 +45,8 @@ const { Tiles, OSM_URL } = require('./tiles');
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
     "connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+// the login page in the site's look: no script at all, its style sheet and fonts from this site only
+const LOGIN_CSP = "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 const TYPES = {
     '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
     '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json',
@@ -126,11 +135,11 @@ function make(ctx) {
 
     /* ---------------- the files ---------------- */
 
-    /** cache: true for a hashed asset (a year), a string for its own Cache-Control, else no-store. */
-    function sendFile(res, file, cache) {
+    /** cache: true for a hashed asset (a year), a string for its own Cache-Control, else no-store. bare: a 404 without the site's header. */
+    function sendFile(res, file, cache, bare) {
         return new Promise((resolve) => {
             const rs = fs.createReadStream(file);
-            rs.on('error', () => { if (!res.headersSent) ctx.ui.notFound(res); else res.destroy(); resolve(); });
+            rs.on('error', () => { if (!res.headersSent) ctx.ui.notFound(res, bare ? { bare: true } : null); else res.destroy(); resolve(); });
             rs.on('open', () => {
                 let size = null;
                 try { size = fs.fstatSync(rs.fd).size; } catch (e) { /* unknown */ }
@@ -153,12 +162,50 @@ function make(ctx) {
         return sendFile(res, path.join(dist, 'index.html'), false);
     }
 
-    function asset(req, res, name, dir) {
-        if (!FILE_RE.test(name) || name.indexOf('..') >= 0 || !TYPES[path.extname(name)]) return ctx.ui.notFound(res);
+    /** pub: asked before the session gate (publicFile): a 404 without the site's header. */
+    function asset(req, res, name, dir, pub) {
+        const nf = pub ? { bare: true } : null;
+        if (!FILE_RE.test(name) || name.indexOf('..') >= 0 || !TYPES[path.extname(name)]) return ctx.ui.notFound(res, nf);
         const file = path.join(dist, dir, name);
-        if (path.dirname(file) !== path.join(dist, dir)) return ctx.ui.notFound(res);
-        return sendFile(res, file, dir === 'assets');
+        if (path.dirname(file) !== path.join(dist, dir)) return ctx.ui.notFound(res, nf);
+        return sendFile(res, file, dir === 'assets', pub);
     }
+
+    /**
+     * The login page's template (dist/login.html, made by Vite from server/web/login.html), read again when its mtime
+     * changes; null without a build, or when the owner chose the old pages (?old=1's cookie): receiver.js then shows
+     * the plain form. The placeholders are filled by login.js fillTemplate, every value escaped. HTML comments are
+     * dropped when it is read: any visitor gets this page, and a note there would only tell them about the server.
+     */
+    let loginCache = null;      // { mtime, size, text }
+    function loginTemplate(req) {
+        if (!dist || oldWanted(req)) return null;
+        const file = path.join(dist, 'login.html');
+        let st;
+        try { st = fs.statSync(file); } catch (e) { return null; }
+        if (!st.isFile() || st.size > 256 * 1024) return null;
+        if (!loginCache || loginCache.mtime !== st.mtimeMs || loginCache.size !== st.size) {
+            try { loginCache = { mtime: st.mtimeMs, size: st.size, text: fs.readFileSync(file, 'utf8').replace(/<!--[\s\S]*?-->\n?/g, '') }; } catch (e) { return null; }
+        }
+        // a template without the form's token is not one this receiver can fill: the plain form instead
+        return loginCache.text.indexOf('__CC_CSRF__') >= 0 ? loginCache.text : null;
+    }
+    ctx.uiLogin = loginTemplate;
+    ctx.uiLoginCsp = LOGIN_CSP;
+
+    /**
+     * The built files any visitor may have, without a session: the hashed files under /ui/assets/ and the icons at
+     * /ui/<name>.svg|png|ico. receiver.js asks this before its session gate (GET and HEAD only). -> handler or null.
+     */
+    function publicFile(p) {
+        if (!dist) return null;
+        let m = /^\/ui\/assets\/([^/]+)$/.exec(p);
+        if (m) return (req, res) => asset(req, res, m[1], 'assets', true);
+        m = /^\/ui\/([^/]+\.(svg|png|ico))$/.exec(p);
+        if (m) return (req, res) => asset(req, res, m[1], '', true);
+        return null;
+    }
+    ctx.uiPublic = publicFile;
 
     /* ---------------- the data ---------------- */
 
@@ -175,11 +222,14 @@ function make(ctx) {
     }
 
     function app(req, res) {
+        // the session receiver.js let through (its CSRF token, for the page's POSTs) and the owner's login name
+        const s = ctx.sessionOf ? ctx.sessionOf(req) : null;
         json(res, {
             version: ctx.version || null, tz: cfg.tz, built: built(),
             modules: { cams: !!(mod('cams') && mod('cams').data), reports: !!mod('reports'), racebox: !!mod('racebox') },
             tiles: !!tiles,
-            pending: keys.pendingList().length, pairOpen: keys.windowLeft() > 0
+            pending: keys.pendingList().length, pairOpen: keys.windowLeft() > 0,
+            csrf: s && s.csrf ? s.csrf : null, user: ctx.ownerName ? ctx.ownerName() : null
         });
     }
 
@@ -420,15 +470,20 @@ function make(ctx) {
      * receiver.js asks this first for a GET of a screen's path: the page when it is built (and the owner has not asked
      * for the old one), else null and the old page answers. ?old=1 / ?old=0 set and clear the wish in a cookie.
      */
+    function oldWanted(req) {
+        return new RegExp('(?:^|;\\s*)' + OLD_COOKIE + '=old(?:;|$)').test(String(req.headers.cookie || ''));
+    }
+
     function screen(req, res, url) {
         if (!built() || !ROOT_RE.test(url.pathname)) return null;
         const q = url.searchParams.get('old');
+        // appended, never set: the same answer may carry the session's rotated id (receiver.js)
         if (q === '1') {
-            res.setHeader('set-cookie', OLD_COOKIE + '=old; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly');
+            H.appendCookie(res, OLD_COOKIE + '=old; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly');
             return null;
         }
-        if (q === '0') res.setHeader('set-cookie', OLD_COOKIE + '=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly');
-        else if (new RegExp('(?:^|;\\s*)' + OLD_COOKIE + '=old(?:;|$)').test(String(req.headers.cookie || ''))) return null;
+        if (q === '0') H.appendCookie(res, OLD_COOKIE + '=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly');
+        else if (oldWanted(req)) return null;
         return index(req, res);
     }
     ctx.uiScreen = screen;
@@ -480,4 +535,4 @@ function make(ctx) {
     };
 }
 
-module.exports = { make, CSP };
+module.exports = { make, CSP, LOGIN_CSP };

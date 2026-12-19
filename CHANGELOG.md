@@ -4,6 +4,54 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 19 2026
 
+- **Receiver 0.34.0: a login page instead of the browser's pop-up, and the drive modes on the trip pages.** Server
+  side only (`server/`, `tools/`).
+  - **Login:** the site asks for the login and password on a page of its own, in the site's look (no script), instead
+    of the browser's pop-up. The same login and password as before: the first start moves them from `.env` into
+    `data/auth/owner.json` (a scrypt hash only) and logs `auth_migrated` once; from then on that file wins. Keep
+    `RECV_UI_PASS` in `.env` until 0.34 is confirmed: receiver 0.33 does not start without it, so a rollback needs
+    the line back, and 0.33 knows only that password (README «Пароль»). A password manager saves and fills
+    them. A login lasts 30 days from the last visit, 90 days at most. «Выйти» on every page (the new look's menu, the
+    old pages' header). A Basic `Authorization` header is no longer read.
+  - **Telegram:** a note on each new login, with the device and the time («Вход на сайт: iPhone · Safari, 19.12 в
+    03:15»), never the address; one more when over 200 wrong logins come in an hour. Only when the bridge is on and a
+    chat is bound.
+  - **The password on the server:** `docker compose exec receiver node server/lib/passwd.js` asks for a new one twice,
+    without echo, and ends every session. `--logout-all` ends every session and keeps the password, `--unlock` clears
+    the login blocks, `--status` shows the login, when the password was set and how many sessions are open. On a
+    fresh install it takes `RECV_UI_USER` as the login (`--user` sets another). Neither the password nor its hash is
+    ever printed.
+    The command and the receiver write `owner.json` one at a time (`data/auth/lock`), so the receiver's upgrade of an
+    older hash at a login can never bring back a password the command has just replaced. Run with `-u root` (no
+    rights in the container) the command says to run it without, instead of sending the owner to `chown`.
+  - **`data/auth` that cannot be read** (a folder root owns after a restore): the login page says «Нет доступа к
+    файлам пароля» instead of «Пароль ещё не задан», no session is honoured or ended, the car keeps uploading, and a
+    `chown` is picked up within seconds without a restart, the sessions kept (an unreadable `sessions.json` is never
+    taken for an empty list and written over). The login page carries no HTML comment.
+  - **Safety:** the session cookie `__Host-cc_sid` (HttpOnly, Secure, SameSite=Strict; the server keeps only its
+    SHA-256, in `data/auth/sessions.json`, so a deploy logs nobody out); a CSRF token on every POST besides the
+    same-origin check (the old pages' forms get it from the server, the new look sends it as `x-csrf-token`, a RaceBox
+    upload without it is refused before the file's first byte); the login's own limiter (10 different wrong logins
+    from one address in 15 min block that address for 15 min; the car's key is counted apart, so neither locks the
+    other out); `/robots.txt` `Disallow: /`. Without a session a page answers 303 to `/login`, `/ui/api/*` 401
+    `{"error":"login"}`, a link from another site a one-hop page (API.md «Login»); the map's tiles are behind the
+    login too. The session id changes once a day; every request that still carries the old one within 120 s gets the
+    new one again, so a lost answer does not log the owner out. A login that was being checked when the password
+    changed is checked again against the new one. The log never holds the password, a cookie, a session id or a
+    token. With an AAAA record Docker needs IPv6, or every IPv6 visitor is one address to the limiter (README
+    «Пароль»; `login_ip_private` in the log).
+  - `RECV_UI_PASS` is optional now: when set it still needs 12+ characters, else the receiver does not start; with
+    neither it nor `data/auth/owner.json` the receiver starts, the car keeps uploading, and the login page says to set
+    the password.
+  - **Drive modes:** a trip's report says how long each drive mode was on («Режимы езды: Спорт индивидуальный 62%,
+    Комфорт 38%»), on the old and the new trip page; the runs on the trip page and «Рекорды» name their mode in
+    Russian. Reports are calculation 3: the server computes every older report again once, quietly, three a minute
+    (no second Telegram message); until then its page says «Отчёт скоро пересчитается по новым правилам». A trip that
+    ends meanwhile goes first: calculation 2 has the same runs, so its records need no older report first.
+  - Checks: `tools/receiver_check.js` §18 (the login, sessions with their rotation and lives on a virtual clock, a
+    restart, CSRF on all 19 POST routes, logout, the CLI under a running receiver, the Telegram note, a privacy
+    canary), `ui_check`, `racebox_check`, `rec_e2e_check` through the login; `report_check` §14 (the modes). Builder,
+    receiver and tg at 0.34.0.
 - **Receiver 0.33.4: the country of a camera file's row by the real borders, and a split when two backends' gateways
   cut a query.** Nothing to press. Server side only (`server/`, `tools/`), plus the borders file
   `server/cams/borders.json`.

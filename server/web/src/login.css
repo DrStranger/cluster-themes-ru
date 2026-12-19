@@ -1,0 +1,126 @@
+/*
+ * The login page (login.html): the site's «Приборка» look without React. Tailwind's base only (source(none): no other
+ * file of the site is scanned, so the sheet stays small), the same tokens as index.css, PT Sans bundled. No inline
+ * style anywhere: the page's CSP is style-src 'self'.
+ */
+@import "tailwindcss" source(none);
+@import "@fontsource/pt-sans/cyrillic-400.css";
+@import "@fontsource/pt-sans/latin-400.css";
+@import "@fontsource/pt-sans/cyrillic-700.css";
+@import "@fontsource/pt-sans/latin-700.css";
+
+@source "../login.html";
+
+:root {
+  --background: #0b0c0e;
+  --foreground: #e8eaed;
+  --primary: #2f7bff;
+  --muted-foreground: #8b9098;
+  --faint: #5d636b;
+  --border: #1d2024;
+  --input: #2a2e33;
+  --warn: #f0a830;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    color-scheme: dark;
+    background: var(--background);
+  }
+  body {
+    min-height: 100dvh;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: "PT Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+@layer components {
+  .login {
+    margin: 0 auto;
+    width: 100%;
+    max-width: 22rem;
+    padding: 18vh 1.25rem 3rem;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: #fff;
+  }
+  .brand .mark {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    background: var(--primary);
+  }
+  .login h1 {
+    margin: 2.5rem 0 1.25rem;
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: #fff;
+    border-top: 1px solid var(--border);
+    padding-top: 1.125rem;
+  }
+  .msg {
+    margin: 0 0 1.25rem;
+    padding: 0.5rem 0 0.5rem 0.75rem;
+    border-left: 2px solid var(--warn);
+    font-size: 15px;
+  }
+  .msg.hidden {
+    display: none;
+  }
+  .login-form {
+    display: flex;
+    flex-direction: column;
+  }
+  .login-form label {
+    margin: 0.875rem 0 0.4rem;
+    font-size: 10.5px;
+    line-height: 1;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .login-form input {
+    height: 2.75rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--input);
+    border-radius: 3px;
+    background: transparent;
+    color: #fff;
+    font-size: 16px; /* 16 px: iOS does not zoom into the field */
+  }
+  .login-form input:focus-visible,
+  .login-form button:focus-visible {
+    outline: 3px solid color-mix(in srgb, var(--primary) 50%, transparent);
+    outline-offset: 1px;
+    border-color: var(--primary);
+  }
+  .login-form button {
+    margin-top: 1.5rem;
+    height: 2.75rem;
+    border-radius: 3px;
+    background: var(--primary);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .login-form button:hover {
+    background: color-mix(in srgb, var(--primary) 85%, black);
+  }
+  .hint {
+    margin-top: 1.5rem;
+    font-size: 13px;
+    color: var(--muted-foreground);
+  }
+}

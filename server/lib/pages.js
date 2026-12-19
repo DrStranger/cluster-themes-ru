@@ -1,13 +1,16 @@
 'use strict';
 /**
- * pages.js - the owner's web page, in Russian, made on the server (no script on the page), behind Basic auth:
+ * pages.js - the owner's web page, in Russian, made on the server (no script on the page), behind the login page
+ * (lib/login.js; receiver.js lets a request through only with a live session):
  *
  *   /                      the trips, newest first; disk use, pairings waiting
  *   /t/<car>/<trip>        one trip: its numbers, the charts (svg.js), the GPS track, the downloads
  *   /t/<car>/<trip>.csv    the whole trip as one CSV (?excel=1: for Excel in Russian), streamed
  *   /t/<car>/<trip>.gpx    the track
  *   /cars                  pairing (open the window, «Принять» / «Отклонить»), the cars' keys («Отключить ключ»), app logs
- *   POST /cars/open|close|approve|reject|revoke   checked to come from this page (http.js sameOrigin)
+ *   POST /cars/open|close|approve|reject|revoke   checked to come from this page (http.js sameOrigin) and to carry the
+ *                          session's CSRF token (receiver.js; http.js sendHtml puts it into every form)
+ *   «Выйти» in the header: POST /logout (login.js)
  *
  * Every value from the car goes through esc(); ids must match rec_format's strict patterns, anything else is 404.
  */
@@ -41,7 +44,9 @@ const CSS = 'body{font:15px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;margin:
     'svg{display:block;width:100%;height:auto;margin:4px 0 2px}svg.gg{max-width:340px}svg.trk{max-width:640px}' +
     '.lg{display:inline-block;margin-right:12px;font-size:13px}.lg i{display:inline-block;width:12px;height:12px;margin-right:4px;vertical-align:-1px}' +
     'button{font:inherit;padding:5px 12px;cursor:pointer}form{display:inline}dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;margin:0}' +
-    'dt{color:#666}dd{margin:0}.box{background:#fff;border:1px solid #ddd;padding:10px 12px;margin:8px 0}';
+    'dt{color:#666}dd{margin:0}.box{background:#fff;border:1px solid #ddd;padding:10px 12px;margin:8px 0}' +
+    'header form{float:right}header form button{padding:0 2px;border:0;background:none;color:#fff;cursor:pointer;font:inherit;text-decoration:underline}' +
+    'form.login{display:block;max-width:320px}form.login input{font:inherit;width:100%;box-sizing:border-box;padding:6px 8px;margin-top:2px}';
 
 /* ---------------- words and numbers ---------------- */
 
@@ -92,15 +97,23 @@ function make(ctx) {
     const date = (ms) => { if (typeof ms !== 'number') return '—'; const p = clock.parts(ms); return p2(p.d) + '.' + p2(p.mo) + '.' + p.y + ' ' + p2(p.h) + ':' + p2(p.mi); };
     const hm = (ms, sec) => { const p = clock.parts(ms); return p2(p.h) + ':' + p2(p.mi) + (sec ? ':' + p2(p.s) : ''); };
 
-    function page(title, body, extraHead) {
+    /**
+     * A whole page. opts.bare: no header (the login page and the answers to a request without a session: no links into
+     * the site, no «Выйти»). The header's «Выйти» is a form: http.js sendHtml gives it the session's token.
+     */
+    function page(title, body, extraHead, opts) {
+        const bare = !!(opts && opts.bare);
         return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
             '<meta name="robots" content="noindex"><title>' + esc(title) + '</title><style>' + CSS + '</style>' + (extraHead || '') + '</head><body>' +
-            '<header><a href="/">Поездки</a>' + (ctx.nav || []).map((n) => '<a href="' + esc(n.href) + '">' + esc(n.label) + '</a>').join('') +
-            '<a href="/cars">Машины и сопряжение</a>' + (ctx.uiLink ? '<a href="/?old=0">Новый вид</a>' : '') + '</header><main>' + body + '</main></body></html>';
+            (bare ? '' : '<header><a href="/">Поездки</a>' + (ctx.nav || []).map((n) => '<a href="' + esc(n.href) + '">' + esc(n.label) + '</a>').join('') +
+                '<a href="/cars">Машины и сопряжение</a>' + (ctx.uiLink ? '<a href="/?old=0">Новый вид</a>' : '') +
+                '<form method="post" action="/logout"><button type="submit">Выйти</button></form></header>') +
+            '<main>' + body + '</main></body></html>';
     }
 
-    function notFound(res) {
-        H.sendHtml(res, 404, page('Не найдено', '<h1>Не найдено</h1><p>Такой страницы нет.</p>'));
+    /** opts.bare: without the site's header (an answer before the session gate: ui_web.js publicFile). */
+    function notFound(res, opts) {
+        H.sendHtml(res, 404, page('Не найдено', '<h1>Не найдено</h1><p>Такой страницы нет.</p>', '', opts));
     }
 
     /* ---------------- / ---------------- */

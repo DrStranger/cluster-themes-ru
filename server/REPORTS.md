@@ -26,12 +26,15 @@ A trip's view (`trips.js tripView`, from the receiver's in-memory index) is:
 
 A report remembers its **basis** `{segs, last_seq, final, missing_n, calc}`. When a later segment changes it, the
 report is computed again quietly: there is never a second message. A variant of a seq (same seq, other bytes) does not
-change the basis. `calc` is the calculation's version (2 since receiver 0.31.1, the car's own runs; reports of 0.31.0
-have none): an older report is computed again once, quietly, three a minute; until then its trip page says «Отчёт
-скоро пересчитается по новым правилам». These go before any other trip, oldest first: a report's records are judged
-against the earlier trips' runs in `index.json`, and 0.31.0 kept there the rows' estimate without a source also for a
-trip the car timed, so a newer trip judged against it would take a slower time of the car's for a record, for good
-(review S-1 of 17.12.2026). A trip that ends meanwhile waits for them (its message too: silent after an hour).
+change the basis. `calc` is the calculation's version (3 since receiver 0.34.0, the drive modes' time; 2 since 0.31.1,
+the car's own runs; reports of 0.31.0 have none): an older report is computed again once, quietly, three a minute; until then its trip page says «Отчёт
+скоро пересчитается по новым правилам». Reports without a `calc` (0.31.0) go before any other trip, oldest first: a
+report's records are judged against the earlier trips' runs in `index.json`, and 0.31.0 kept there the rows' estimate
+without a source also for a trip the car timed, so a newer trip judged against it would take a slower time of the
+car's for a record, for good (review S-1 of 17.12.2026). A trip that ends meanwhile waits for those (its message too:
+silent after an hour). Reports of `calc` 2 have the same runs as 3 (`RUNS_CALC` in `report_web.js`; 3 adds only
+`modes`), so they wait with the other older trips by their trip's end, and a trip that ends after the update goes
+first.
 
 The sweep is a timer of the module: first after `cfg.reportFirstMs` (120 000 ms), then every `cfg.reportSweepMs`
 (60 000), at most `cfg.reportBatch` (3) trips per pass, one at a time. After the reports of an older `calc`, trips
@@ -172,9 +175,17 @@ The report (`reports/<car>/<trip>.json`):
   temps: { oil_max, coolant_max, gearbox_max, intake_max, ambient_min, ambient_max },
   tyres: { start, end, med, delta (against the axle partner), temps_end },
   state_end: { at, tz_min, odo_km, range_km, fuel_l, fuel_pct, tyres },
-  cold_ms, warnings: [{ code, value?, wheel?, text }], lost, missing,
+  cold_ms, modes: [{ mode, ms }], warnings: [{ code, value?, wheel?, text }], lost, missing,
   queued: null | { at, id }, tg_skip: null | 'bridge_off' | 'no_chat' | 'short' | 'old' | 'no_dir' | 'error' }
 ```
+
+`modes` (since 0.34.0, calculation 3): the time spent in each `drive_mode`, longest first, at most 32 codes; `[]`
+when the trip has no such column. Each step between two rows counts for the earlier row's mode; a hole in `seq`,
+another boot, time going back or a pause over 5 s (`TH.modeGapMs`) counts for none. The car's numbers 1..28 become
+their names (`MODE_CODES`, the same catalogue as the car's), 0 and 61..63 mean no mode. The trip page shows the shares
+in Russian («Режимы езды: Спорт индивидуальный 62%, Комфорт 38%»: whole percents summing to 100, «<1%» for a sliver,
+names that read the same merged); a report without `modes` shows no line. A run's `drive_mode` shows in Russian on the
+trip page and «Рекорды» too.
 
 ## The message and the queue
 
@@ -199,6 +210,11 @@ A trip is queued (`tg/queue/trip-<car>-<trip>.json`) once, when: the bridge says
 matter: the message waits), a chat is bound, the trip is at least 0.5 km or 60 s of driving, and it ended (or, without
 a clock, came) within 24 h. `silent: true` when it ended more than an hour ago (the car was offline). At most 50 files
 in the queue: the receiver deletes the oldest.
+
+Since 0.34.0 the receiver also queues a note of each new login to the site and of a login storm (receiver.js
+`noteMaker`, README «Пароль»), under the same conditions (the bridge on, a chat bound): «Вход на сайт: iPhone · Safari,
+19.12 в 03:15. …», the device label and the time, never an address. Their ids are `test-login-<ms>-<hex>` and
+`test-storm-<ms>-<hex>` (the queue takes `trip-` and `test-` only), so «Telegram» lists them as «проверка».
 
 **Once per trip**: the file name is the trip's; before queueing, the receiver looks for that file in the queue and for
 its id in the bridge's `sent.json` (the bridge writes `sent.json` before it deletes a file), so a crash between the

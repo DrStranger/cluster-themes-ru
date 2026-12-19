@@ -1,14 +1,15 @@
 'use strict';
 /**
- * auth.js - who is asking: the car's Bearer key (looked up in keys.js), the owner's Basic login for the web page, and
- * the failure limiter.
+ * auth.js - who is asking on the car's side: the car's Bearer key (looked up in keys.js), and the failure limiter of
+ * the car's API. The owner's web page has its own login since Receiver 0.34.0 (lib/login.js: a page, a session cookie,
+ * its own limiter); a Basic Authorization header is never read any more.
  *
- * Failure limiter: per client address and kind ('bearer' for the car's API, 'basic' for the web page), failMax (20)
- * DIFFERENT wrong credentials within failWindowMs (10 min) block that kind for blockMs (15 min): 429 from the next
- * request on, right credentials included. Counting different ones only means a car that keeps asking with one stale
- * key (it was rejected, or its code ran out) is not mistaken for an attack; the two kinds are apart because the owner's
- * phone and the car share one address on the phone's hotspot, so the car's stale key never locks the owner out of the
- * page. A missing credential is not a failure (a browser always asks once without one).
+ * Failure limiter: per client address and kind ('bearer' for the car's API), failMax (20) DIFFERENT wrong
+ * credentials within failWindowMs (10 min) block that kind for blockMs (15 min): 429 from the next request on, right
+ * credentials included. Counting different ones only means a car that keeps asking with one stale key (it was
+ * rejected, or its code ran out) is not mistaken for an attack. The login page counts its own failures apart
+ * (login.js), because the owner's phone and the car share one address on the phone's hotspot: the car's stale key
+ * never locks the owner out of the page, and the other way round. A missing credential is not a failure.
  */
 const crypto = require('crypto');
 
@@ -20,26 +21,6 @@ function bearer(req) {
     if (typeof h !== 'string') return null;
     const m = /^Bearer ([A-Za-z0-9_-]{16,256})$/.exec(h.trim());
     return m ? m[1] : (h.trim() ? '' : null);
-}
-
-/** 'Basic base64(user:pass)' -> { user, pass } or null (missing), '' (malformed). */
-function basic(req) {
-    const h = req.headers.authorization;
-    if (typeof h !== 'string' || !h.trim()) return null;
-    const m = /^Basic ([A-Za-z0-9+/=]{1,1024})$/.exec(h.trim());
-    if (!m) return '';
-    const s = Buffer.from(m[1], 'base64').toString('utf8');
-    const i = s.indexOf(':');
-    if (i < 0) return '';
-    return { user: s.slice(0, i), pass: s.slice(i + 1) };
-}
-
-/** Same user and password, in constant time (both are hashed to 32 bytes first). */
-function basicOk(cred, cfg) {
-    if (!cred || typeof cred !== 'object') return false;
-    const u = crypto.timingSafeEqual(sha256(cred.user), sha256(cfg.uiUser));
-    const p = crypto.timingSafeEqual(sha256(cred.pass), sha256(cfg.uiPass));
-    return u && p;
 }
 
 class Limiter {
@@ -93,4 +74,4 @@ class Limiter {
     }
 }
 
-module.exports = { bearer, basic, basicOk, Limiter, sha256 };
+module.exports = { bearer, Limiter, sha256 };

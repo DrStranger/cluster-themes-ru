@@ -2,7 +2,8 @@
 /**
  * report_pages.js - the owner's pages of the trip reports (server/REPORTS.md "Pages"), in Russian, no script:
  *
- *   the «Отчёт» box on /t/<car>/<trip>   runs (conditions, «рекорд», «неточно»), warnings, tyres, the Telegram line
+ *   the «Отчёт» box on /t/<car>/<trip>   warnings, the drive modes' shares, runs (conditions, «рекорд», «неточно»), tyres,
+ *                                        the Telegram line
  *   /records «Рекорды»                    best 0-100 and 80-120, the tens, the latest 20, other records, tyres
  *   /tg «Telegram»                        off / not answering / the binding code / bound (check, unbind), send errors
  *
@@ -24,6 +25,59 @@ const SKIP_RU = {
     no_dir: 'ошибка папок на сервере', error: 'ошибка на сервере'
 };
 const FAIL_RU = { 400: 'Telegram отказал', 403: 'бот заблокирован в чате', expired: 'больше суток в очереди', blocked: 'бот заблокирован в чате' };
+/**
+ * The drive modes in Russian: report_calc modeCode's names (a plug-in hybrid's without PHEV_) and a run's mode bucket
+ * from the car (sport, comfort, eco). A code not here shows as it came.
+ */
+const MODE_RU = Object.freeze({
+    SPORT: 'Спорт', SPORT_DYNAMIC: 'Спорт', SPORT_STANDARD: 'Спорт', SPORT_PLUS: 'Спорт+', SPORT_EXPERT: 'Спорт+',
+    SPORT_INDIVIDUAL: 'Спорт индивидуальный',
+    COMFORT: 'Комфорт', COMFORT_PLUS: 'Комфорт+', COMFORT_INDIVIDUAL: 'Комфорт индивидуальный',
+    ECO: 'Эко Про', ECO_PRO: 'Эко Про', ECO_PRO_EFFICIENT: 'Эко Про', ECO_PRO_PLUS: 'Эко Про+', ECO_PRO_INDIVIDUAL: 'Эко Про индивидуальный',
+    ADAPTIVE: 'Адаптивный',
+    HYBRID_STANDARD: 'Гибрид', HYBRID_ECO: 'Гибрид Эко Про', HYBRID_COMFORT: 'Гибрид Комфорт',
+    ELECTRIC_STANDARD: 'Электро', ELECTRIC_INDIVIDUAL: 'Электро индивидуальный', BATTERYCONTROL: 'Контроль заряда', BOOST: 'Boost'
+});
+const MODES_SHOWN = 8;
+
+/** A drive_mode (a CSV cell, a wire number, a run's bucket) in Russian; an unknown one as it came; null for none. */
+function modeName(x) {
+    const code = C.modeCode(x);
+    if (code === null) return null;
+    return MODE_RU[code.toUpperCase().replace(/\s+/g, '_').replace(/^PHEV_/, '')] || code;
+}
+
+/**
+ * A report's drive modes (report_calc: [{ mode, ms }]) -> { text: «Спорт индивидуальный 62%, Комфорт 38%», list: [{ code,
+ * label, ms, pct }] } or null (none, an older report, a broken entry only). One entry per Russian name (code: its longest
+ * code), the longest first, at most MODES_SHOWN; pct whole, of the whole time, summing to 100 by the largest remainders
+ * (0 shows as «<1%»; next to one, the longest says 99, not 100).
+ */
+function modeShares(list) {
+    if (!Array.isArray(list)) return null;
+    const by = new Map();
+    list.slice(0, 64).forEach((x) => {
+        if (!x || typeof x !== 'object' || !isNum(x.ms) || x.ms <= 0) return;
+        const label = modeName(x.mode);
+        if (label === null) return;
+        const e = by.get(label);
+        if (!e) by.set(label, { code: C.modeCode(x.mode), label, ms: x.ms, top: x.ms });
+        else {
+            e.ms += x.ms;
+            if (x.ms > e.top) { e.top = x.ms; e.code = C.modeCode(x.mode); }
+        }
+    });
+    const all = Array.from(by.values()).sort((a, b) => b.ms - a.ms || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+    if (!all.length) return null;
+    const total = all.reduce((a, e) => a + e.ms, 0);
+    all.forEach((e) => { const q = e.ms * 100 / total; e.pct = Math.floor(q); e.rest = q - e.pct; });
+    let left = 100 - all.reduce((a, e) => a + e.pct, 0);
+    all.slice().sort((a, b) => b.rest - a.rest || b.ms - a.ms).forEach((e) => { if (left > 0) { e.pct++; left--; } });
+    if (all.length > 1 && all[0].pct === 100) all[0].pct = 99;          // «99%, Эко Про <1%», not «100%, <1%»
+    const shown = all.slice(0, MODES_SHOWN).map((e) => ({ code: e.code, label: e.label, ms: Math.round(e.ms), pct: e.pct }));
+    return { text: shown.map((e) => e.label + ' ' + (e.pct ? e.pct + '%' : '<1%')).join(', '), list: shown };
+}
+
 const MSG = {
     code: 'Код готов.',
     unbind: 'Чат отвязан. Через несколько секунд мост перестанет туда писать.',
@@ -45,11 +99,14 @@ function make(o) {
         ? '<a href="/t/' + esc(car) + '/' + esc(trip) + '">' + label + '</a>'
         : label + ' <span class="muted">(поездка удалена)</span>');
 
+    /** A run's drive mode in Russian and its gearbox program: «Спорт индивидуальный / S», or ''. */
+    const modeProg = (r) => [modeName(r.drive_mode), r.program].filter((x) => typeof x === 'string' && x).join(' / ');
+
     /** A run's conditions for a table row. */
     function condCells(r) {
         return '<td>' + gearTxt(r.gear_start) + (isNum(r.gear_end) && r.gear_end !== r.gear_start ? '→' + gearTxt(r.gear_end) : '') + '</td>' +
             '<td>' + (isNum(r.ambient_c) ? num(r.ambient_c, 0) + ' °C' : '—') + '</td><td>' + (isNum(r.oil_c) ? num(r.oil_c, 0) + ' °C' : '—') + '</td>' +
-            '<td>' + esc([r.drive_mode, r.program].filter((x) => typeof x === 'string' && x).join(' / ') || '—') + '</td>';
+            '<td>' + esc(modeProg(r) || '—') + '</td>';
     }
     const condHead = '<th>Передача</th><th>Снаружи</th><th>Масло</th><th>Режим / КПП</th>';
 
@@ -86,6 +143,8 @@ function make(o) {
         else if (!o.sameBasis(rep.basis, o.basisOf(view))) b += '<p class="muted">Отчёт скоро пересчитается по новым правилам.</p>';
         if (rep.complete === 'partial') b += '<p class="muted">Часть сегментов не дошла: отчёт по тому, что есть.</p>';
         (rep.warnings || []).forEach((w) => { b += '<p class="warn">⚠ ' + esc(X.warnText(w)) + '</p>'; });
+        const md = modeShares(rep.modes);
+        if (md) b += '<p>' + (md.list.length > 1 ? 'Режимы езды' : 'Режим езды') + ': ' + esc(md.text) + '</p>';
         const runs = Array.isArray(rep.runs) ? rep.runs : [];
         if (runs.length) {
             const bestOk = {};
@@ -122,7 +181,7 @@ function make(o) {
         if (!r) return '—';
         return num(r.t_s, 2) + ' с' + tags(r, false) + ' · ' + tripLink(car, r.trip, when(isNum(r.at) ? r.at : r.sort)) + ' · передача ' + gearTxt(r.gear_start) +
             ' · снаружи ' + (isNum(r.ambient_c) ? num(r.ambient_c, 0) + ' °C' : '—') + ' · масло ' + (isNum(r.oil_c) ? num(r.oil_c, 0) + ' °C' : '—') +
-            ' · ' + esc([r.drive_mode, r.program].filter((x) => typeof x === 'string' && x).join(' / ') || 'режим неизвестен');
+            ' · ' + esc(modeProg(r) || 'режим неизвестен');
     }
 
     function runTable(list, car, withKind) {
@@ -250,7 +309,7 @@ function make(o) {
             trip: typeof r.trip === 'string' ? r.trip : null, tripThere: typeof r.trip === 'string' ? store.index.has(car + '/' + r.trip) : false,
             gear: [isNum(r.gear_start) && r.gear_start >= 1 && r.gear_start <= 10 ? r.gear_start : null, isNum(r.gear_end) && r.gear_end >= 1 && r.gear_end <= 10 ? r.gear_end : null],
             ambient_c: isNum(r.ambient_c) ? r.ambient_c : null, oil_c: isNum(r.oil_c) ? r.oil_c : null,
-            mode: [r.drive_mode, r.program].filter((x) => typeof x === 'string' && x).join(' / ') || null,
+            mode: modeProg(r) || null,
             max_g: isNum(r.max_g_long) ? r.max_g_long : null, car: r.source === 'car', inexact: r.quality !== 'ok', record: !!rec
         };
     }
@@ -272,6 +331,7 @@ function make(o) {
             stale: !o.sameSegs(rep.basis, o.basisOf(view)) ? 'segs' : !o.sameBasis(rep.basis, o.basisOf(view)) ? 'rules' : null,
             partial: rep.complete === 'partial',
             warnings: (rep.warnings || []).map((w) => X.warnText(w)),
+            modes: modeShares(rep.modes),
             runs: runs.slice(0, 30).map((r) => runData(car, r, (rep.records || []).indexOf(r.kind) >= 0 && bestOk[r.kind] === r)),
             runsMore: Math.max(0, runs.length - 30),
             notes: { inexact: runs.some((r) => r.quality !== 'ok'), car: runs.some((r) => r.source === 'car') },
@@ -343,4 +403,4 @@ function make(o) {
     return { tripBox, records, tg, data: { trip: tripData, records: recordsData, tg: tgData } };
 }
 
-module.exports = { make, SKIP_RU, FAIL_RU, MSG, PULSE_STALE_MS, EMPTY, CAR_NOTE };
+module.exports = { make, SKIP_RU, FAIL_RU, MSG, MODE_RU, PULSE_STALE_MS, EMPTY, CAR_NOTE, modeName, modeShares };

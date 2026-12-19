@@ -7,7 +7,9 @@
  *
  *   node tools/ui_check.js [--verbose]
  *
- *   1. Behind the owner's Basic login: every screen, JSON and file answers 401 without it.
+ *   1. Behind the owner's login (Receiver 0.34.0, lib/login.js): without a session every screen 303 to /login?next=,
+ *      every /ui/api/* 401 JSON (never a redirect: fetch would follow it into HTML), a tile too; the hashed assets and
+ *      the icon are public (the login page needs them), index.html never.
  *   2. The files: the page (dist/index.html) on the old pages' paths with its own CSP (script-src 'self', nothing from
  *      elsewhere) and no-store; /ui/assets/<file> cached for a year; /ui/<screen> -> /<screen>; anything else under /ui
  *      is 404 (path traversal, a type it does not serve, a screen it does not have). The downloads stay the old ones.
@@ -22,6 +24,12 @@
  *   9. «RaceBox»: a synthetic session uploaded as the page sends it, matched with a trip: its numbers, the match in
  *      words, the charts' columns, its track in metres; the trip's JSON lists it.
  *  10. Privacy: no coordinate in the server's log.
+ *  12. The login page (0.34.0): the site's look from dist/login.html (its placeholders filled and escaped, its own CSP
+ *      without script, a real form for password managers, no HTML comment in it or in server/web/login.html), the plain form with ?old=1's cookie or without a build;
+ *      /ui/api/app's csrf (the same token the old forms carry) and user; the page's POSTs with x-csrf-token, without
+ *      it 403; the RaceBox file with the header, with _csrf as the first part (the old form), and refused before its
+ *      first byte with _csrf after the file or none (racebox/tmp empty, no file listed); «Выйти» as the page sends it;
+ *      an expired session: /ui/api/* 401 JSON, a screen 303 with m=expired.
  *  11. The map's tiles (lib/tiles.js, /ui/tiles/z/x/y.png) against a stub provider: behind the login; the User-Agent
  *      names the app with a contact, the site's Referer; a hit from the cache, one request for many at once; a tile that
  *      does not exist is 404; a provider's error is 502 and not cached; an expired tile asked with If-None-Match (304);
@@ -60,7 +68,7 @@ const MONO = 5000000;
 const LAT0 = 10.0, LON0 = 10.0;              // the RaceBox session's made-up place (open land, not a route)
 // receiver_check's trip canary (its segments' positions) and the session's place: never in the page's JSON but the map link, never in a log
 const COORD = /(?<![0-9])(48\.8[0-9]|2\.29[0-9]|10\.00[0-9]{2})/;
-const AUTH = 'Basic ' + Buffer.from('owner:correct horse battery').toString('base64');
+const AUTH = RC.SESSION;          // the owner's session (receiver_check request(): the login page, its cookie and token)
 const LOGS = [];
 let HOOK = null;
 
@@ -73,15 +81,23 @@ function fakeDist() {
     fs.writeFileSync(path.join(d, 'assets', 'index-abc123.css'), 'body{}');
     fs.writeFileSync(path.join(d, 'assets', 'secret.map'), '{}');
     fs.writeFileSync(path.join(d, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    // the login page as Vite makes it from server/web/login.html: its style sheet, the form, the placeholders, and a
+    // note an older login.html carried (an HTML comment naming the server's internals: ui_web.js drops it, R034B-2)
+    fs.writeFileSync(path.join(d, 'assets', 'login-abc123.css'), '.login{}');
+    fs.writeFileSync(path.join(d, 'login.html'), '<!doctype html>\n<!--\n  server/lib/login.js fillTemplate fills the __CC_*__ placeholders\n-->\n<html lang="ru" class="dark"><head><meta charset="utf-8"><title>Вход · Cat Clusters</title>' +
+        '<link rel="stylesheet" crossorigin href="/ui/assets/login-abc123.css"></head><body><main class="login"><h1>Вход</h1><p class="msg __CC_MSG_HIDDEN__" role="alert">__CC_MSG__</p>' +
+        '<form method="post" action="/login" class="login-form"><input type="hidden" name="_csrf" value="__CC_CSRF__" /><input type="hidden" name="next" value="__CC_NEXT__" />' +
+        '<input id="user" name="user" type="text" autocomplete="username" value="__CC_USER__" /><input id="pass" name="pass" type="password" autocomplete="current-password" />' +
+        '<button type="submit">Войти</button></form></main></body></html>');
     fs.writeFileSync(path.join(d, '.env'), 'X=1');
     return d;
 }
 
-async function start(dir, extraEnv) {
+async function start(dir, extraEnv, over) {
     const R = require(path.join(ROOT, 'server', 'receiver.js'));
     return R.start({
         env: RC.envFor(dir, extraEnv || {}),
-        over: { reportFirstMs: 10 * 3600000, reportHook: (h) => { HOOK = h; }, raceboxFirstMs: 10 * 3600000 },
+        over: Object.assign({ reportFirstMs: 10 * 3600000, reportHook: (h) => { HOOK = h; }, raceboxFirstMs: 10 * 3600000, scrypt: RC.SCRYPT_FAST }, over || {}),
         sink: (line) => LOGS.push(line)
     });
 }
@@ -110,10 +126,19 @@ function raceboxCsv(u0, durS, lagS) {
     return s;
 }
 
-function upFile(srv, name, data) {
+/**
+ * A RaceBox file as the page sends it (multipart). o.first / o.after: fields before / after the file part (the old
+ * form's _csrf comes first); o.headers: more headers (x-csrf-token: null leaves the session's header out).
+ */
+function upFile(srv, name, data, o) {
+    const x = o || {};
     const b = '----uicheck' + crypto.randomBytes(6).toString('hex');
-    const body = Buffer.concat([Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="file"; filename="' + name + '"\r\nContent-Type: text/csv\r\n\r\n'), Buffer.from(data), Buffer.from('\r\n--' + b + '--\r\n')]);
-    return RC.request(srv, { method: 'POST', path: '/racebox/upload', body, headers: { authorization: AUTH, 'content-type': 'multipart/form-data; boundary=' + b, origin: 'http://127.0.0.1:' + srv.port, 'sec-fetch-site': 'same-origin' } });
+    const field = (k, v) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n');
+    const parts = Object.keys(x.first || {}).map((k) => field(k, x.first[k]));
+    parts.push(Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="file"; filename="' + name + '"\r\nContent-Type: text/csv\r\n\r\n'), Buffer.from(data), Buffer.from('\r\n'));
+    Object.keys(x.after || {}).forEach((k) => parts.push(field(k, x.after[k])));
+    parts.push(Buffer.from('--' + b + '--\r\n'));
+    return RC.request(srv, { method: 'POST', path: '/racebox/upload', body: Buffer.concat(parts), headers: Object.assign({ authorization: AUTH, 'content-type': 'multipart/form-data; boundary=' + b, origin: 'http://127.0.0.1:' + srv.port, 'sec-fetch-site': 'same-origin' }, x.headers || {}) });
 }
 
 /** Pairing as the owner does it with the page: the window, the car's request, its code read from /ui/api/cars, «Принять». */
@@ -162,10 +187,11 @@ async function checkTiles() {
     const R = require(path.join(ROOT, 'server', 'receiver.js'));
     const dir = tmpDir();
     const logFrom = LOGS.length;
-    const srv = await R.start({ env: RC.envFor(dir, { RECV_DOMAIN: 'rec.test.example', RECV_TILES_CONTACT: 'ops@example.invalid' }), over: { tilesUrl: url, tilesMaxBytes: 12000 }, sink: (line) => LOGS.push(line) });
+    // with a build: the public files (publicFile) are on, and a tile must still not be one of them
+    const srv = await R.start({ env: RC.envFor(dir, { RECV_DOMAIN: 'rec.test.example', RECV_TILES_CONTACT: 'ops@example.invalid', RECV_WEB_DIR: fakeDist() }), over: { tilesUrl: url, tilesMaxBytes: 12000, scrypt: RC.SCRYPT_FAST }, sink: (line) => LOGS.push(line) });
     try {
         let r = await noAuth(srv, '/ui/tiles/1/0/0.png');
-        ok(r.status === 401 && stub.seen.length === 0, '11 a tile without the login: 401, the provider not asked', r.status);
+        ok(r.status === 303 && /^\/login\?next=/.test(String(r.headers.location)) && stub.seen.length === 0, '11 a tile without a session: 303 to the login page, the provider not asked (the tile proxy is behind the session)', r.status);
         r = await get(srv, '/ui/api/app');
         ok(r.json && r.json.tiles === true, '11 /ui/api/app: tiles on', r.text.slice(0, 120));
         r = await get(srv, '/ui/tiles/17/70123/45321.png');
@@ -216,7 +242,7 @@ async function checkTiles() {
     const leak = lines.filter((l) => /70123|45321|30000|\/ui\/tiles|"(z|x|y)":/.test(l));
     ok(lines.some((l) => /"ev":"tiles_blocked".*"status":429/.test(l)) && !leak.length, '11 ... a 429 logged with its status only; never a tile\'s z, x or y in ' + lines.length + ' lines', leak[0]);
     // RECV_TILES=off; bad settings
-    const off = await R.start({ env: RC.envFor(tmpDir(), { RECV_TILES: 'off' }), over: { tilesUrl: url }, sink: () => {} });
+    const off = await R.start({ env: RC.envFor(tmpDir(), { RECV_TILES: 'off' }), over: { tilesUrl: url, scrypt: RC.SCRYPT_FAST }, sink: () => {} });
     try {
         const n = stub.seen.length;
         let r = await get(off, '/ui/tiles/1/0/0.png');
@@ -233,6 +259,107 @@ async function checkTiles() {
     stub.srv.close();
 }
 
+/* ---------------- 12. the login page and the page's tokens (Receiver 0.34.0) ---------------- */
+
+const cookieVal = (r, name) => RC.setCookie(r, name);
+const tokensIn = (html) => (html.match(/<input type="hidden" name="_csrf" value="([A-Za-z0-9_-]{43})">/g) || []).map((x) => x.slice(-45, -2));
+const rbTmp = (dir) => { try { return fs.readdirSync(path.join(dir, 'racebox', 'tmp')); } catch (e) { return []; } };
+
+async function checkLogin() {
+    const web = fakeDist();
+    const dir = tmpDir();
+    let vnow = Date.UTC(2026, 11, 19, 9, 0, 0);
+    const srv = await start(dir, { RECV_WEB_DIR: web }, { now: () => vnow });
+    const nm = srv.auth.names;
+    try {
+        // the site's look: dist/login.html filled
+        let r = await noAuth(srv, '/login?next=' + encodeURIComponent('/cars"><script>alert(1)</script>'));
+        const csp = String(r.headers['content-security-policy'] || '');
+        const pre = cookieVal(r, nm.pre);
+        const formTok = (/name="_csrf" value="([^"]*)"/.exec(r.text) || [])[1];
+        ok(r.status === 200 && /<main class="login">/.test(r.text) && /login-abc123\.css/.test(r.text) && r.text.indexOf('__CC_') < 0, '12 /login: the site\'s look (dist/login.html), every placeholder filled', r.status + ' ' + r.text.slice(0, 120));
+        ok(r.text.indexOf('<!--') < 0 && r.text.indexOf('fillTemplate') < 0 && r.text.indexOf('server/lib') < 0 && /^<!doctype html>\n<html lang="ru"/.test(r.text),
+            '12 ... no HTML comment in what any visitor gets (a note naming the server\'s internals dropped, R034B-2)', r.text.slice(0, 120));
+        const srcLogin = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'login.html'), 'utf8');
+        ok(srcLogin.indexOf('<!--') < 0 && (srcLogin.match(/__CC_[A-Z_]+__/g) || []).sort().join(',') === '__CC_CSRF__,__CC_MSG_HIDDEN__,__CC_MSG__,__CC_NEXT__,__CC_USER__',
+            '12 server/web/login.html: no HTML comment (its notes live in vite.config.ts), only the five placeholders', (srcLogin.match(/__CC_[A-Z_*]+__/g) || []).join(','));
+        ok(/^default-src 'none'/.test(csp) && !/script-src/.test(csp) && /style-src 'self'/.test(csp) && /font-src 'self'/.test(csp) && /form-action 'self'/.test(csp) && /frame-ancestors 'none'/.test(csp),
+            '12 ... its own CSP: no script at all, styles and fonts from this site', csp);
+        const setPre = String([].concat(r.headers['set-cookie'] || []).find((c) => c.indexOf(nm.pre + '=') === 0) || '');
+        ok(pre && pre === formTok && /HttpOnly/.test(setPre) && /Secure/.test(setPre) && /SameSite=Strict/.test(setPre) && /Path=\//.test(setPre) && /Max-Age=3600/.test(setPre) && nm.pre === '__Host-cc_pre',
+            '12 ... __Host-cc_pre (HttpOnly, Secure, SameSite=Strict, an hour) is the form\'s _csrf', setPre);
+        ok(/name="next" value="\/cars%22%3E%3Cscript%3Ealert\(1\)%3C\/script%3E"/.test(r.text) && r.text.indexOf('<script>') < 0, '12 ... an injected next comes back as a path, escaped', (/name="next" value="[^"]*"/.exec(r.text) || [''])[0]);
+        ok(/autocomplete="username"/.test(r.text) && /type="password"[^>]*autocomplete="current-password"/.test(r.text) && /<form method="post" action="\/login"/.test(r.text) && /class="msg hidden"/.test(r.text) && r.text.indexOf('<header>') < 0,
+            '12 ... a real form for password managers (username, current-password), no message, no site header');
+        r = await noAuth(srv, '/login?m=expired');
+        ok(/class="msg "/.test(r.text) && /Сессия закончилась/.test(r.text), '12 ... ?m=expired: the message shown', (/<p class="msg[^]*?<\/p>/.exec(r.text) || [''])[0]);
+        r = await RC.request(srv, { path: '/login', headers: { cookie: 'cc_view=old' } });
+        ok(r.status === 200 && /<form method="post" action="\/login" class="login">/.test(r.text) && r.text.indexOf('<header>') < 0 && /style-src 'unsafe-inline'/.test(String(r.headers['content-security-policy'])) && r.text.indexOf('<script') < 0,
+            '12 with ?old=1\'s cookie: the plain form (the old pages\' style, no header, no script)', r.status);
+        // log in: the session, /ui/api/app's token = the old forms' token
+        const l = await RC.login(srv, { next: '/cams' });
+        const setSid = String([].concat(l.r.headers['set-cookie'] || []).find((c) => c.indexOf(nm.sid + '=') === 0) || '');
+        ok(l.r.status === 303 && l.r.headers.location === '/cams' && /^__Host-cc_sid=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=2592000; HttpOnly; Secure; SameSite=Strict$/.test(setSid) && cookieVal(l.r, nm.pre) === '',
+            '12 the login: 303 to next, __Host-cc_sid (43 characters, 30 days, HttpOnly, Secure, Strict), the form\'s cookie cleared', setSid);
+        r = await RC.request(srv, { path: '/ui/api/app', headers: { cookie: l.cookie } });
+        ok(r.json && /^[A-Za-z0-9_-]{43}$/.test(String(r.json.csrf)) && r.json.user === 'owner', '12 /ui/api/app: the session\'s csrf (43 characters) and user', r.text.slice(-90));
+        const csrf = r.json && r.json.csrf;
+        r = await RC.request(srv, { path: '/cams?old=1', headers: { cookie: l.cookie } });
+        const toks = tokensIn(r.text), forms = (r.text.match(/<form method="post"/g) || []).length;
+        ok(forms >= 5 && toks.length === forms && toks.every((t) => t === csrf), '12 ... the very token every form of the old /cams carries (' + forms + ' forms)', toks.length + '/' + forms);
+        // the page's POSTs: x-csrf-token
+        const same = { origin: 'http://127.0.0.1:' + srv.port, 'sec-fetch-site': 'same-origin', 'content-type': 'application/x-www-form-urlencoded' };
+        r = await RC.request(srv, { method: 'POST', path: '/cars/open', headers: Object.assign({ cookie: l.cookie, 'x-csrf-token': csrf }, same), body: '' });
+        ok(r.status === 303 && r.headers.location === '/cars?m=open', '12 a button with x-csrf-token: done (303 ?m=open)', r.status + ' ' + r.headers.location);
+        r = await RC.request(srv, { method: 'POST', path: '/cars/close', headers: Object.assign({ cookie: l.cookie }, same), body: '' });
+        ok(r.status === 403 && srv.keys.windowLeft() > 0 && /страница устарела/.test(r.text), '12 ... without it: 403, nothing done (the window still open)', r.status);
+        r = await RC.request(srv, { method: 'POST', path: '/cars/close', headers: Object.assign({ cookie: l.cookie, 'x-csrf-token': csrf.slice(1) + 'A' }, same), body: '' });
+        ok(r.status === 403 && srv.keys.windowLeft() > 0, '12 ... with a wrong one: 403, nothing done', r.status);
+        // the RaceBox file
+        const key = RC.newKey();
+        await pairCar(srv, CAR, key);
+        const u0 = await trip(srv, key, '20261219-0700-ui0004', 8, 3 * 3600000);
+        const csv = raceboxCsv(u0 + 20000, 60, 1.3);
+        const listed = async () => { const x = await RC.request(srv, { path: '/ui/api/racebox', headers: { cookie: l.cookie } }); return x.json ? x.json.files.length : -1; };
+        r = await upFile(srv, 'NoToken.csv', csv, { headers: { authorization: null, cookie: l.cookie } });
+        ok(r.status === 403 && r.headers.connection === 'close' && rbTmp(dir).length === 0 && await listed() === 0, '12 a file with no token at all: 403 before its first byte (Connection: close), racebox/tmp empty, no file', r.status + ' ' + rbTmp(dir).join(','));
+        r = await upFile(srv, 'After.csv', csv, { after: { _csrf: csrf }, headers: { authorization: null, cookie: l.cookie } });
+        ok(r.status === 403 && rbTmp(dir).length === 0 && await listed() === 0, '12 ... _csrf after the file part: 403, nothing written', r.status);
+        r = await upFile(srv, 'Wrong.csv', csv, { first: { _csrf: 'A'.repeat(43) }, headers: { authorization: null, cookie: l.cookie } });
+        ok(r.status === 403 && rbTmp(dir).length === 0 && await listed() === 0, '12 ... a wrong _csrf first: 403, nothing written', r.status);
+        r = await upFile(srv, 'First.csv', csv, { first: { _csrf: csrf }, headers: { authorization: null, cookie: l.cookie } });
+        ok(r.status === 303 && /\?m=ok$/.test(String(r.headers.location)) && await listed() === 1, '12 ... the old form\'s way, _csrf as the first part: taken', r.status + ' ' + r.headers.location);
+        r = await upFile(srv, 'Header.csv', raceboxCsv(u0 + 120000, 60, 1.3), { headers: { authorization: null, cookie: l.cookie, 'x-csrf-token': csrf } });
+        ok(r.status === 303 && /\?m=ok$/.test(String(r.headers.location)) && await listed() === 2, '12 ... the new page\'s way, x-csrf-token: taken', r.status + ' ' + r.headers.location);
+        // «Выйти» as the page sends it (a form with _csrf)
+        r = await RC.request(srv, { method: 'POST', path: '/logout', headers: Object.assign({ cookie: l.cookie }, same), body: '_csrf=' + csrf });
+        ok(r.status === 303 && r.headers.location === '/login?m=out' && cookieVal(r, nm.sid) === '' && r.headers['clear-site-data'] === '"cache"', '12 «Выйти»: 303 /login?m=out, the cookie cleared, Clear-Site-Data', r.status + ' ' + r.headers.location);
+        r = await RC.request(srv, { path: '/ui/api/app', headers: { cookie: l.cookie } });
+        ok(r.status === 401 && r.json && r.json.error === 'login', '12 ... afterwards /ui/api/app: 401 JSON', r.status);
+        // an expired session: /ui/api/* 401 JSON, never a 303; a screen 303 with m=expired
+        const l2 = await RC.login(srv);
+        vnow += 31 * 86400000;
+        r = await RC.request(srv, { path: '/ui/api/trips', headers: { cookie: l2.cookie } });
+        ok(r.status === 401 && r.json && r.json.error === 'login' && cookieVal(r, nm.sid) === '', '12 30 days without a visit: /ui/api/trips 401 JSON (not a 303), the cookie cleared', r.status + ' ' + r.text.slice(0, 60));
+        const l3 = await RC.login(srv);
+        vnow += 31 * 86400000;
+        r = await RC.request(srv, { path: '/racebox', headers: { cookie: l3.cookie } });
+        ok(r.status === 303 && r.headers.location === '/login?m=expired&next=%2Fracebox', '12 ... a screen: 303 /login?m=expired&next=', r.status + ' ' + r.headers.location);
+    } finally {
+        await srv.close();
+    }
+    // the plain form when there is no build
+    const srv2 = await start(tmpDir(), { RECV_WEB_DIR: path.join(tmpDir(), 'none') });
+    try {
+        const r = await noAuth(srv2, '/login');
+        ok(r.status === 200 && /<form method="post" action="\/login" class="login">/.test(r.text) && /autocomplete="current-password"/.test(r.text) && r.text.indexOf('<header>') < 0, '12 without a build: the plain form', r.status);
+        const x = await noAuth(srv2, '/ui/favicon.svg');
+        ok(x.status === 404 && x.text.indexOf('<header>') < 0, '12 ... no build: /ui/favicon.svg is not there (404)', x.status);
+    } finally {
+        await srv2.close();
+    }
+}
+
 async function main() {
     const t0 = Date.now();
     const dir = tmpDir();
@@ -242,10 +369,24 @@ async function main() {
     const QRU = { ok: 'совпало', low: 'неточно', clock: 'по часам машины', bad: 'не совпало' };
     try {
         /* 1. the login */
-        for (const p of ['/', '/cars', '/cams', '/racebox', '/ui/', '/ui/api/app', '/ui/api/trips', '/ui/api/trip?car=' + CAR + '&trip=x', '/ui/api/cars', '/ui/api/records', '/ui/api/tg',
-            '/ui/api/cams', '/ui/api/racebox', '/ui/api/racebox/file?car=' + CAR + '&id=x', '/ui/assets/index-abc123.js']) {
+        for (const p of ['/', '/cars', '/cams', '/racebox', '/ui/', '/t/' + CAR + '/' + T1, '/ui/api/app', '/ui/api/trips', '/ui/api/trip?car=' + CAR + '&trip=x', '/ui/api/cars', '/ui/api/records', '/ui/api/tg',
+            '/ui/api/cams', '/ui/api/racebox', '/ui/api/racebox/file?car=' + CAR + '&id=x']) {
             const r = await noAuth(srv, p);
-            ok(r.status === 401 && /basic/i.test(String(r.headers['www-authenticate'])), '1 without the login: ' + p + ' -> 401', r.status);
+            const api = p.indexOf('/ui/api/') === 0;
+            ok(!r.headers['www-authenticate'] && r.text.indexOf('<div id="root">') < 0 && (api ? r.status === 401 && r.json && r.json.error === 'login' && /^application\/json/.test(r.headers['content-type'])
+                : r.status === 303 && r.headers.location === '/login?next=' + encodeURIComponent(p)), '1 without a session: ' + p + (api ? ' -> 401 JSON {"error":"login"}' : ' -> 303 /login?next='), r.status + ' ' + (r.headers.location || r.text.slice(0, 60)));
+        }
+        for (const p of ['/ui/assets/index-abc123.js', '/ui/assets/login-abc123.css', '/ui/favicon.svg']) {
+            const r = await noAuth(srv, p);
+            ok(r.status === 200 && !r.headers['set-cookie'], '1 public without a session (the login page needs them): ' + p, r.status);
+        }
+        for (const p of ['/ui/assets/secret.map', '/ui/assets/missing-1.js', '/ui/assets/..%2findex.html']) {
+            const r = await noAuth(srv, p);
+            ok(r.status === 404 && r.text.indexOf('<header>') < 0, '1 ... but only real assets: ' + p + ' -> 404 (no site header for a visitor without a session)', r.status);
+        }
+        for (const p of ['/ui/index.html', '/ui/.env', '/ui/site.webmanifest']) {
+            const r = await noAuth(srv, p);
+            ok(r.status === 303 && r.text.indexOf('<div id="root">') < 0, '1 ... index.html and the rest of /ui stay behind the session: ' + p, r.status);
         }
 
         /* 2. the files */
@@ -368,17 +509,17 @@ async function main() {
 
         /* 6. the old pages */
         r = await get(srv, '/?old=1');
-        const cookie = String((r.headers['set-cookie'] || [])[0] || '');
+        const cookie = String([].concat(r.headers['set-cookie'] || []).find((c) => /^cc_view=/.test(c)) || '');
         ok(isOld(r) && /^cc_view=old;/.test(cookie) && /HttpOnly/.test(cookie) && /SameSite=Lax/.test(cookie) && /Path=\//.test(cookie),
             '6 /?old=1: the old trip list, the wish kept in a cookie', r.status + ' ' + cookie);
-        ok(/<a href="\/cars">Машины и сопряжение<\/a><a href="\/\?old=0">Новый вид<\/a><\/header>/.test(r.text) && r.text.indexOf('<script') < 0,
-            '6 ... «Новый вид» last in its header (-> /?old=0), still no script', (/<header>[\s\S]*?<\/header>/.exec(r.text) || [''])[0]);
+        ok(/<a href="\/cars">Машины и сопряжение<\/a><a href="\/\?old=0">Новый вид<\/a><form method="post" action="\/logout"><input type="hidden" name="_csrf" value="[A-Za-z0-9_-]{43}"><button type="submit">Выйти<\/button><\/form><\/header>/.test(r.text) && r.text.indexOf('<script') < 0,
+            '6 ... «Новый вид» in its header (-> /?old=0), then «Выйти» (a form with the session\'s token), still no script', (/<header>[\s\S]*?<\/header>/.exec(r.text) || [''])[0]);
         for (const p of ['/t/' + CAR + '/' + T1, '/cams', '/racebox', '/records', '/tg', '/cars']) {
             r = await get(srv, p, { cookie: 'x=1; cc_view=old' });
             ok(isOld(r) && r.text.indexOf('<script') < 0, '6 ... with the cookie ' + p + ' is the old page', r.status + ' ' + r.text.slice(0, 80));
         }
         r = await get(srv, '/?old=0', { cookie: 'cc_view=old' });
-        ok(isPage(r) && /^cc_view=;.*Max-Age=0/.test(String((r.headers['set-cookie'] || [])[0] || '')), '6 /?old=0: the page again, the cookie cleared', r.status + ' ' + r.headers['set-cookie']);
+        ok(isPage(r) && /^cc_view=;.*Max-Age=0/.test(String([].concat(r.headers['set-cookie'] || []).find((c) => /^cc_view=/.test(c)) || '')), '6 /?old=0: the page again, the cookie cleared', r.status + ' ' + r.headers['set-cookie']);
         r = await get(srv, '/', { cookie: 'cc_view=older' });
         ok(isPage(r), '6 ... another value of the cookie is not the wish', r.status);
 
@@ -452,7 +593,7 @@ async function main() {
         const srv2 = await start(tmpDir(), env);
         try {
             let r = await get(srv2, '/');
-            ok(isOld(r) && r.text.indexOf('Новый вид') < 0 && /<a href="\/cars">Машины и сопряжение<\/a><\/header>/.test(r.text) && !r.headers['set-cookie'], '6 ' + label + ': / is the old list, its header as before', (/<header>[\s\S]*?<\/header>/.exec(r.text) || [''])[0]);
+            ok(isOld(r) && r.text.indexOf('Новый вид') < 0 && /<a href="\/cars">Машины и сопряжение<\/a><form method="post" action="\/logout">/.test(r.text) && !r.headers['set-cookie'], '6 ' + label + ': / is the old list, its header as before (and «Выйти»)', (/<header>[\s\S]*?<\/header>/.exec(r.text) || [''])[0]);
             r = await get(srv2, '/cams');
             ok(isOld(r), '6 ... /cams the old page', r.status);
             r = await get(srv2, '/ui/');
@@ -467,6 +608,9 @@ async function main() {
 
     /* 11. the map's tiles, against a stub provider */
     await checkTiles();
+
+    /* 12. the login page and the page's tokens */
+    await checkLogin();
 
     /* 10. privacy */
     const coord = LOGS.filter((l) => COORD.test(l));

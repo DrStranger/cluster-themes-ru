@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router';
-import { CarFront, Camera, Route, Send, Timer, Trophy } from 'lucide-react';
+import { CarFront, Camera, LogOut, Route, Send, Timer, Trophy } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AppInfo } from '@/lib/types';
 
@@ -30,6 +30,23 @@ function Brand() {
   );
 }
 
+/**
+ * «Выйти»: a real form (POST /logout with the session's token as _csrf), so it works like the old pages' button; the
+ * server ends the session and answers with the login page.
+ */
+function Logout({ app, className, short }: { app: AppInfo | null; className?: string; short?: boolean }) {
+  if (!app?.csrf) return null;
+  return (
+    <form method="post" action="/logout" className={className}>
+      <input type="hidden" name="_csrf" value={app.csrf} />
+      <button type="submit" className="hover:text-foreground inline-flex cursor-pointer items-center gap-1.5" title={app.user ? 'Выйти (' + app.user + ')' : 'Выйти'}>
+        <LogOut className="size-3.5" strokeWidth={1.6} />
+        {short ? null : 'Выйти'}
+      </button>
+    </form>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const { app } = useApp();
   const nav = items(app);
@@ -56,6 +73,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           ))}
         </nav>
         <div className="text-faint px-6 py-5 text-xs">
+          <Logout app={app} className="mb-3" />
           <a href="/?old=1" className="hover:text-foreground">
             Прежний вид
           </a>
@@ -69,6 +87,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <a href="/?old=1" className="text-faint ml-auto text-xs">
           Прежний вид
         </a>
+        <Logout app={app} className="text-faint ml-4 text-xs" />
       </header>
 
       <main className="pb-24 lg:pb-14 lg:pl-56">

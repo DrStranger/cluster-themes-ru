@@ -1,7 +1,7 @@
 'use strict';
 /**
  * cams_web.js - the camera base in the receiver (a module of server/receiver.js, server/CAMS.md): the car's API
- * (Bearer, like the segments), the owner's page /cams (Basic auth) and its buttons. The receiver never fetches
+ * (Bearer, like the segments), the owner's page /cams (behind the login) and its buttons. The receiver never fetches
  * anything for the cameras: the builder (server/cams/main.js, its own container) writes data/cams/out/, this module
  * only reads it, and writes the owner's decisions to data/cams/in/ (the builder reads them).
  *

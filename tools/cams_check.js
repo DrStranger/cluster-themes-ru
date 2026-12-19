@@ -33,8 +33,8 @@
  *      Norway without mobile zones, expired mobile zones, the attribution; South Tyrol's checks of the day never as zones
  *      or once switched off, never merged.
  *   9. The receiver's API: index, 200 / 304 / 400 / 404 / 422 / 401 / 403 / 405 / 429, X-Sha256, marks and their errors.
- *  10. The page /cams: Basic, the blocks, every action (same origin, refused fields leave the file alone), escaping,
- *      the footer, a builder that stopped answering.
+ *  10. The page /cams: the login, the blocks, every action (same origin, refused fields leave the file alone),
+ *      escaping, the footer, a builder that stopped answering.
  *  11. One writer: the builder with in/ read-only, the page with out/ read-only; the receiver (a child, 128 MB heap)
  *      against dense JSON at its caps.
  *  12. End to end: fixtures -> packs -> the receiver -> decode; France off; an accepted mark either way.
@@ -352,7 +352,7 @@ function packOf(dir, set) {
 const CAR = 'car-ca0001', TOK = crypto.randomBytes(32).toString('hex');
 SECRETS.push(TOK);
 const PASS = 'correct horse battery';
-const AUTHB = 'Basic ' + Buffer.from('owner:' + PASS).toString('base64');
+const AUTHB = RC.SESSION;      // the owner's session (receiver_check request(): the login page, its cookie and CSRF token)
 async function receiver(data, env, over) {
     const clock = { now: NOW0 };
     const srv = await R.start({
@@ -2036,7 +2036,7 @@ async function checkPage() {
     await B.c.pass();
     const srv = await receiver(data);
     let r = await RC.request(srv, { path: '/cams' });
-    ok(r.status === 401, '10 /cams needs the owner\'s login (401)', r.status);
+    ok(r.status === 303 && r.headers.location === '/login?next=%2Fcams', '10 /cams needs the owner\'s login (303 to the login page)', r.status);
     r = await page(srv);
     const t = r.text;
     ok(r.status === 200 && ['Внимание', 'Страны', 'Источники', 'Отметки из машины', 'Свои записи', 'Скрытые', 'Пакеты'].filter((h) => t.indexOf('>' + h + '<') >= 0).length >= 6 && /База обновлена/.test(t),
