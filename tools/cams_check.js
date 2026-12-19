@@ -130,6 +130,7 @@ const RC = require(path.join(ROOT, 'tools', 'receiver_check.js'));
 const CW = require(path.join(ROOT, 'server', 'lib', 'cams_web.js'));
 const FD = require(path.join(ROOT, 'server', 'cams', 'files.js'));
 const CO = require(path.join(ROOT, 'server', 'cams', 'country.js'));
+const CB = require(path.join(ROOT, 'tools', 'cams_borders.js'));
 const SCDB = require(path.join(ROOT, 'server', 'cams', 'files', 'scdb.js'));
 const STORE = require(path.join(ROOT, 'shared', 'cams_store.js'));
 const MATCH = require(path.join(ROOT, 'shared', 'cams_match.js'));
@@ -197,6 +198,10 @@ const ovpPage = (msg) => '<?xml version="1.0" encoding="UTF-8"?>\n<html><head><t
     '<p>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</p>\n' +
     '<p><strong style="color:#FF0000">Error</strong>: runtime error: ' + msg + ' </p>\n</body></html>\n';
 const OVP_DOWN_PAGE = ovpPage('open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base Unix_Socket::7');
+/** Overpass's own answer when it has no room for a query (HTTP 504 with its page): busy, never a split. */
+const OVP_BUSY = { status: 504, body: ovpPage('open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request.'), headers: { 'content-type': 'text/html' } };
+/** The page of a mirror's nginx that gave up waiting for the query. */
+const NGINX_504 = '<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n';
 const els = (f) => fxj(f).elements.filter((e) => e.type !== 'area');
 
 /** The tile of a query: the bbox after the cameras' area filter, or null (the whole country). */
@@ -686,6 +691,9 @@ function checkOsmTiles() {
         OSM.overpassError(ovpPage('Query timed out in "query" at line 3 after 171 seconds.')) === 'timed_out' && OSM.overpassError(ovpPage('Query ran out of memory in "query" at line 9.')) === 'out_of_memory' &&
         OSM.overpassError('<html>runtime error</html>') === null && OSM.overpassError('') === null,
         '3 Overpass\'s HTML error pages told apart: database down, rate limited, too busy, timed out, out of memory; anything else is not_json');
+    ok(OSM.overpassError(NGINX_504) === 'gateway_timeout' && OSM.overpassError('<html><title>504 Gateway Timeout</title></html>') === 'gateway_timeout' && OSM.overpassError(OVP_BUSY.body) === 'busy' &&
+        OVP.SPLIT.indexOf('gateway_timeout') < 0 && OVP.GATEWAY_TIMEOUT.join() === '504,524',
+        '3 a mirror\'s nginx page «504 Gateway Time-out» (or Timeout): gateway_timeout (a split only after a wait and a second backend: §7); Overpass\'s own 504 page «too busy» stays busy');
     ok(OSM.badAnswer({ remark: 'Query timed out in "query" at line 1 after 181 seconds.', elements: [AREA] }) === 'timed_out' &&
         OSM.badAnswer({ remark: 'Query run out of memory using about 256 MB of RAM.', elements: [AREA, cam(1)] }) === 'out_of_memory',
         '3 a remark that a query timed out or ran out of memory, with or without "runtime error": refused (what came before it is never a whole answer)');
@@ -1102,7 +1110,7 @@ async function checkShrink() {
 async function checkNetwork() {
     // every kind of failure moves to the next mirror
     const kinds = [
-        ['429', { status: 429, body: 'slow down' }], ['504', { status: 504, body: 'gateway' }], ['a time-out', { hang: true }], ['a cut connection', { cut: true }],
+        ['429', { status: 429, body: 'slow down' }], ['502', { status: 502, body: 'bad gateway' }], ['Overpass\'s own 504 «too busy»', OVP_BUSY], ['a time-out', { hang: true }], ['a cut connection', { cut: true }],
         ['HTML instead of JSON', { status: 200, body: '<html>runtime error</html>', headers: { 'content-type': 'text/html' } }],
         ['a remark with a runtime error', { status: 200, body: { remark: 'runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request.', elements: [AREA] } }],
         ['Overpass\'s error page of a mirror whose database is down', { status: 200, body: OVP_DOWN_PAGE, headers: { 'content-type': 'text/html' } }],
@@ -1269,13 +1277,13 @@ async function checkOverpassTails() {
         const dir = tmpDir();
         const A = await fakeServer(() => ({ status: 200, body: OVP_DOWN_PAGE, headers: { 'content-type': 'text/html' } }));
         let n = 0;
-        const Bm = await fakeServer((req, body) => (n++ === 0 ? { status: 504, body: 'gateway' } : overpassHandler({ RS: camNodes(3) })(req, body)));
+        const Bm = await fakeServer((req, body) => (n++ === 0 ? { status: 502, body: 'bad gateway' } : overpassHandler({ RS: camNodes(3) })(req, body)));
         writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
         const B = await builder(dir, { endpoints: [ep(A), ep(Bm)] });
         await B.c.pass();
         const codes = B.lines.filter((l) => /"status":"retry"/.test(l)).map((l) => JSON.parse(l).code);
-        ok(A.hits.length === 1 && Bm.hits.length === 2 && B.c.state.jobs['osm:RS'].count === 3 && codes.join() === 'db_down,http_504',
-            '7 a mirror whose database is down (db_down): skipped for the rest of the job (the other mirror asked again after its 504)', A.hits.length + ' ' + Bm.hits.length + ' ' + codes.join());
+        ok(A.hits.length === 1 && Bm.hits.length === 2 && B.c.state.jobs['osm:RS'].count === 3 && codes.join() === 'db_down,http_502',
+            '7 a mirror whose database is down (db_down): skipped for the rest of the job (the other mirror asked again after its 502)', A.hits.length + ' ' + Bm.hits.length + ' ' + codes.join());
         await B.c.close(); await A.close(); await Bm.close();
     }
     // Austria (18.12.2026): a mirror's valid answer with the area and no camera, for a large country -> 'empty', the next mirror
@@ -1363,6 +1371,108 @@ async function checkOverpassTails() {
         ok(again.length === 7 && again.every((h) => tileOfQuery(h.body) && tileOfQuery(h.body).join(',') !== slow0) && B.c.state.jobs['osm:RS'].count === j.count,
             '7 ... the next run asks the kept 7 tiles straight away: no whole query, no timed-out quarter', again.length + ' ' + JSON.stringify(B.c.state.jobs['osm:RS'].tiles));
         await B.c.close(); await ovp.close();
+    }
+    // a mirror's gateway gave up on the query after waiting (Russia's 16 tiles, 18.12.2026: http_504, three jobs in a
+    // row): split as for timed_out, the tiles kept; a 504 with nginx's page, a bare one, Cloudflare's 524 (the only
+    // mirror: its word). Overpass's own 504 «too busy»: the next mirror, no split (§7 above)
+    for (const [name, late] of [['a 504 with nginx\'s page', { status: 504, body: NGINX_504, headers: { 'content-type': 'text/html' } }], ['a bare 504', { status: 504, body: '' }],
+        ['Cloudflare\'s 524', { status: 524, body: 'error code: 524' }]]) {
+        const dir = tmpDir();
+        const RS = S.BY_CC.RS;
+        const W = osmWorld(RS.bbox, 40);
+        let B = null;
+        const ovp = await fakeServer((req, body) => { if (tileOfQuery(body)) return { status: 200, body: W.answer(tileOfQuery(body)) }; B.clock.now += 61000; return late; });
+        writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
+        B = await builder(dir, { endpoints: [ep(ovp)] });
+        await B.c.pass();
+        const j = B.c.state.jobs['osm:RS'];
+        const want = OSM.parse(W.answer(null), { cc: 'RS', now: NOW0 }).records.length;
+        const split = B.lines.filter((l) => /"status":"split"/.test(l)).map((l) => JSON.parse(l).code);
+        ok(j.count === want && want >= 40 && (j.tiles || []).join() === '0,1,2,3' && ovp.hits.length === 5 && split.join() === 'http_' + late.status && !j.err,
+            '7 ' + name + ' for the whole query after 61 s: split in four as a time-out (http_' + late.status + ' logged), every camera taken, the tiles kept', JSON.stringify(j).slice(0, 200) + ' hits ' + ovp.hits.length + ' ' + split.join());
+        await B.c.close(); await ovp.close();
+    }
+    // a mirror whose backend hangs answers a bare 504 to anything, at once: never a split (its tiles would stay); two
+    // mirrors: one gateway's cut after a wait, the other mirror answers: no split; both cut it: split
+    {
+        const RS = S.BY_CC.RS;
+        const W = osmWorld(RS.bbox, 40);
+        const want = OSM.parse(W.answer(null), { cc: 'RS', now: NOW0 }).records.length;
+        const run = async (handlers) => {
+            const dir = tmpDir();
+            const st = { B: null };
+            const srvs = [];
+            for (const h of handlers) srvs.push(await fakeServer((req, body) => (tileOfQuery(body) ? { status: 200, body: W.answer(tileOfQuery(body)) } : h(st))));
+            writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
+            st.B = await builder(dir, { endpoints: srvs.map((x) => ep(x)) });
+            await st.B.c.pass();
+            const j = st.B.c.state.jobs['osm:RS'];
+            const out = { j, hits: srvs.map((x) => x.hits.length), split: st.B.lines.filter((l) => /"status":"split"/.test(l)).length,
+                backends: new Set(srvs.map((x) => OVP.group(ep(x)))).size };
+            await st.B.c.close();
+            for (const x of srvs) await x.close();
+            return out;
+        };
+        const lateCut = (st) => { st.B.clock.now += 61000; return { status: 504, body: '' }; };
+        const whole = () => ({ status: 200, body: W.answer(null) });
+        const hung = await run([() => ({ status: 504, body: '' })]);
+        const one = await run([lateCut, whole]);
+        const two = await run([lateCut, lateCut]);
+        ok(hung.split === 0 && !hung.j.tiles && hung.j.err === 'http_504' && hung.hits[0] === OVP.TRIES && OVP.GATEWAY_MIN_MS === 15000 &&
+            one.split === 0 && !one.j.tiles && one.j.count === want && one.hits.join() === '1,1' && !one.j.err &&
+            two.split === 1 && (two.j.tiles || []).join() === '0,1,2,3' && two.j.count === want && two.hits[0] + two.hits[1] === 6 && one.backends === 2 && two.backends === 2,
+            '7 a bare 504 at once (a hung backend), the only mirror: no split, the job fails (http_504), no tiles kept; one mirror\'s gateway cuts the query after 61 s, the next (another backend) answers: no split; both cut it: split in four',
+            JSON.stringify([hung.split, hung.j.tiles, hung.j.err, hung.hits, one.split, one.j.tiles, one.hits, two.split, two.j.tiles, two.hits, one.backends, two.backends]));
+    }
+    // the late cuts are counted by backend (overpass.js group()): overpass.private.coffee and overpass.kumi.systems
+    // (SAME) are one, so their two late bare 504s are one cut, never a confirmation: no split, the next backend asked;
+    // mirrors of two backends: split; the only mirror configured, or the only backend: its late cut alone splits, as
+    // before (the default mirrors through a fake network: no request leaves)
+    {
+        const [O, Pc, , K] = OVP.MIRRORS;
+        const cams = Buffer.from(JSON.stringify({ version: 0.6, elements: [AREA].concat(camNodes(3)) }));
+        const runG = async (list, cutBy) => {
+            const hits = [];
+            const net = { request: async (u) => { hits.push(u); return cutBy.indexOf(u) >= 0 ? { status: 504, buf: Buffer.alloc(0), ms: 61000 } : { status: 200, buf: cams, ms: 2000 }; } };
+            const r = await OVP.run({ net, sleep: async () => {}, now: () => NOW0, list, state: { last: list[0] } }, 'q', { split: true });
+            return { ok: r.ok, split: !!r.split, code: r.code, hits: hits.map((u) => ({ [O]: 'api.de', [Pc]: 'coffee', [K]: 'kumi' })[u] || '?').join() };
+        };
+        const same = await runG([Pc, K, O], [Pc, K]);
+        const sameThen = await runG([Pc, K, O], [Pc, K, O]);
+        const diff = await runG([Pc, O], [Pc, O]);
+        const alone = await runG([O], [O]);
+        const oneBackend = await runG([Pc, K], [Pc, K]);
+        ok(/private\.coffee/.test(Pc) && /kumi\.systems/.test(K) && OVP.group(Pc) === OVP.group(K) && OVP.group(O) !== OVP.group(Pc) &&
+            same.ok && !same.split && same.hits === 'coffee,kumi,api.de' &&
+            sameThen.split && sameThen.code === 'http_504' && sameThen.hits === 'coffee,kumi,api.de' &&
+            diff.split && diff.code === 'http_504' && diff.hits === 'coffee,api.de' &&
+            alone.split && alone.hits === 'api.de' && oneBackend.split && oneBackend.hits === 'coffee',
+            '7 a late bare 504 from overpass.private.coffee, then from overpass.kumi.systems (one backend): one cut, no split, overpass-api.de\'s answer taken (it cuts too: split); mirrors of two backends cut it: split; the only mirror, or the only backend: its late cut alone splits',
+            JSON.stringify([same, sameThen, diff, alone, oneBackend]));
+    }
+    // a page with a status other than 200 that says «timed out»: only Overpass's own runtime error splits at once; a CDN's
+    // or a gateway's page (Cloudflare's 522: the backend down; its 524 page; «upstream timed out») is no word on the
+    // query: a 504 / 524 one at most a cut (15 s and a second backend), the others never (three default mirrors, a fake
+    // network)
+    {
+        const list = OVP.MIRRORS.slice(0, 3);
+        const runP = async (status, body, ms, l) => {
+            const net = { request: async () => ({ status, buf: Buffer.from(body), ms }) };
+            const r = await OVP.run({ net, sleep: async () => {}, now: () => NOW0, list: l || list, state: { last: (l || list)[0] } }, 'q', { split: true });
+            return { split: !!r.split, code: r.code, tries: r.tries };
+        };
+        const cf522 = await runP(522, '<html><head><title>example.org | 522: Connection timed out</title></head><body>Connection timed out</body></html>', 100);
+        const cf524 = await runP(524, '<html><title>524: A timeout occurred</title><p>The origin web server timed out responding to this request.</p></html>', 2000);
+        const up502 = await runP(502, 'upstream timed out', 100);
+        const own504 = await runP(504, ovpPage('Query timed out in "query" at line 3 after 171 seconds.'), 100);
+        const ownMem = await runP(500, ovpPage('Query run out of memory using about 2048 MB of RAM.'), 100);
+        const cf524late = await runP(524, '<html><title>524: A timeout occurred</title><p>The origin web server timed out responding to this request.</p></html>', 61000, [OVP.MIRRORS[0], OVP.MIRRORS[2]]);
+        ok(!cf522.split && cf522.tries === OVP.TRIES && !cf524.split && cf524.tries === OVP.TRIES && !up502.split && up502.tries === OVP.TRIES &&
+            own504.split && own504.tries === 1 && own504.code === 'http_504' && ownMem.split && ownMem.tries === 1 && cf524late.split && cf524late.tries === 2 && cf524late.code === 'http_524' &&
+            OVP.OWN_SPLIT.test(ovpPage('Query ran out of memory in "query" at line 9.')) && !OVP.OWN_SPLIT.test('upstream timed out'),
+            '7 a page that says «timed out» with another status: Cloudflare\'s 522 «Connection timed out» at once, its 524 page after 2 s, a 502 «upstream timed out»: no split (8 tries); Overpass\'s own ' +
+            'runtime error (timed out, out of memory) on a 504 / 500: split at once; Cloudflare\'s 524 page after 61 s from two backends: split as a gateway\'s cut',
+            JSON.stringify([cf522, cf524, up502, own504, ownMem, cf524late]));
     }
     // the big ones go in tiles from the start (countries.json split): Germany in 4 queries, never the whole country
     {
@@ -2354,7 +2464,7 @@ async function checkLife() {
             snaps.push({ lag: B.clock.now - s0.at, key: s0.job && s0.job.key, n: s0.job && s0.job.try, own: !!(packOf(dir, 'rs') && packOf(dir, 'rs').d.k.indexOf(P.key31('man:dddddddddddd')) >= 0) });
             if (snaps.length === 3) writeIn(dir, 'manual.json', { v: 1, items: [{ id: 'dddddddddddd', type: 'fixed', lat: 44.81, lon: 20.46, maxspeed: 50, bearing: null, bidir: false, cc: 'RS', note: '', at: NOW0 }] });
             B.clock.now += 300000;                          // the answer takes 5 min (a busy Overpass), then fails
-            return { status: 504, body: 'busy' };
+            return OVP_BUSY;
         });
         writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
         B = await builder(dir, { endpoints: [ovp.base + '/api/interpreter'] });
@@ -2672,26 +2782,178 @@ async function checkFiles() {
             '15 S12 the car: from the section\'s start it takes the section and passes the end camera\'s warning; joining the road 3 km in, the end camera is still warned of', dS.join(' ') + ' | ' + dJ.join(' '));
     }
     checkFilesFan();
-    // ---- C: the country of a point
-    const ov = [46.10, 19.80];          // in the bboxes of Serbia and Hungary
+    // ---- C: the country of a point (country.js: a label within 100 m, else the borders of borders.json, else a coast
+    // within 2 km; invented points and labels, the places near borders chosen so that Natural Earth's line is far)
+    const ov = [46.10, 19.80];          // in the bboxes of Serbia and Hungary, inside Serbia
     const lHu = [[ov[0] + 0.0005, ov[1], 'HU']];
     const c1a = CO.assign(labelsOf(lHu.concat([[ov[0] - 0.003, ov[1], 'RS']])), ov[0], ov[1]);
-    ok(S.candidates(ov[0], ov[1]).join() === 'RS,HU' && S.guessCountry(ov[0], ov[1]) === 'RS' && c1a.cc === 'HU' && c1a.how === 'exact',
-        '15 C1 in the Serbia + Hungary overlap, a Hungarian label 56 m away: HU (exact), not the smallest bbox (RS)', JSON.stringify(c1a));
-    const n10 = G.dest(ov[0], ov[1], 0, 10000), n20 = G.dest(ov[0], ov[1], 0, 20000);
-    const c2a = CO.assign(labelsOf([[n10[0], n10[1], 'HU']]), ov[0], ov[1]), c2b = CO.assign(labelsOf([[n20[0], n20[1], 'HU']]), ov[0], ov[1]);
-    ok(c2a.cc === 'HU' && c2a.how === 'near' && c2b.how !== 'near' && c2b.cc === 'RS', '15 C2 Hungarian labels only, 10 km away: HU (near); 20 km away: not near (Serbia: the candidate without labels)', JSON.stringify([c2a, c2b]));
+    ok(S.candidates(ov[0], ov[1]).join() === 'RS,HU' && S.guessCountry(ov[0], ov[1]) === 'RS' && c1a.cc === 'HU' && c1a.how === 'exact' && CO.inside('RS', ov[0], ov[1]),
+        '15 C1 in the Serbia + Hungary overlap, inside Serbia\'s border, a Hungarian label 56 m away: HU (exact: the same camera), not the border (RS)', JSON.stringify(c1a));
+    // C2 a country with few OpenStreetMap cameras beside one with many (rule 1 gave the point to the many): 8.8 km inside
+    // Slovakia (Czechia's bbox holds it too), 40 Czech labels 3-5 km inside Czechia, 12-14.4 km away, no Slovak one
+    const pSK = [48.80, 17.80];
+    const czL = Array.from({ length: 40 }, (x, i) => { const q = G.dest(pSK[0], pSK[1], 305 + (i % 8) * 5, 12000 + Math.floor(i / 8) * 600); return [q[0], q[1], 'CZ']; });
+    const nearSK = G.dest(pSK[0], pSK[1], 330, 8800);        // 111 m inside Slovakia's line
+    const lab = (d, cc) => { const q = G.dest(nearSK[0], nearSK[1], cc === 'SK' ? 330 : 150, d); return [q[0], q[1], cc || 'CZ']; };
+    const c2a = CO.assign(labelsOf(czL), pSK[0], pSK[1]), c2b = CO.assign(labelsOf(czL.concat([lab(60)])), nearSK[0], nearSK[1]), c2c = CO.assign(labelsOf(czL.concat([lab(600)])), nearSK[0], nearSK[1]);
+    ok(S.candidates(pSK[0], pSK[1]).join() === 'CZ,SK' && czL.every((l) => CO.inside('CZ', l[0], l[1]) && !CO.inside('SK', l[0], l[1])) && c2a.cc === 'SK' && c2a.how === 'border' &&
+        c2b.cc === 'CZ' && c2b.how === 'exact' && c2c.cc === 'SK' && c2c.how === 'border',
+        '15 C2 8.8 km inside Slovakia, 40 Czech labels 12-14 km away and no Slovak one: SK (border), never the neighbour\'s labels; 111 m inside its line, a Czech label 60 m away: CZ (exact), 600 m: SK', JSON.stringify([c2a, c2b, c2c]));
+    // C2b Natural Earth's line some hundred metres off: within 1.5 km of it, labels within 500 m of the neighbour only
+    // (OpenStreetMap's area is exact): the neighbour; a Slovak label within 500 m too, or the point 8.8 km in: Slovakia
+    const c2d = CO.assign(labelsOf(czL.concat([lab(150)])), nearSK[0], nearSK[1]), c2e = CO.assign(labelsOf(czL.concat([lab(150), lab(400, 'SK')])), nearSK[0], nearSK[1]);
+    const c2f = CO.assign(labelsOf([lab(150)].map((l) => [l[0] - nearSK[0] + pSK[0], l[1] - nearSK[1] + pSK[1], 'CZ'])), pSK[0], pSK[1]);
+    ok(c2d.cc === 'CZ' && c2d.how === 'labels' && c2e.cc === 'SK' && c2e.how === 'border' && c2f.cc === 'SK' && c2f.how === 'border' && CO.LINE_M === 1500 && CO.NEAR_M === 500,
+        '15 C2b 111 m inside Slovakia\'s line, a Czech label 150 m away and no Slovak one within 500 m: CZ (labels); with a Slovak label 400 m away: SK; 8.8 km in (beyond 1.5 km of the line), a Czech label 150 m away: SK', JSON.stringify([c2d, c2e, c2f]));
     const c3a = CO.assign(labelsOf([]), SC.lat, SC.lon);
-    ok(c3a.cc === 'RS' && c3a.how === 'box', '15 C3 one bbox: its country (box)', JSON.stringify(c3a));
-    const c4a = CO.assign(labelsOf([[SC.lat, SC.lon, 'RS']]), ov[0], ov[1]);
-    ok(c4a.cc === 'HU' && c4a.how === 'empty', '15 C4 two candidates, labels only of the one with the smaller bbox, far: the one without labels (HU, empty)', JSON.stringify(c4a));
-    const c5a = CO.assign(labelsOf([[SC.lat, SC.lon, 'RS'], [47.5, 18.0, 'HU']]), ov[0], ov[1]);
-    ok(c5a.cc === 'RS' && c5a.how === 'smallest', '15 C5 two candidates, both with labels farther than 15 km: the smallest bbox (RS)', JSON.stringify(c5a));
-    const cl = (n) => Array.from({ length: n }, (x, i) => { const p = at(i % 10 * 50, 80000 + Math.floor(i / 10) * 50); return [p[0], p[1], 'RS']; });
-    const c6a = CO.assign(labelsOf(cl(200)), SC.lat, SC.lon), c6b = CO.assign(labelsOf(cl(199)), SC.lat, SC.lon);
-    ok(c6a.cc === null && c6a.how === 'far' && c6b.cc === 'RS' && c6b.how === 'box', '15 C6 one candidate with 200 labels, none within 60 km (80 km): dropped (far); with 199 labels: kept', JSON.stringify([c6a, c6b]));
+    ok(c3a.cc === 'RS' && c3a.how === 'border', '15 C3 one bbox, no label: its border (RS)', JSON.stringify(c3a));
+    // C4 enclaves: San Marino and the Vatican are holes in Italy's border; Monaco beside France
+    const itL = Array.from({ length: 50 }, (x, i) => { const q = G.dest(43.936, 12.447, i * 7.2, 3500 + (i % 5) * 300); return [q[0], q[1], 'IT']; });
+    const c4e = [[43.936, 12.447], [41.9033, 12.4533], [43.738, 7.424], [41.89, 12.49]].map((q) => CO.assign(labelsOf(itL), q[0], q[1]));
+    ok(c4e.map((x) => x.cc + ' ' + x.how).join() === 'SM border,VA border,MC border,IT border' && !CO.inside('IT', 43.936, 12.447) && !CO.inside('IT', 41.9033, 12.4533) && !CO.inside('FR', 43.738, 7.424),
+        '15 C4 enclaves: a point in San Marino with 50 Italian labels 3.5-4.7 km around it: SM; in the Vatican: VA (holes of Italy\'s border); in Monaco: MC; in Rome: IT', JSON.stringify(c4e));
+    // C5 the sea: 1.3 km off Croatia's coast line (a harbour, a bridge; Natural Earth's coast is coarse): HR (coast);
+    // 5.5 km out, Croatia's the nearest land: HR (sea); out in the Adriatic, 58 km from any land: dropped
+    const c5a = CO.assign(labelsOf([]), 43.4753, 16.3810), c5b = CO.assign(labelsOf([]), 43.0, 16.0), c5c = CO.assign(labelsOf([]), 43.3, 14.8);
+    ok(c5a.cc === 'HR' && c5a.how === 'coast' && Math.abs(CO.edgeDist('HR', 43.4753, 16.3810, 3000) - 1294) < 30 && c5b.cc === 'HR' && c5b.how === 'sea' && CO.edgeDist('HR', 43.0, 16.0, CO.COAST_M) === Infinity &&
+        c5c.cc === null && c5c.how === 'outside' && CO.COAST_M === 2000 && CO.SEA_M === 10000,
+        '15 C5 1.3 km off Croatia\'s coast line, in no border: HR (coast, within 2 km); 5.5 km out: HR (sea, the nearest land within 10 km); mid-Adriatic: dropped (outside)', JSON.stringify([c5a, c5b, c5c]));
+    // C6 land outside the 56 in a rough bbox (western Anatolia in Greece's): dropped however many labels the country has
+    // (rule 1 kept it with 199 Greek labels or fewer: far needed 200)
+    const grL = (n) => Array.from({ length: n }, (x, i) => { const q = G.dest(38.42, 27.14, 270, 80000 + i * 50); return [q[0], q[1], 'GR']; });
+    const c6 = [CO.assign(labelsOf(grL(200)), 38.42, 27.14), CO.assign(labelsOf(grL(5)), 38.42, 27.14)];
+    ok(S.candidates(38.42, 27.14).join() === 'GR' && c6.every((x) => x.cc === null && x.how === 'outside'), '15 C6 western Anatolia in Greece\'s bbox, 200 or 5 Greek labels 80 km away: dropped (outside: in no border, none within 2 km)', JSON.stringify(c6));
     const c7a = CO.assign(labelsOf([]), 0.5, -30);
     ok(c7a.cc === null && c7a.how === 'outside' && !CO.inUnion(0.5, -30) && CO.inUnion(SC.lat, SC.lon), '15 C7 the open Atlantic (0.5, -30): outside every bbox, dropped', JSON.stringify(c7a));
+    // C9 the European parts: Kazakhstan's bbox and Russia's boxes clip their borders; Crimea with Ukraine (OpenStreetMap's
+    // area of Ukraine holds it), Kaliningrad in Russia's own box
+    const kzL = Array.from({ length: 20 }, (x, i) => { const q = G.dest(46.35, 48.04, i * 18, 5000 + (i % 4) * 1500); return [q[0], q[1], 'KZ']; });
+    const c9 = [[51.23, 51.37], [50.28, 57.2], [46.35, 48.04], [44.95, 34.10], [54.71, 20.51]].map((q) => CO.assign(labelsOf(kzL), q[0], q[1]));
+    ok(c9.map((x) => x.cc + ' ' + x.how).join() === 'KZ border,null outside,RU border,UA border,RU border' && S.candidates(50.28, 57.2).join() === 'RU' && S.candidates(46.35, 48.04).join() === 'RU,KZ',
+        '15 C9 Kazakhstan inside its bbox: KZ; Kazakhstan east of it (in Russia\'s box only): dropped, never Russia; Russia inside Kazakhstan\'s bbox with 20 Kazakh labels 5-10 km away: RU; Crimea: UA; Kaliningrad: RU', JSON.stringify(c9));
+    // C12 the microstates Natural Earth draws a kilometre or more off, redrawn (tools/cams_borders.js FIX): Gibraltar's
+    // airport (Natural Earth's line crosses the runway), Monaco's Rock and Fontvieille (in Natural Earth's sea), Cap-d'Ail
+    // and La Turbie (in its Monaco), Pas de la Casa (in its France); no labels
+    const c12 = [[36.1510, -5.3470, 'GI'], [36.1580, -5.3480, 'ES'], [43.7310, 7.4230, 'MC'], [43.7270, 7.4160, 'MC'], [43.7397, 7.4277, 'MC'], [43.7230, 7.4050, 'FR'], [43.7449, 7.4003, 'FR'],
+        [43.7430, 7.4230, 'FR'], [42.5420, 1.7330, 'AD'], [42.5890, 1.7990, 'FR']].map((q) => [q[2], CO.assign(labelsOf([]), q[0], q[1])]);
+    ok(c12.every((x) => x[1].cc === x[0] && x[1].how === 'border') && CB.FIX.map((f) => f.cc).join() === 'GI,MC,AD',
+        '15 C12 Gibraltar\'s airport: GI, La Línea: ES; Monaco\'s Rock, Fontvieille, the casino: MC; Cap-d\'Ail, La Turbie, Beausoleil: FR; Pas de la Casa: AD, L\'Hospitalet: FR (borders, no label)', JSON.stringify(c12));
+    // C13 the sea and the other land: island towns, a bridge Natural Earth's coast leaves out (Ålesund 3.2 km off it,
+    // Capri 9.7 km, the Øresund bridge): their country (sea, the nearest land within 10 km); between Samos and Turkey,
+    // 1.2 km off Samos but 0.8 km off Turkey: dropped (other land nearer); Turkey 270 m from Georgia's line: GE (Natural
+    // Earth's line some hundred metres off), 850 m: dropped (the other land, beyond 500 m); Germany's land past its bbox
+    // (west of 5.87 E, the Selfkant) is the other land too: 310 m from the Dutch line, 70 m from where Germany's bbox
+    // cuts it: NL (coast)
+    const c13 = [[62.4722, 6.1495, 'NO sea'], [40.5532, 14.2222, 'IT sea'], [55.5750, 12.8350, 'SE sea'], [37.6957, 27.0623, 'null outside'], [41.5043, 41.5438, 'GE coast'], [41.4990, 41.5426, 'null outside'],
+        [51.008, 5.869, 'NL coast']].map((q) => { const a = CO.assign(labelsOf([]), q[0], q[1]); return [q[2], a.cc + ' ' + a.how, CO.inside(CO.LAND, q[0], q[1])]; });
+    ok(c13.every((x) => x[0] === x[1]) && c13.map((x) => x[2]).join() === 'false,false,false,false,true,true,true' && CO.LAND_M === 500 && S.candidates(51.008, 5.869).indexOf('DE') < 0,
+        '15 C13 Ålesund, Capri, the Øresund bridge: NO, IT, SE (sea); the strait between Samos and Turkey, nearer Turkey: dropped; Turkish land 270 m from Georgia\'s line: GE (coast), 850 m: dropped; ' +
+        'Germany past its bbox: the other land, 310 m from the Dutch line: NL', JSON.stringify(c13));
+    // C10 the borders file: all 56, each part inside its bbox or box, the generator's own text, its size; indexed heap
+    {
+        const text = fs.readFileSync(path.join(ROOT, 'server', 'cams', 'borders.json'), 'utf8');
+        const bj = JSON.parse(text);
+        let outside = 0, pts = 0, lpts = 0;
+        const inBox = (boxes, x, y) => boxes.some((b) => y >= Math.round(b[0] * 1e4) && y <= Math.round(b[2] * 1e4) && x >= Math.round(b[1] * 1e4) && x <= Math.round(b[3] * 1e4));
+        const each = (parts, fn) => (parts || []).forEach((part) => part.forEach((r) => { let x = 0, y = 0; for (let k = 0; k < r.length; k += 2) { x += r[k]; y += r[k + 1]; fn(x, y); } }));
+        const all = [];
+        S.COUNTRIES.forEach((c) => {
+            const boxes = Array.isArray(c.boxes) ? c.boxes : [c.bbox];
+            boxes.forEach((b) => all.push(b));
+            each(bj.countries[c.cc], (x, y) => { pts++; if (!inBox(boxes, x, y)) outside++; });
+        });
+        each(bj.land, (x, y) => { lpts++; if (!inBox(all, x, y)) outside++; });
+        const t0 = Date.now();
+        const heap = CO.bordersBytes();
+        ok(S.COUNTRIES.every((c) => Array.isArray(bj.countries[c.cc]) && bj.countries[c.cc].length) && Object.keys(bj.countries).length === 56 && outside === 0 && bj.scale === 10000 &&
+            /^Natural Earth admin-0 countries 1:10m, version 5\.1\.1 \(public domain/.test(bj.source) && CB.text(bj) === text && text.length < 800000 && pts > 80000 && lpts > 5000 && heap < 3 * 1048576 && Date.now() - t0 < 2000,
+            '15 C10 borders.json: the 56 and the other land, every point inside its bbox or box, Natural Earth 1:10m (public domain) named, written as tools/cams_borders.js writes it; ' + text.length + ' bytes, ' + pts +
+            ' points of the 56, ' + lpts + ' of the other land, ' + (heap / 1048576).toFixed(1) + ' MB once indexed', outside + ' ' + bj.source);
+        // the generator's clip: a U-shaped ring cut by a box keeps the even-odd inside of the ring within the box
+        const U = [[0, 0], [10, 0], [10, 10], [7, 10], [7, 3], [3, 3], [3, 10], [0, 10]];
+        const cl = CB.clip(U, [1, -1, 6, 11]);
+        const pip = (ring, x, y) => { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { if ((ring[i][1] > y) !== (ring[j][1] > y) && x < (ring[j][0] - ring[i][0]) * (y - ring[i][1]) / (ring[j][1] - ring[i][1]) + ring[i][0]) c = !c; } return c; };
+        ok(pip(cl, 1.5, 4) && pip(cl, 8.5, 5) && pip(cl, 5, 2) && !pip(cl, 5, 4) && !pip(cl, 1.5, 0.5) && !pip(cl, 8.5, 7) && CB.toInts([[1, 1], [1.00001, 1], [2, 1], [2, 2], [1, 1]]).length === 3,
+            '15 C11 tools/cams_borders.js: a U-shaped ring clipped to a box keeps both arms and the base inside the box, the gap between the arms out; points the rounding repeats once', JSON.stringify(cl));
+        // the fixes on invented squares: set (the country is the polygon, its old outline outside goes to rest, the others
+        // lose what lies in it), add (the land of from inside the polygon); a box minus another
+        const sq = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        const R = CB.applyFix({ AA: [sq(0, 0, 4, 4)], BB: [sq(4, 0, 10, 4)], CC: [sq(0, 4, 10, 8)] }, [{ cc: 'AA', set: [[1, 3], [1, 6], [5, 6], [5, 3]], rest: 'BB' }]);
+        const inRings = (rings, x, y) => rings.reduce((n, r) => n ^ pip(r, x, y), false);
+        const who = (x, y) => Object.keys(R).filter((k) => inRings(R[k], x, y)).join('');
+        const A2 = CB.applyFix({ AA: [sq(0, 0, 4, 4)], BB: [sq(4, 0, 10, 4)] }, [{ cc: 'AA', add: [[1, 3.5], [3, 3.5], [3, 6], [1, 6]], from: 'BB' }]);
+        const whoA = (x, y) => Object.keys(A2).filter((k) => inRings(A2[k], x, y)).join('');
+        const conv = CB.clipConvex(sq(0, 0, 10, 10), [[2, 2], [8, 2], [5, 8]]);
+        ok(who(2, 2) === 'BB' && who(4.5, 2) === 'AA' && who(4.5, 3.5) === 'AA' && who(4.5, 0.5) === 'BB' && who(4, 4.5) === 'AA' && who(2, 5) === 'CC' && who(2, 7) === 'CC' && who(8, 2) === 'BB' &&
+            who(0.5, 0.5) === 'BB' && who(5.5, 5.5) === 'CC' && whoA(4.5, 2) === 'AA' && whoA(4.5, 0.5) === 'BB' && whoA(3.7, 2) === 'AA' && whoA(2, 2) === 'AA' && whoA(7, 2) === 'BB' &&
+            conv.length === 3 && pip(conv, 5, 4) && !pip(conv, 1, 1) &&
+            JSON.stringify(CB.minus([0, 0, 10, 10], [2, 3, 6, 12])) === '[[0,0,2,10],[6,0,10,10],[2,0,6,3]]' && JSON.stringify(CB.minus([0, 0, 1, 1], [5, 5, 6, 6])) === '[[0,0,1,1]]',
+            '15 C11 ... the fixes: set takes the polygon whole (its land and water) from every country, its old outline outside goes to rest; add takes the land of from inside the polygon; a convex clip; a box minus another', JSON.stringify(R));
+        // the lines that hold no border (cancel): a U clipped below its base gives two arms and a bridge along the box edge
+        // between them; two squares of one country share a line; a fix doubles what it cuts away. Cancelled: the inside of
+        // every point as before, no line with the country on both sides or on neither
+        const U2 = CB.clip(U, [5, -1, 20, 20]);
+        const cU = CB.cancel([U2]);
+        const two = CB.cancel([sq(0, 0, 4, 4), sq(4, 0, 10, 4)]);
+        const RA = CB.cancel(R.AA), RB = CB.cancel(R.BB);
+        const grid = []; for (let x = -0.5; x <= 10.5; x += 0.25) for (let y = -0.5; y <= 10.5; y += 0.25) grid.push([x + 0.013, y + 0.007]);
+        const sameIn = (a, b) => grid.every((q) => inRings(a, q[0], q[1]) === inRings(b, q[0], q[1]));
+        const onLine = (rings, y, x0, x1) => rings.some((r) => r.some((q, k) => { const p = r[(k + 1) % r.length]; return q[1] === y && p[1] === y && Math.min(q[0], p[0]) < x1 && Math.max(q[0], p[0]) > x0; }));
+        const edgesOf = (rings) => rings.reduce((a, r) => a + r.length, 0);
+        const sp = CB.splitAt(sq(0, 0, 4, 4), [[2, -2], [6, -2], [6, 2], [2, 2]]);
+        ok(onLine([U2], 5, 3, 7) && sameIn([U2], cU) && cU.length === 2 && !onLine(cU, 5, 3, 7) && two.length === 1 && two[0].length === 6 && sameIn([sq(0, 0, 4, 4), sq(4, 0, 10, 4)], two) &&
+            !two[0].some((q, k) => q[0] === 4 && two[0][(k + 1) % 6][0] === 4) && sameIn(R.AA, RA) && sameIn(R.BB, RB) && edgesOf(RB) < edgesOf(R.BB) &&
+            JSON.stringify(sp) === '[[0,0],[2,0],[4,0],[4,2],[4,4],[0,4]]',
+            '15 C11 ... cancel: a U clipped below its base: two arms, the bridge between them on the box edge gone; two squares of one country: one ring, the line between them gone; ' +
+            'a fix\'s doubled outline gone; the inside of every point as before; splitAt adds the points where a ring crosses a fix\'s outline', JSON.stringify([cU, two, sp]));
+        // the fixes clipped to their bboxes first: Natural Earth's land of Spain past Gibraltar's bbox, of France past Monaco's
+        // stays theirs (no border would hold it); Pas de la Casa lies inside Andorra's
+        const FI = CB.fixesIn(CB.FIX, S.COUNTRIES);
+        const inBb = (f) => { const b = S.BY_CC[f.cc].bbox; return (f.set || f.add).every((q) => q[0] >= b[0] - 1e-9 && q[0] <= b[2] + 1e-9 && q[1] >= b[1] - 1e-9 && q[1] <= b[3] + 1e-9); };
+        const lonsOf = (f) => (f.set || f.add).map((q) => q[1]);
+        ok(FI.length === 3 && FI.every(inBb) && !CB.FIX.slice(0, 2).some(inBb) && Math.abs(Math.min(...lonsOf(FI[0])) + 5.36) < 1e-9 && Math.abs(Math.max(...lonsOf(FI[0])) + 5.33) < 1e-9 && Math.abs(Math.max(...lonsOf(FI[1])) - 7.44) < 1e-9 &&
+            JSON.stringify(FI[2].add) === JSON.stringify(CB.FIX[2].add),
+            '15 C11 ... the fix polygons clipped to their bboxes (Gibraltar\'s reached 1 km past it, Monaco\'s 400 m); Pas de la Casa\'s unchanged', JSON.stringify(FI.map((f) => f.set || f.add)));
+        // and the file itself: no two edges of a part overlap on a line (cancelling it again changes nothing)
+        const decode = (part) => part.map((r) => { const out = []; let x = 0, y = 0; for (let k = 0; k < r.length; k += 2) { x += r[k]; y += r[k + 1]; out.push([x, y]); } return out; });
+        let eAll = 0, eKept = 0;
+        Object.keys(bj.countries).map((cc) => bj.countries[cc]).concat([bj.land]).forEach((parts) => parts.forEach((part) => { const d = decode(part); eAll += edgesOf(d); eKept += edgesOf(CB.cancel(d)); }));
+        ok(eAll > 90000 && eKept === eAll, '15 C10 ... borders.json without lines that hold no border: cancelling any part again keeps all ' + eAll + ' edges', eKept + ' of ' + eAll);
+    }
+    // C14 the lines left: the box edge over the Sea of Marmara (Turkey's bbox ends at 29.05 E) and the land's box edge over
+    // the Black Sea (41.19 N) are no lines; nor the line between the parts of Cyprus in Nicosia; the land of France east
+    // of Monaco's bbox (Roquebrune) and of Spain west of Gibraltar's stays theirs (the fix polygons reached past the
+    // bboxes: dropped as 'outside' before)
+    {
+        const L0 = labelsOf([]);
+        const c14 = [[43.7456, 7.4401], [36.1525, -5.3625]].map((q) => CO.assign(L0, q[0], q[1]));
+        ok(CO.edgeDist('TR', 40.85, 29.0495, 2000) === Infinity && CO.edgeDist(CO.LAND, 41.1905, 39.0, 2000) === Infinity && !CO.inside(CO.LAND, 41.1905, 39.0) &&
+            CO.inside('CY', 35.1856, 33.3823) && CO.edgeDist('CY', 35.1856, 33.3823, 2000) === Infinity && c14.map((x) => x.cc + ' ' + x.how).join() === 'FR border,ES border',
+            '15 C14 no line along Turkey\'s box edge over the Sea of Marmara, none along the land\'s box edge over the Black Sea, none through Nicosia (Cyprus one island); Roquebrune by Monaco: FR, ' +
+            'the land west of Gibraltar\'s bbox: ES (borders)', JSON.stringify([CO.edgeDist('TR', 40.85, 29.0495, 2000), CO.edgeDist(CO.LAND, 41.1905, 39.0, 2000), CO.edgeDist('CY', 35.1856, 33.3823, 2000), c14]));
+    }
+    // C15 a borders.json missing, cut or without a country (a hand edit, a countries.json newer than it): the lookup throws
+    // { code: 'borders' } (the run is not taken), never every row 'outside' (a copy of country.js beside each file)
+    {
+        const variants = { missing: null, cut: '{"v":1,"scale":10000,"countries":{"RS":[[[1,2', noRs: 'noRs', emptyRs: 'emptyRs', badRing: 'badRing', noLand: 'noLand', good: 'good' };
+        const src = JSON.parse(fs.readFileSync(path.join(ROOT, 'server', 'cams', 'borders.json'), 'utf8'));
+        const res = {};
+        for (const k of Object.keys(variants)) {
+            const d = tmpDir();
+            for (const f of ['country.js', 'settings.js', 'geo.js', 'countries.json', 'sources.json']) fs.copyFileSync(path.join(ROOT, 'server', 'cams', f), path.join(d, f));
+            const o = JSON.parse(JSON.stringify(src));
+            if (k === 'noRs') delete o.countries.RS;
+            if (k === 'emptyRs') o.countries.RS = [];
+            if (k === 'badRing') o.countries.RS = [[[1, 2, 3]]];
+            if (k === 'noLand') o.land = [];
+            const v = variants[k];
+            if (v !== null) fs.writeFileSync(path.join(d, 'borders.json'), typeof v === 'string' && v[0] === '{' ? v : JSON.stringify(o));
+            const C2 = require(path.join(d, 'country.js'));
+            try { const a = C2.assign(C2.labels().done(), SC.lat, SC.lon); res[k] = a.cc + ' ' + a.how; } catch (e) { res[k] = 'throws ' + e.code; }
+        }
+        ok(Object.keys(res).filter((k) => k !== 'good').every((k) => res[k] === 'throws borders') && res.good === 'RS border',
+            '15 C15 borders.json missing, cut, without Serbia, Serbia empty, a ring of 1.5 points, no land: the lookup throws { code: borders }; the whole file: RS', JSON.stringify(res));
+    }
     {
         const d = tmpDir();
         const w = (src, cc, recs) => { fs.mkdirSync(path.join(d, src), { recursive: true }); fs.writeFileSync(path.join(d, src, cc + '.json.gz'), zlib.gzipSync(JSON.stringify({ v: 1, records: recs }))); };
@@ -2803,12 +3065,25 @@ async function checkFiles() {
     await checkFilesErrors();
     await checkFilesShared();
     await checkFilesLive();
+    await checkFilesRule();
+    await checkFilesRuleGuards();
+    await checkFilesRuleCuts();
     // ---- D: the docs
     const md = fs.readFileSync(path.join(ROOT, 'server', 'CAMS.md'), 'utf8'), nt = fs.readFileSync(path.join(ROOT, 'server', 'NOTICE'), 'utf8'), rd = fs.readFileSync(path.join(ROOT, 'server', 'README.md'), 'utf8');
     ok(!/SCDB[^.\n]*forbid/i.test(md) && !/SCDB[^.\n]*forbid/i.test(nt) && /## File sources/.test(md) && /`scdb`/.test(md) && /10\. Camera files the owner supplies/.test(nt) && /Купленная база \(SCDB\)/.test(rd) &&
         /scp -p \*\.asc/.test(rd) && /in\/paid\/\.scdb-new/.test(rd),
         '15 D1 CAMS.md and NOTICE no longer say SCDB is forbidden; CAMS.md has «File sources» and the scdb row; NOTICE item 10; README «Купленная база (SCDB)» with the scp steps');
     checkReadmeInstall(rd);
+    ok(/\*\*The country of a point\*\* \(`country\.js`, rule 2\)/.test(md) && /\(`exact`: the same camera\)/.test(md) && /holds it \(`border`\)/.test(md) &&
+        /within 1\.5 km of that one's line\s+with no label of it within 500 m and one of another candidate there: that one \(`labels`/.test(md) &&
+        /on the other land \(land\s+of the boxes none of the 56 holds there/.test(md) && /a candidate's line within 500 m \(`coast`\), farther: dropped/.test(md) &&
+        /nearest land within 10 km with no other land nearer \(`coast` within 2 km,[^)]*`sea` beyond/.test(md) && /Gibraltar up to the frontier north of the airport/.test(md) && /Andorra with Pas de la Casa/.test(md) &&
+        !/`far`|`smallest`|`near`\)/.test(md) && /Natural Earth's admin-0 countries at 1:10m/.test(md) && /taken once without the guards/.test(md) &&
+        /the gateways of two mirrors cut\s+after waiting 15 s or more/.test(md) && /nginx's «Gateway\s+Time-out» page/.test(md) &&
+        /11\. Natural Earth - admin-0 countries at 1:10m, version 5\.1\.1/.test(nt) && /Public domain/.test(nt) && /Cyprus the whole island \(Northern Cyprus, the UN\s+buffer zone, the British bases\)/.test(nt) &&
+        /Gibraltar, Monaco\s+and Pas de la Casa \(Andorra\) redrawn from public maps/.test(nt) && /«Правило стран обновлено: …»/.test(rd) && /нажимать ничего не нужно/.test(rd),
+        '15 D8 CAMS.md: the country rule 2 (exact, border, labels near a line, the other land within 500 m, the sea: coast within 2 km, sea within 10 km; no far, smallest, near), Natural Earth with three ' +
+        'microstates redrawn, a new rule taken once, the split on a gateway time-out of two mirrors; NOTICE item 11 (Natural Earth, public domain, what changed); README «Правило стран обновлено»');
     const lht = CCS.ROWS.filter((r) => r[9]).map((r) => r[0]).sort();
     const step = (n) => (rd.split('**Купленная база (SCDB).**')[1] || '').split('\n' + (n + 1) + '. ')[0].split('\n' + n + '. ')[1] || '';
     ok(/data\/cams\/in\/paid\/scdb/.test(step(6)) && /data\/cams\/out\/src\/scdb/.test(step(6)) && /data\/cams\/out\/held\/scdb/.test(step(6)) && /пакеты с SCDB сервер удалит сам после пяти новых\s+сборок/.test(step(6)),
@@ -2818,8 +3093,11 @@ async function checkFiles() {
         ['Великобритания', 'Ирландия', 'Мальта', 'Кипр', 'Мэн', 'Джерси', 'Гернси'].every((w) => step(4).indexOf(w) >= 0) && !/справа по ходу/.test(rd) &&
         md.indexOf('left in left-hand\n  traffic: GB IE MT CY IM JE GG') >= 0 && !/right side only/.test(md),
         '15 D4 README step 4: «через минуту-две», a few minutes while a big country\'s answer is awaited, after a country in tiles (up to an hour or two for Russia: review H4) (never «после сбора»: tail F1), «файлы найдены» until then, no restart; SCDB-only cameras on the driver\'s side: left in the 7 left-hand countries (as the car: shared/cams_countries.js), in README and CAMS.md', step(4).slice(0, 300));
-    ok(/open\s+sources below \(1, 3-9\), uses a seed in the repository \(2\), reads camera files the owner supplies under the owner's own\s+licence \(10\)/.test(nt),
-        '15 D5 NOTICE: its intro says what is downloaded (1, 3-9), what is a seed (2) and what the owner supplies (10)', nt.slice(0, 400));
+    const intro = (nt.split('The camera builder')[1] || '').split('\n\n')[0].split('\n');
+    ok(/open\s+sources below \(1, 3-9\), uses a seed \(2\) and country borders \(11\) that are in the repository and the image, reads\s+camera files the owner supplies under the owner's own licence \(10\)/.test(nt) &&
+        /None of the downloaded or supplied camera data is in the image\./.test(nt) && !/None of that data is in the image/.test(nt) && intro.length > 3 && intro.every((l) => l.length <= 118),
+        '15 D5 NOTICE: its intro says what is downloaded (1, 3-9), that the seed (2) and the country borders (11) are in the repository and the image, what the owner supplies (10), that no camera data is in the image; wrapped at 118',
+        nt.slice(0, 400));
     ok(/between its\s+jobs, before each try of an Overpass job and every 30 s while a request waits/.test(md) && /the same as one at least 30 s older with no other between/.test(md) &&
         /nor between a feed's pages or the tiles of a country once its first tile is in:\s+the answers so far wait on the heap/.test(md) &&
         !/listed at the start of a pass\s+only/.test(md) && !/между двумя\s+проходами/.test(rd) && /не менялась хотя бы полминуты/.test(rd) && /big and pack_over are read back at a start/.test(md) &&
@@ -3136,12 +3414,12 @@ async function checkFilesErrors() {
     const out = [
         pW.indexOf(found(3)) >= 0 && pW0.indexOf(found(3)) >= 0 && !/до минуты|после текущего сбора|после сбора|файлов нет/.test(pW + pW0),
         pN.indexOf('<p class="muted">SCDB: файлов нет. Как положить — README, «Купленная база».</p>') >= 0,
-        pL.indexOf('Не взяты: вне 56 стран — 3, страна не определена (ни одной камеры других источников ближе 60 км) — 2; плохих строк — 4.') >= 0 && pL.indexOf('далеко от своих стран') < 0,
+        pL.indexOf('Не взяты: вне 56 стран — 3; плохих строк — 4.') >= 0 && pL.indexOf('страна не определена') < 0 && pL.indexOf('далеко от своих стран') < 0,
         pO.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (150\u00a0001 при пределе 150\u00a0000): набор не взят, работает прежняя база.') >= 0,
         pC.indexOf('SCDB: в наборе больше камер, чем выдержит сборщик (Польша — 60\u00a0001 при пределе 60\u00a0000): набор не взят, работает прежняя база.') >= 0,
         pA.indexOf('SCDB: ни один файл не похож на ASC: набор не взят, работает прежняя база.') >= 0 && pU.indexOf('SCDB: файлы не прочитаны (нет прав на чтение): работает прежняя база. На сервере дайте права — README, «Купленная база», шаг 3.') >= 0
     ];
-    ok(out.every(Boolean), '15 R3 /cams: files found (with their count; read within minutes, also while a pass collects countries: tail F1), no files; the dropped rows named (outside the 56, no country); over the budget (in all, in one country); none like ASC; no read rights',
+    ok(out.every(Boolean), '15 R3 /cams: files found (with their count; read within minutes, also while a pass collects countries: tail F1), no files; the dropped rows named (outside the 56: an old status.json\'s far not named); over the budget (in all, in one country); none like ASC; no read rights',
         JSON.stringify(out) + ' ' + ((pO.match(/SCDB: в наборе[^<]*/) || [''])[0]) + ' ' + ((pC.match(/SCDB: в наборе[^<]*/) || [''])[0]));
     const line1 = (pg) => (pg.match(/<p class="muted">SCDB: [^<]*<\/p>/) || [''])[0];
     ok(line1(pS) === found(42) && line1(pE) === found(2) && line1(pV) === found(5) && /^<p class="muted">SCDB: файл от [^<]*\. Новые файлы найдены \(4\), сборщик прочитает их в ближайшие минуты\. Частная лицензия, только для этой машины\.<\/p>$/.test(line1(pF)) &&
@@ -3188,7 +3466,7 @@ async function checkFilesLive() {
             snaps.push({ n: srcN(cams), listed: f.listed, running: f.running || null, line, eu: !!(packOf(cams, 'europe') && packOf(cams, 'europe').d.meta.lic.some((l) => l[0] === 'scdb')) });
             if (snaps.length === 2) copySet(cams, 12, 3);
             B.clock.now += 300000;
-            return { status: 504, body: 'busy' };
+            return OVP_BUSY;
         });
         writeIn(cams, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
         B = await builder(cams, { endpoints: [ovp.base + '/api/interpreter'] });
@@ -3242,7 +3520,7 @@ async function checkFilesLive() {
             seen.push((tileOfQuery(body) ? 't' : 'w') + ':' + srcN(cams));
             if (n === 1) { copySet(cams, 9); await B.c.look(); }
             B.clock.now += 5 * 60000;
-            if (firstFails && n === 1) return { status: 504, body: 'busy' };
+            if (firstFails && n === 1) return OVP_BUSY;
             return { status: 200, body: { elements: [AREA].concat(camNodes(2, 993000000 + n * 10)) } };
         });
         writeIn(cams, 'settings.json', settingsFor(['SE'], { sources: { rs_toll: false } }));
@@ -3312,6 +3590,372 @@ async function checkFilesLive() {
             JSON.stringify([a, after]).slice(0, 400));
         await srv.close(); await B.c.close();
     }
+}
+
+/**
+ * B20 the country rule changed (country.js RULE; a status.json of 0.33.3 or older has none): the set in use is read
+ * again at the first pass and taken once without the guards. The state 0.33.3 left on the server, invented: rule 1 gave
+ * Slovakia 70 rows that lie in Czechia (before Czechia had OpenStreetMap labels), then held Slovakia's drop to its own
+ * 30 when they came; Serbia's base held by the country guard. After the pass: Slovakia's 30 taken, its hold and held
+ * file gone, its country guard not fired (the rule moved it); Serbia's old hold gone (country holds live in memory) and
+ * judged again at the first pass's rebuild (held anew: the rule did not move it); one log line, «Правило стран
+ * обновлено» on /cams for 3 days; the guards as before at the next change.
+ */
+async function checkFilesRule() {
+    const data = tmpDir(), cams = path.join(data, 'cams');
+    const pdir = path.join(cams, 'in', 'paid', 'scdb');
+    fs.mkdirSync(pdir, { recursive: true });
+    const day0 = NOW0 - 2 * 86400000;
+    const pSK = [48.80, 17.80];
+    const sk = Array.from({ length: 30 }, (x, i) => G.dest(pSK[0], pSK[1], 120, i * 150));
+    const cz = Array.from({ length: 70 }, (x, i) => G.dest(pSK[0], pSK[1], 305 + (i % 7) * 5, 12000 + Math.floor(i / 7) * 600));
+    const rs = Array.from({ length: 30 }, (x, i) => at(Math.floor(i / 6) * 1500, (i % 6) * 1500));
+    const setOf = (nSk) => sk.slice(0, nSk).map((q, i) => asc(q, 4000 + i)).concat(cz.map((q, i) => asc(q, 5000 + i)), rs.map((q, i) => asc(q, 6000 + i))).join('\n');
+    const put = (nSk, mt) => { const f = path.join(pdir, 'SCDB_Speed_50.asc'); fs.writeFileSync(f, setOf(nSk)); fs.utimesSync(f, new Date(mt), new Date(mt)); };
+    put(30, day0);
+    writeIn(cams, 'settings.json', settingsFor([]));
+    let B = await builder(cams, {});
+    await B.c.pass();
+    B.clock.now += 31000;
+    await B.c.pass();
+    const n0 = (cc) => { const c = outGz(cams, 'src', 'scdb', cc + '.json.gz'); return c ? c.count : -1; };
+    const premise = sk.every((q) => CO.inside('SK', q[0], q[1])) && cz.every((q) => CO.inside('CZ', q[0], q[1]) && S.candidates(q[0], q[1]).indexOf('SK') >= 0);
+    const st1 = outJ(cams, 'status.json');
+    ok(premise && n0('SK') === 30 && n0('CZ') === 70 && n0('RS') === 30 && st1.files.scdb.rule === CO.RULE && CO.RULE === 2 && st1.country_rule === null && !B.lines.some((l) => /"ev":"country_rule"/.test(l)) &&
+        st1.files.scdb.stats && !('far' in st1.files.scdb.stats),
+        '15 B20 a first set under the new rule: Slovakia 30, the 70 rows in Czechia CZ, Serbia 30; files.scdb.rule = 2, nothing to take over (no country_rule); the stats without rule 1\'s far',
+        [n0('SK'), n0('CZ'), n0('RS'), st1.files.scdb.rule, st1.country_rule, Object.keys(st1.files.scdb.stats || {}).join('/')].join(' '));
+    const now1 = B.clock.now;
+    await B.c.close();
+    // what 0.33.3 left: no rule; Slovakia's cache with the 70 Czech rows, its drop to 30 held; Serbia held whole
+    const s = outJ(cams, 'status.json');
+    delete s.files.scdb.rule;
+    const skC = outGz(cams, 'src', 'scdb', 'SK.json.gz'), czC = outGz(cams, 'src', 'scdb', 'CZ.json.gz');
+    if (!skC || !czC || !s.jobs['scdb:SK']) { ok(false, '15 B20 the first set has no Slovakia or Czechia: the rest skipped'); return; }
+    const old = skC.records.concat(czC.records.map((r) => Object.assign({}, r, { country: 'SK' })));
+    fs.writeFileSync(path.join(cams, 'out', 'src', 'scdb', 'SK.json.gz'), zlib.gzipSync(JSON.stringify(Object.assign({}, skC, { count: old.length, records: old }))));
+    fs.mkdirSync(path.join(cams, 'out', 'held', 'scdb'), { recursive: true });
+    const heldId = 'scdb-sk-' + (now1 - 5000);
+    fs.writeFileSync(path.join(cams, 'out', 'held', 'scdb', 'SK.json.gz'), zlib.gzipSync(JSON.stringify({ v: 1, id: heldId, source: 'scdb', cc: 'SK', at: now1 - 5000, count: 30, prev: 100, records: skC.records })));
+    Object.assign(s.jobs['scdb:SK'], { count: 100, held: { id: heldId, count: 30, prev: 100, at: now1 - 5000, hash: s.files.scdb.hashes.SK } });
+    s.pub.SK = Object.assign({}, s.pub.SK, { n: 100 });
+    s.pub.RS = Object.assign({}, s.pub.RS, { n: 100 });
+    const rsHeld = 'country-rs-' + (now1 - 4000);
+    s.country_held = { RS: { id: rsHeld, count: 30, prev: 100, at: now1 - 4000 } };
+    fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(s));
+    // the update: the builder started again
+    B = await builder(cams, { now: now1 + 60000 });
+    await B.c.pass();
+    const st2 = outJ(cams, 'status.json');
+    const ruleLines = B.lines.filter((l) => /"ev":"country_rule"/.test(l)).map((l) => JSON.parse(l));
+    const rl = ruleLines[0] || {};
+    ok(n0('SK') === 30 && !st2.jobs['scdb:SK'].held && !fs.existsSync(path.join(cams, 'out', 'held', 'scdb', 'SK.json.gz')) && st2.pub.SK.n === 30 && !st2.country_held.SK &&
+        st2.files.scdb.rule === CO.RULE && st2.country_rule && st2.country_rule.v === CO.RULE && st2.country_rule.moved.join() === 'SK' && st2.country_rule.dropped === 1 &&
+        ruleLines.length === 1 && rl.source === 'scdb' && rl.version === CO.RULE && rl.n === 1 && rl.removed === 1,
+        '15 B20 after the update, at the first pass: the set read again; Slovakia\'s 30 taken without «Принять новое» (100 -> 30: neither the source nor the country guard holds), its held file gone; one log line (country_rule, n 1, removed 1)',
+        JSON.stringify([n0('SK'), st2.jobs['scdb:SK'].held, st2.pub.SK, st2.country_rule, ruleLines.length]));
+    const hr = st2.country_held.RS;
+    ok(hr && hr.id !== rsHeld && hr.count === 30 && hr.prev === 100 && n0('RS') === 30,
+        '15 B20 ... a country hold of the old rule goes; Serbia, which the rule did not move, is judged again by the country guard: held anew (30 of 100)', JSON.stringify(hr));
+    const srv = await receiver(data);
+    srv.clock.now = B.clock.now;
+    const pg = (await page(srv)).text;
+    srv.clock.now = B.clock.now + 3 * 86400000 + 60000;
+    const pgLate = (await page(srv)).text;
+    // a server the rule moved nothing on and held nothing of: the line without the countries and without «снято»
+    const sNone = outJ(cams, 'status.json');
+    sNone.country_rule = { v: CO.RULE, at: B.clock.now, moved: [], dropped: 0 };
+    fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(sNone));
+    srv.clock.now = B.clock.now + 60000;
+    const pgNone = (await page(srv)).text;
+    fs.writeFileSync(path.join(cams, 'out', 'status.json'), JSON.stringify(st2));
+    await srv.close();
+    const noteNone = (pgNone.match(/<p class="muted">Правило стран обновлено: [^<]*<\/p>/) || [''])[0];
+    ok(/теперь определяют границы стран, а не ближайшая камера OSM \(\d\d\.\d\d \d\d:\d\d\)\.<\/p>$/.test(noteNone) && noteNone.indexOf('снято') < 0 && noteNone.indexOf('Пересчитаны') < 0,
+        '15 B20 /cams: a new rule that moved no country and removed no hold: «Правило стран обновлено: …» alone, never «Задержанное по старому правилу снято»', noteNone || pgNone.slice(0, 200));
+    const note = (pg.match(/<p class="muted">Правило стран обновлено: [^<]*<\/p>/) || [''])[0];
+    ok(/страну камер из файлов \(SCDB\) теперь определяют границы стран, а не ближайшая камера OSM \(\d\d\.\d\d \d\d:\d\d\)\. Пересчитаны без «Принять новое»: Словакия\. Задержанное по старому правилу снято\./.test(note) &&
+        pg.indexOf('value="' + heldId + '"') < 0 && pg.indexOf('Сербия целиком: было 100, после сборки 30') >= 0 && pgLate.indexOf('Правило стран обновлено') < 0,
+        '15 B20 /cams: «Правило стран обновлено: …» once (Slovakia named), no «Принять новое» of the old hold, Serbia\'s new hold shown; 3 days later the line is gone', note || pg.slice(0, 200));
+    // the next day's read: the rule taken already, nothing again; then a real drop of Slovakia: held as ever
+    B.clock.now += 86400000 + 60000;
+    await B.c.pass();
+    const again = B.lines.filter((l) => /"ev":"country_rule"/.test(l)).length;
+    put(10, day0 + 86400000);
+    B.clock.now += 1000;
+    await B.c.pass();
+    B.clock.now += 31000;
+    await B.c.pass();
+    const st3 = outJ(cams, 'status.json');
+    const hs = st3.jobs['scdb:SK'].held;
+    ok(again === 1 && st2.country_rule && st3.country_rule && st3.country_rule.at === st2.country_rule.at && hs && hs.count === 10 && hs.prev === 30 && n0('SK') === 30,
+        '15 B20 ... the next day\'s read of the set: no second take-over; a new set with Slovakia down to 10 of 30: held by the shrink guard as before', JSON.stringify([again, hs]));
+    await B.c.close();
+}
+
+/**
+ * B21 a new country rule takes without the guards only the set the old rule took, with about the cameras the caches hold
+ * (invented Serbian rows; status.json of 0.33.3: no files.scdb.rule): A a hold over a cut copy (5 rows and half a line
+ * of 30) stays; B a cut copy that came with the update, C one copied after a start with SCDB off: held; D a set that
+ * fails (over the budget) while the rule waits: read once, not at every pass; E borders.json unread: the caches stay,
+ * /cams names the file, read again once after a restart.
+ */
+async function checkFilesRuleGuards() {
+    const rs = (n) => Array.from({ length: n }, (x, i) => asc(at(Math.floor(i / 6) * 1500, (i % 6) * 1500), 6000 + i)).join('\n');
+    const mk = (extra) => { const data = tmpDir(), cams = path.join(data, 'cams'); const pdir = path.join(cams, 'in', 'paid', 'scdb'); fs.mkdirSync(pdir, { recursive: true }); writeIn(cams, 'settings.json', settingsFor([], extra)); return { data, cams, pdir }; };
+    const put = (pdir, text, mt) => { const f = path.join(pdir, 'SCDB_Speed_50.asc'); fs.writeFileSync(f, text); fs.utimesSync(f, new Date(mt), new Date(mt)); };
+    const day0 = NOW0 - 2 * 86400000;
+    const cut = rs(5) + '\n20.61';
+    const n0 = (cams) => { const c = outGz(cams, 'src', 'scdb', 'RS.json.gz'); return c ? c.count : -1; };
+    const db = (cams) => { const c = outGz(cams, 'db', 'RS.json.gz'); return c ? c.records.length : -1; };
+    const twice = async (B) => { await B.c.pass(); B.clock.now += 31000; await B.c.pass(); };
+    // 30 rows taken, then status.json as 0.33.3 left it (no rule)
+    const start = async (w) => {
+        put(w.pdir, rs(30), day0);
+        const B = await builder(w.cams, {});
+        await twice(B);
+        return B;
+    };
+    const asOld = async (B, w) => { const t = B.clock.now; await B.c.close(); const s = outJ(w.cams, 'status.json'); delete s.files.scdb.rule; fs.writeFileSync(path.join(w.cams, 'out', 'status.json'), JSON.stringify(s)); return t; };
+    const ruleLine = (B) => B.lines.filter((l) => /"ev":"country_rule"/.test(l)).map((l) => JSON.parse(l));
+    // A
+    const wA = mk();
+    let B = await start(wA);
+    put(wA.pdir, cut, day0 + 3600000);
+    B.clock.now += 1000;
+    await twice(B);
+    const heldA0 = outJ(wA.cams, 'status.json').jobs['scdb:RS'].held;
+    let t = await asOld(B, wA);
+    B = await builder(wA.cams, { now: t + 60000 });
+    await B.c.pass();
+    const sA = outJ(wA.cams, 'status.json');
+    const rA = ruleLine(B);
+    const A = { n: n0(wA.cams), db: db(wA.cams), held: sA.jobs['scdb:RS'].held, cr: sA.country_rule, rule: sA.files.scdb.rule, line: rA[0] };
+    const srvA = await receiver(wA.data);
+    srvA.clock.now = B.clock.now;
+    const pgA = (await page(srvA)).text;
+    await srvA.close();
+    await B.c.close();
+    ok(heldA0 && heldA0.count === 5 && heldA0.prev === 30 && A.n === 30 && A.db === 30 && A.held && A.held.count === 5 && A.held.prev === 30 && A.cr && A.cr.guarded === 'short' && A.cr.moved.length === 0 &&
+        A.cr.dropped === 0 && A.rule === CO.RULE && rA.length === 1 && A.line.reason === 'short' && A.line.n === 0 &&
+        /Правило стран обновлено: [^<]*В наборе намного меньше камер, чем в базе, — взят с обычными проверками: уменьшения ждут «Принять новое»\./.test(pgA) && pgA.indexOf('было 30, пришло 5 — новое не принято') >= 0,
+        '15 B21 A a cut copy (5 of 30 rows) held under the old rule; the update: the set read again, 5 rows under 0.7 of the 30 the caches hold: taken with the guards, the hold stays (30 in the base), ' +
+        'country_rule guarded short, /cams says why', JSON.stringify(A));
+    // B
+    const wB = mk();
+    B = await start(wB);
+    t = await asOld(B, wB);
+    put(wB.pdir, cut, day0 + 3600000);
+    B = await builder(wB.cams, { now: t + 60000 });
+    await twice(B);
+    const sB = outJ(wB.cams, 'status.json');
+    const Bx = { n: n0(wB.cams), db: db(wB.cams), held: sB.jobs['scdb:RS'].held, cr: sB.country_rule, rule: sB.files.scdb.rule };
+    const srvB = await receiver(wB.data);
+    srvB.clock.now = B.clock.now;
+    const pgB = (await page(srvB)).text;
+    await srvB.close();
+    await B.c.close();
+    ok(Bx.n === 30 && Bx.db === 30 && Bx.held && Bx.held.count === 5 && Bx.held.prev === 30 && Bx.cr && Bx.cr.guarded === 'new_set' && Bx.rule === CO.RULE &&
+        /Набор файлов новый — взят с обычными проверками: уменьшения ждут «Принять новое»\./.test(pgB),
+        '15 B21 B a cut copy that came with the update (a new set, not the one the old rule took): taken with the guards, held (30 in the base); country_rule guarded new_set', JSON.stringify(Bx));
+    // C
+    const wC = mk();
+    B = await start(wC);
+    t = await asOld(B, wC);
+    writeIn(wC.cams, 'settings.json', settingsFor([], { sources: { scdb: false } }));
+    B = await builder(wC.cams, { now: t + 60000 });
+    await twice(B);
+    const ruleOff = outJ(wC.cams, 'status.json').files.scdb.rule;
+    put(wC.pdir, cut, B.clock.now - 3600000);
+    writeIn(wC.cams, 'settings.json', settingsFor([]));
+    B.clock.now += 1000;
+    await twice(B);
+    B.clock.now += 31000;
+    await B.c.pass();
+    const sC = outJ(wC.cams, 'status.json');
+    const Cx = { off: ruleOff, n: n0(wC.cams), db: db(wC.cams), held: sC.jobs['scdb:RS'].held, cr: sC.country_rule, rule: sC.files.scdb.rule };
+    await B.c.close();
+    ok(Cx.off === undefined && Cx.n === 30 && Cx.db === 30 && Cx.held && Cx.held.count === 5 && Cx.cr && Cx.cr.guarded === 'new_set' && Cx.rule === CO.RULE,
+        '15 B21 C SCDB off at the update (the rule waits), a cut copy and the tick later: taken with the guards, held', JSON.stringify(Cx));
+    // D
+    const wD = mk();
+    B = await start(wD);
+    t = await asOld(B, wD);
+    put(wD.pdir, rs(40), day0 + 3600000);
+    B = await builder(wD.cams, { now: t + 60000, over: { fileBudget: { keptMax: 35, ccMax: 35 } } });
+    for (let i = 0; i < 6; i++) { await B.c.pass(); B.clock.now += 31000; }
+    const runsD = B.lines.filter((l) => /"ev":"files"/.test(l)).map((l) => JSON.parse(l)).map((l) => l.status + ':' + (l.code || ''));
+    const sD = outJ(wD.cams, 'status.json');
+    await B.c.close();
+    ok(runsD.join() === 'error:too_big' && sD.files.scdb.err === 'too_big' && sD.files.scdb.rule === undefined && n0(wD.cams) === 30,
+        '15 B21 D a set over the budget while the rule waits: read once in 6 passes (not every 30 s), the rule still waiting, the caches as they were', JSON.stringify([runsD, sD.files.scdb.err, sD.files.scdb.rule]));
+    // E
+    const wE = mk();
+    B = await start(wE);
+    const assign0 = CO.assign;
+    CO.assign = () => { throw Object.assign(new Error('borders.json'), { code: 'borders' }); };
+    let Ex;
+    try {
+        put(wE.pdir, rs(28), day0 + 3600000);
+        B.clock.now += 1000;
+        await twice(B);
+        for (let i = 0; i < 3; i++) { B.clock.now += 31000; await B.c.pass(); }
+        const runs1 = B.lines.filter((l) => /"ev":"files"/.test(l) && /"code":"borders"/.test(l)).length;
+        const sE = outJ(wE.cams, 'status.json');
+        const srvE = await receiver(wE.data);
+        srvE.clock.now = B.clock.now;
+        const pgE = (await page(srvE)).text;
+        await srvE.close();
+        const tE = B.clock.now;
+        await B.c.close();
+        B = await builder(wE.cams, { now: tE + 60000 });
+        await B.c.pass();
+        B.clock.now += 31000;
+        await B.c.pass();
+        const runs2 = B.lines.filter((l) => /"ev":"files"/.test(l) && /"code":"borders"/.test(l)).length;
+        Ex = { runs1, runs2, err: sE.files.scdb.err, n: n0(wE.cams), used: sE.files.scdb.used,
+            page: /SCDB: на сервере повреждён или не найден файл границ стран \(server\/cams\/borders\.json\): набор не взят, работает прежняя база\. Обновите сервер заново \(README, «Обновление»\)\./.test(pgE) };
+    } finally { CO.assign = assign0; }
+    await B.c.close();
+    ok(Ex.runs1 === 1 && Ex.runs2 === 1 && Ex.err === 'borders' && Ex.n === 30 && Ex.used === true && Ex.page,
+        '15 B21 E borders.json unread: the run not taken (the 30 rows stay in use), /cams names the server\'s file; read once a process, again once after a restart', JSON.stringify(Ex));
+}
+
+/**
+ * B22 a new country rule without the guards, but not over what the files lost or what changed while they were read
+ * (invented Serbian and Hungarian rows; status.json of 0.33.3: no files.scdb.rule): A a hold over a cut file of one
+ * country (Hungary 25 -> 0, a fifth of the set: the total keeps 0.7) stays while a hold the rule caused (Montenegro's
+ * cache of rows that lie in Serbia) goes; B a cache that cannot be written (the disk full) while the rule waits: the
+ * set read once, not at every pass, /cams says so, read again once after a restart; C a copy that lands between the
+ * listing and the read (same size, another mtime) and D a re-copy of the same file during the read (a cut read, the
+ * listing the same after it): taken with the guards.
+ */
+async function checkFilesRuleCuts() {
+    const FSA = require(path.join(ROOT, 'server', 'cams', 'fsafe.js'));
+    const HU0 = [47.0, 19.5];
+    const hu = Array.from({ length: 25 }, (x, i) => G.dest(HU0[0], HU0[1], 90, i * 400).map(G.r6));
+    const rsRows = (n) => Array.from({ length: n }, (x, i) => asc(at(Math.floor(i / 10) * 1500, (i % 10) * 1500), 6000 + i));
+    const huRows = (n) => hu.slice(0, n).map((q, i) => asc(q, 8000 + i));
+    const full = rsRows(100).concat(huRows(25)).join('\n');
+    const cut = rsRows(100).concat(huRows(5)).join('\n');
+    const mk = () => { const data = tmpDir(), cams = path.join(data, 'cams'); const pdir = path.join(cams, 'in', 'paid', 'scdb'); fs.mkdirSync(pdir, { recursive: true }); writeIn(cams, 'settings.json', settingsFor([])); return { data, cams, pdir }; };
+    const file = (w) => path.join(w.pdir, 'SCDB_Speed_50.asc');
+    const put = (w, text, mt) => { fs.writeFileSync(file(w), text); fs.utimesSync(file(w), new Date(mt), new Date(mt)); };
+    const day0 = NOW0 - 2 * 86400000;
+    const cnt = (cams, cc) => { const c = outGz(cams, 'src', 'scdb', cc + '.json.gz'); return c ? c.count : -1; };
+    const dbN = (cams, cc) => { const c = outGz(cams, 'db', cc + '.json.gz'); return c ? c.records.filter((r) => (r.src || []).some((s) => s.source === 'scdb')).length : -1; };
+    const twice = async (B) => { await B.c.pass(); B.clock.now += 31000; await B.c.pass(); };
+    const asOld = async (B, w, edit) => { const t = B.clock.now; await B.c.close(); const s = outJ(w.cams, 'status.json'); delete s.files.scdb.rule; if (edit) edit(s, t); fs.writeFileSync(path.join(w.cams, 'out', 'status.json'), JSON.stringify(s)); return t; };
+    const start = async (w) => { put(w, full, day0); const B = await builder(w.cams, {}); await twice(B); return B; };
+    const premise = hu.every((q) => CO.inside('HU', q[0], q[1]));
+    // A
+    const wA = mk();
+    let B = await start(wA);
+    const fullA = [cnt(wA.cams, 'RS'), cnt(wA.cams, 'HU'), dbN(wA.cams, 'HU')];
+    put(wA, rsRows(100).join('\n'), day0 + 3600000);             // Hungary's rows cut away (a broken copy): held
+    B.clock.now += 1000;
+    await twice(B);
+    const heldA0 = outJ(wA.cams, 'status.json').jobs['scdb:HU'].held;
+    const rsC = outGz(wA.cams, 'src', 'scdb', 'RS.json.gz');
+    let t = await asOld(B, wA, (s, t0) => {
+        // the old rule gave Montenegro 30 of the rows that lie in Serbia, then held its drop to 0 when they went
+        const me = rsC.records.slice(0, 30).map((r) => Object.assign({}, r, { country: 'ME' }));
+        fs.writeFileSync(path.join(wA.cams, 'out', 'src', 'scdb', 'ME.json.gz'), zlib.gzipSync(JSON.stringify(Object.assign({}, rsC, { cc: 'ME', count: 30, records: me }))));
+        fs.mkdirSync(path.join(wA.cams, 'out', 'held', 'scdb'), { recursive: true });
+        fs.writeFileSync(path.join(wA.cams, 'out', 'held', 'scdb', 'ME.json.gz'), zlib.gzipSync(JSON.stringify({ v: 1, id: 'scdb-me-' + (t0 - 5000), source: 'scdb', cc: 'ME', at: t0 - 5000, count: 0, prev: 30, records: [] })));
+        s.jobs['scdb:ME'] = { source: 'scdb', cc: 'ME', count: 30, last_ok: t0 - 9000, held: { id: 'scdb-me-' + (t0 - 5000), count: 0, prev: 30, at: t0 - 5000, hash: 'x' } };
+    });
+    B = await builder(wA.cams, { now: t + 60000 });
+    await B.c.pass();
+    const sA = outJ(wA.cams, 'status.json');
+    const lA = B.lines.filter((l) => /"ev":"country_rule"/.test(l)).map((l) => JSON.parse(l));
+    const A = { full: fullA, held0: heldA0, hu: cnt(wA.cams, 'HU'), huHeld: sA.jobs['scdb:HU'].held, huFile: fs.existsSync(path.join(wA.cams, 'out', 'held', 'scdb', 'HU.json.gz')), huDb: dbN(wA.cams, 'HU'),
+        pubHU: sA.pub.HU && sA.pub.HU.n, chHU: sA.country_held.HU || null, me: cnt(wA.cams, 'ME'), meHeld: sA.jobs['scdb:ME'].held, meFile: fs.existsSync(path.join(wA.cams, 'out', 'held', 'scdb', 'ME.json.gz')),
+        cr: sA.country_rule, line: lA[0] };
+    const srvA = await receiver(wA.data);
+    srvA.clock.now = B.clock.now;
+    const pgA = (await page(srvA)).text;
+    await srvA.close();
+    await B.c.close();
+    ok(premise && A.full.join() === '100,25,25' && A.held0 && A.held0.count === 0 && A.held0.prev === 25 && A.hu === 25 && A.huHeld && A.huHeld.count === 0 && A.huHeld.prev === 25 && A.huFile && A.huDb === 25 &&
+        A.pubHU === 25 && !A.chHU && A.me === 0 && !A.meHeld && !A.meFile && A.cr && A.cr.guarded === null && A.cr.moved.join() === 'ME' && A.cr.dropped === 1 && A.cr.kept.join() === 'HU' &&
+        lA.length === 1 && A.line.kept === 1 && A.line.removed === 1 && !('reason' in A.line),
+        '15 B22 A the update over a hold of a cut file (Hungary 25 -> 0, the set keeps 100 of the 125 cameras the caches hold): Hungary\'s hold stays (25 in the base, its held file), ' +
+        'Montenegro\'s hold of rows that lie in Serbia goes (the rule moved them); country_rule kept HU, one log line (kept 1)', JSON.stringify(A));
+    const noteA = (pgA.match(/<p class="muted">Правило стран обновлено: [^<]*<\/p>/) || [''])[0];
+    ok(/Пересчитаны без «Принять новое»: Черногория\. Задержанное по старому правилу снято\. Задержанное осталось: Венгрия — в файлах нет большей части прежних камер\.<\/p>$/.test(noteA) &&
+        pgA.indexOf('Источник scdb, Венгрия: было 25, пришло 0 — новое не принято.') >= 0 && pgA.indexOf('Черногория: было') < 0,
+        '15 B22 A /cams: «Задержанное осталось: Венгрия — …» in the rule\'s line, Hungary\'s «Принять новое» still there, Montenegro\'s gone', noteA || pgA.slice(0, 200));
+    // B
+    const wB = mk();
+    B = await start(wB);
+    t = await asOld(B, wB, (s) => { s.files.scdb.hashes = {}; });   // the old rule's records differ (as on a server)
+    const gz0 = FSA.writeGzJson;
+    const run0 = FD.run;
+    let runs = 0, Bx;
+    FSA.writeGzJson = async function (f) {
+        if (/[\\/]out[\\/]src[\\/]scdb[\\/]RS\.json\.gz$/.test(String(f))) throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+        return gz0.apply(this, arguments);
+    };
+    FD.run = async function () { runs++; return run0.apply(this, arguments); };
+    try {
+        B = await builder(wB.cams, { now: t + 60000 });
+        for (let i = 0; i < 6; i++) { await B.c.pass(); B.clock.now += 31000; }
+        const s1 = outJ(wB.cams, 'status.json');
+        const fl = B.lines.filter((l) => /"ev":"files"/.test(l)).map((l) => JSON.parse(l));
+        const passErr = B.lines.filter((l) => /"ev":"cams_pass"/.test(l)).length;
+        const srvB = await receiver(wB.data);
+        srvB.clock.now = B.clock.now;
+        const pgB = (await page(srvB)).text;
+        await srvB.close();
+        const tB = B.clock.now;
+        await B.c.close();
+        FSA.writeGzJson = gz0;                                   // the owner frees the disk and restarts
+        const runs1 = runs;
+        B = await builder(wB.cams, { now: tB + 60000 });
+        await B.c.pass();
+        B.clock.now += 31000;
+        await B.c.pass();
+        const s2 = outJ(wB.cams, 'status.json');
+        Bx = { runs1, runs2: runs - runs1, passErr, files: fl.map((l) => l.status + ':' + (l.code || '') + ':' + (l.why || '')), err1: s1.files.scdb.err, state1: s1.files.scdb.state, rule1: s1.files.scdb.rule,
+            hu1: s1.jobs['scdb:HU'] && s1.jobs['scdb:HU'].count, err2: s2.files.scdb.err, rule2: s2.files.scdb.rule, cr2: s2.country_rule, rs: cnt(wB.cams, 'RS'), hu: cnt(wB.cams, 'HU'),
+            page: pgB.indexOf('SCDB: набор взят не весь — не удалось записать в data/cams (кончилось место на диске или нет прав). Ещё попытка — через сутки, с новыми файлами или после docker compose restart cams.') >= 0 };
+    } finally { FSA.writeGzJson = gz0; FD.run = run0; }
+    await B.c.close();
+    ok(Bx.runs1 === 1 && Bx.passErr === 0 && Bx.files.join() === 'error:write:ENOSPC' && Bx.err1 === 'write' && Bx.state1 === 'error' && Bx.rule1 === undefined && Bx.hu1 === 25 && Bx.page &&
+        Bx.runs2 === 1 && Bx.err2 === null && Bx.rule2 === CO.RULE && Bx.cr2 && Bx.cr2.guarded === null && Bx.cr2.moved.indexOf('HU') >= 0 && Bx.cr2.moved.indexOf('RS') >= 0 && Bx.rs === 100 && Bx.hu === 25,
+        '15 B22 B a cache not written (ENOSPC) while the rule waits: read once in 6 passes (not every 30 s), files.scdb.err write, /cams says so; after a restart read once more and the rule taken (Hungary taken again)', JSON.stringify(Bx));
+    // C and D: a copy during the read of the rule's take
+    const during = async (cutWith, after) => {
+        const w = mk();
+        let b = await start(w);
+        const t2 = await asOld(b, w, (s) => { s.files.scdb.hashes = {}; });
+        let once = false;
+        FD.run = async function () {
+            if (once) return run0.apply(this, arguments);
+            once = true;
+            fs.writeFileSync(file(w), cutWith);
+            const res = await run0.apply(this, arguments);
+            if (after) after(w);
+            return res;
+        };
+        let X;
+        try {
+            b = await builder(w.cams, { now: t2 + 60000 });
+            await b.c.pass();
+            const s = outJ(w.cams, 'status.json');
+            X = { hu: cnt(w.cams, 'HU'), held: s.jobs['scdb:HU'].held, huDb: dbN(w.cams, 'HU'), cr: s.country_rule, rule: s.files.scdb.rule };
+        } finally { FD.run = run0; }
+        await b.c.close();
+        return X;
+    };
+    const padded = cut + '\n'.repeat(full.length - cut.length);
+    const Cx = await during(padded, null);
+    ok(padded.length === full.length && Cx.hu === 25 && Cx.held && Cx.held.count === 5 && Cx.held.prev === 25 && Cx.huDb === 25 && Cx.cr && Cx.cr.guarded === 'new_set' && Cx.cr.moved.length === 0 && Cx.rule === CO.RULE,
+        '15 B22 C a copy of the same size that lands between the listing and the read of the rule\'s take (Hungary 25 -> 5): the listing after the read differs, taken with the guards, held (25 in the base)', JSON.stringify(Cx));
+    const Dx = await during(cut, (w) => put(w, full, day0));
+    ok(Dx.hu === 25 && Dx.held && Dx.held.count === 5 && Dx.held.prev === 25 && Dx.huDb === 25 && Dx.cr && Dx.cr.guarded === 'new_set' && Dx.rule === CO.RULE,
+        '15 B22 D the same file copied again during the read (cut when read, the listing the same after it): a file read with another size than listed, taken with the guards, held', JSON.stringify(Dx));
 }
 
 /** World of B: synthetic OSM caches (labels) and SCDB files in data/cams, the builder and the receiver over them. */

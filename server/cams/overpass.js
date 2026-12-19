@@ -15,9 +15,14 @@
  *    the job's cameras): asked first;
  *  - left (the parse budget the job's earlier tiles left): an answer dense past it, from two mirrors, ends the job
  *    ('too_dense', no split: its quarters would not take less together);
- *  - split (a tile that may be halved): a query that Overpass says timed out or ran out of memory returns at once with
+ *  - split (a tile that may be halved): a query that Overpass says timed out or ran out of memory (its remark, or its
+ *    own runtime error on a page: never a gateway's or a CDN's page that says «timed out») returns at once with
  *    split: true, for the caller to ask its four quarters instead; so does one that came back too big or too dense from
- *    two mirrors (from one: maybe that mirror's junk, the next mirror first).
+ *    two mirrors (from one: maybe that mirror's junk, the next mirror first), and one that the gateways of two mirrors
+ *    cut after waiting 15 s or more (504, Cloudflare's 524, an nginx «Gateway Time-out» page; not Overpass's own «too
+ *    busy»: Russia's 16 tiles, 18.12.2026; a mirror whose backend hangs answers 504 to anything, and the tiles a split
+ *    makes are kept; counted by backend, group(): two mirrors of one backend are one cut, and with one backend
+ *    configured, its word).
  */
 const OSM = require('./osm');
 const NET = require('./net');
@@ -49,6 +54,13 @@ function group(ep) {
     const g = SAME.find((x) => x.indexOf(h) >= 0);
     return g ? g[0] : ep;
 }
+
+/** HTTP statuses of a gateway that gave up waiting for the query (nginx's 504, Cloudflare's 524). */
+const GATEWAY_TIMEOUT = [504, 524];
+/** A gateway's cut counts as the query's size only after this wait (a hung backend's 504 comes at once). */
+const GATEWAY_MIN_MS = 15000;
+/** Overpass's own words on a page with a status other than 200 that the query was too big for it (osm.overpassError). */
+const OWN_SPLIT = /runtime error: Query (?:timed out|ran out of memory|run out of memory)/i;
 
 /** RECV_CAMS_OVERPASS: 'https://a/api/interpreter,https://b/...' -> list, or throws { code: 'config' }. */
 function mirrors(env) {
@@ -100,6 +112,11 @@ async function run(ctx, query, opts) {
     // too big or too dense: a second mirror saying so (or the only one there is) makes it the query's size, not one
     // mirror's junk: then split
     const tooBig = (ep) => { if (heavy.indexOf(ep) < 0) heavy.push(ep); return heavy.length >= Math.min(2, n); };
+    // the same for a gateway that gave up waiting for the query (its own page, or 504 / 524 without Overpass's)
+    // counted by backend (group()): two mirrors of one backend that hangs are one cut, never a confirmation
+    const late = [];
+    const backends = list.map(group).filter((g, i, a) => a.indexOf(g) === i).length;
+    const tooLong = (ep) => { const g = group(ep); if (late.indexOf(g) < 0) late.push(g); return late.length >= Math.min(2, backends); };
     for (;;) {
         if (J.fails >= TRIES) return { ok: false, code: J.code, tries };
         let avail = list.filter((ep) => empty.indexOf(group(ep)) < 0 && !(down[ep] > now()));
@@ -131,8 +148,18 @@ async function run(ctx, query, opts) {
         }
         const bytes = r.buf.length;
         if (r.status !== 200) {
-            const k = OSM.overpassError(r.buf.slice(0, 4000).toString('utf8'));
-            failed(ep, k === 'db_down' ? k : 'http_' + r.status, Date.now() - t0, bytes);
+            const page = r.buf.slice(0, 4000).toString('utf8');
+            const k = OSM.overpassError(page);
+            const code = k === 'db_down' ? k : 'http_' + r.status;
+            failed(ep, code, Date.now() - t0, bytes);
+            // Overpass's own runtime error that the query timed out or ran out of memory: split at once. Another page
+            // that says «timed out» is a gateway's or a CDN's (Cloudflare's 522 «Connection timed out»: the backend is
+            // down; «upstream timed out»): no word on the query, at most a cut as below
+            if (o.split && SPLIT.indexOf(k) >= 0 && OWN_SPLIT.test(page)) return { ok: false, code, tries, split: true };
+            // the query outran the gateway (504 / 524 without Overpass's own word, or nginx's page): as timed_out when it
+            // waited and a second backend's (group()) did the same; a mirror that says it is busy: the next one
+            const cut = k === 'gateway_timeout' || (GATEWAY_TIMEOUT.indexOf(r.status) >= 0 && (k === null || SPLIT.indexOf(k) >= 0));
+            if (o.split && cut && r.ms >= GATEWAY_MIN_MS && tooLong(ep)) return { ok: false, code, tries, split: true };
             continue;
         }
         const cost = NET.parseCost(r.buf);
@@ -176,4 +203,4 @@ async function run(ctx, query, opts) {
     }
 }
 
-module.exports = { run, job, mirrors, group, MIRRORS, SAME, TRIES, NEXT_MS, PAUSE0_MS, PAUSE_MAX_MS, DOWN_MS, DOWN, SPLIT };
+module.exports = { run, job, mirrors, group, MIRRORS, SAME, TRIES, NEXT_MS, PAUSE0_MS, PAUSE_MAX_MS, DOWN_MS, DOWN, SPLIT, GATEWAY_TIMEOUT, GATEWAY_MIN_MS, OWN_SPLIT };

@@ -45,6 +45,7 @@ const MSG = {
 };
 const STALE_MS = 15 * 60000;
 const CAR_PACK_MAX = 2097152;      // the car's cap on a pack (shared/cams.js PACK_MAX), the builder's publish cap too
+const RULE_NOTE_MS = 3 * 86400000; // «Правило стран обновлено»: shown this long after the pass that took the new rule
 
 function nf(n) {
     if (typeof n !== 'number' || !isFinite(n)) return '—';
@@ -95,8 +96,8 @@ function fileText(s, f, mg, day, on) {
     const m = mg && typeof mg === 'object' ? mg : {};
     const pts = (num(sp.short) || 0) + (num(sp.long) || 0) + (num(sp.bent) || 0) + (num(sp.border) || 0);
     const cnt = (list) => list.filter((p) => num(p[1]) > 0).map((p) => p[0] + ' — ' + nf(p[1]));
-    // dropped: outside every bbox, or in one far from any camera of the other sources (country.js rule 4: 'far')
-    const gone = cnt([['вне 56 стран', x.outside], ['страна не определена (ни одной камеры других источников ближе 60 км)', x.far]]);
+    // dropped: outside every bbox, on other land away from the candidates' lines, or out at sea (country.js)
+    const gone = cnt([['вне 56 стран', x.outside]]);
     const parts = (gone.length ? ['не взяты: ' + gone.join(', ')] : []).concat(cnt([['участков стало точками', pts], ['на платных участках Сербии', m.toll], ['плохих строк', x.bad]]));
     const tail = parts.length ? ' ' + parts.join('; ').replace(/^./, (c) => c.toUpperCase()) + '.' : '';
     return nm + ': файл от ' + (num(f.file_at) > 0 ? day(f.file_at) : '—') + ', в базе ' + nf(num(m.total) || 0) + ' (совпали ' + nf(num(m.merged) || 0) + ', новых ' +
@@ -153,6 +154,18 @@ function model(d, m) {
         }
     }
     if (d.dirErr || (st && st.errors_dir)) lines.push({ tone: 'warn', text: 'Нет записи в data/cams. На сервере: sudo chown -R 1000:1000 data' });
+    // the country rule of the camera files changed (status.json country_rule): one line for a few days, nothing to press
+    const cr = st && st.country_rule && typeof st.country_rule === 'object' ? st.country_rule : null;
+    if (cr && num(cr.at) > 0 && d.now - cr.at < RULE_NOTE_MS) {
+        const mv = (Array.isArray(cr.moved) ? cr.moved : []).filter((cc) => S.BY_CC[cc]);
+        const named = mv.slice(0, 8).map(ccName).join(', ') + (mv.length > 8 ? ' и ещё ' + nf(mv.length - 8) : '');
+        const kept = (Array.isArray(cr.kept) ? cr.kept : []).filter((cc) => S.BY_CC[cc]);
+        lines.push({ tone: 'muted', text: 'Правило стран обновлено: страну камер из файлов (' + fileSrcs().map(shortOf).join(', ') + ') теперь определяют границы стран, а не ближайшая камера OSM (' +
+            when(cr.at) + ').' + (mv.length ? ' Пересчитаны без «Принять новое»: ' + named + '.' : '') + (num(cr.dropped) > 0 ? ' Задержанное по старому правилу снято.' : '') +
+            (kept.length ? ' Задержанное осталось: ' + kept.slice(0, 8).map(ccName).join(', ') + (kept.length > 8 ? ' и ещё ' + nf(kept.length - 8) : '') + ' — в файлах нет большей части прежних камер.' : '') +
+            (cr.guarded === 'new_set' ? ' Набор файлов новый — взят с обычными проверками: уменьшения ждут «Принять новое».' :
+                cr.guarded === 'short' ? ' В наборе намного меньше камер, чем в базе, — взят с обычными проверками: уменьшения ждут «Принять новое».' : '') });
+    }
 
     // 1. attention
     const att = [];
@@ -207,6 +220,11 @@ function model(d, m) {
         else if (f.err === 'crashed') {
             att.push({ text: '' + nm + ': сборщик прервался, читая этот набор (не хватило памяти?): камеры ' + nm + ' не используются. Ещё одна попытка — на сервере docker compose restart cams; ' +
                 'новый набор файлов сборщик возьмёт сам.' });
+        } else if (f.err === 'write') {
+            att.push({ text: '' + nm + ': набор взят не весь — не удалось записать в data/cams (кончилось место на диске или нет прав). Ещё попытка — через сутки, с новыми файлами ' +
+                'или после docker compose restart cams.' });
+        } else if (f.err === 'borders') {
+            att.push({ text: '' + nm + ': на сервере повреждён или не найден файл границ стран (server/cams/borders.json): набор не взят, ' + prev + '. Обновите сервер заново (README, «Обновление»).' });
         } else if (typeof f.err === 'string' && f.err) att.push({ text: '' + nm + ': файлы не прочитаны (' + esc(f.err) + '): ' + prev + '.' });
         (Array.isArray(x.not_asc) ? x.not_asc : []).slice(0, 5).forEach((n) => { if (NAME_OK.test(String(n))) att.push({ text: '' + nm + ': файл ' + esc(n) + ' не похож на ASC — пропущен.' }); });
         (Array.isArray(x.too_big) ? x.too_big : []).slice(0, 5).forEach((n) => { if (NAME_OK.test(String(n))) att.push({ text: '' + nm + ': файл ' + esc(n) + ' слишком большой — пропущен.' }); });

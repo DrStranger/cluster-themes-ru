@@ -142,7 +142,8 @@ function othersOf(id, jobs, used) {
  * One run of a file source over its listing: read (caps), parse, country, sections. Nothing is written here, and the
  * records are built one country at a time when asked (records(cc)): a big set never sits on the heap as objects.
  * opts: { L (labels), now, others ({ n, byCc }: othersOf), budget (BUDGET) }.
- * -> { err: null | 'too_big' | 'unreadable' | 'not_asc', ccs: [CC with rows], records(cc) -> [records sorted by id], stats, feedDate }.
+ * -> { err: null | 'too_big' | 'unreadable' | 'not_asc', ccs: [CC with rows], records(cc) -> [records sorted by id], stats,
+ * feedDate, changed: the files read with another size than the listing gave }.
  * On an error nothing is to be taken: a file it may not read, no file of the set like the format, more than the caps
  * (the lines, or the rows kept with the other file sources' over BUDGET: stats.over).
  */
@@ -150,7 +151,7 @@ async function run(id, list, opts) {
     const mod = FORMATS[id];
     const caps = mod.caps;
     const L = opts.L;
-    const out = { err: null, ccs: [], records: () => [], stats: null, feedDate: null };
+    const out = { err: null, ccs: [], records: () => [], stats: null, feedDate: null, changed: 0 };
     if (list.files.length > caps.filesMax || list.bytes > caps.totalMax) { out.err = 'too_big'; return out; }
     const files = [], tooBig = [];
     let unread = 0;
@@ -158,12 +159,14 @@ async function run(id, list, opts) {
         if (f.size > caps.fileMax) { tooBig.push(f.name); continue; }
         const buf = await FS.readBuf(path.join(list.dir, f.name), caps.fileMax);
         if (buf) files.push({ name: f.name, buf, mtimeMs: f.mtimeMs }); else unread++;
+        // a file of another size than its listing's: copied over while this set was read (changed: the caller decides)
+        if (buf && buf.length !== f.size) out.changed++;
     }
     // a file that could not be read: never a set without it (each of its countries would come with fewer rows)
     if (unread) { out.err = 'unreadable'; return out; }
     const p = mod.parse(files, { now: opts.now, inUnion: CO.inUnion, rowsMax: caps.rowsMax });
     files.length = 0;
-    const st = Object.assign({}, p.stats || {}, { too_big: tooBig.slice(0, NAMES_MAX), unread, far: 0, suspect: { short: 0, long: 0, bent: 0, border: 0 }, by: {}, rows: 0, bad_type: 0 });
+    const st = Object.assign({}, p.stats || {}, { too_big: tooBig.slice(0, NAMES_MAX), unread, suspect: { short: 0, long: 0, bent: 0, border: 0 }, by: {}, rows: 0, bad_type: 0 });
     st.not_asc = (Array.isArray(st.not_asc) ? st.not_asc : []).filter((n) => mod.accept(n)).slice(0, NAMES_MAX);
     const bf = st.bad_files || {};
     st.bad_files = {};
@@ -253,4 +256,4 @@ async function run(id, list, opts) {
     return out;
 }
 
-module.exports = { FORMATS, ids, listing, labels, run, othersOf, suspect, dirAt, BUDGET, LONG_M, BENT, TURN_DEG, TURN_AT_M, CONF };
+module.exports = { FORMATS, ids, listing, labels, run, othersOf, suspect, dirAt, BUDGET, LONG_M, BENT, TURN_DEG, TURN_AT_M, CONF, RULE: CO.RULE };

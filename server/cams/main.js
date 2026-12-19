@@ -32,8 +32,12 @@
  * its listing (names, sizes, mtimes) is the same as one at least 30 s older with no other between (a copy in progress
  * is never half-read): a set copied during a pass of hours is read within minutes (tail F1 of 18.12.2026). At the start of a pass a set is read again once a day or when
  * the labels of the country rule changed by a tenth. Its records go through take() per country like a feed's (the
- * shrink guard included), its date is the newest file's. It is used while on, there and at most maxDays old; never
- * fetched, never in freshness.
+ * shrink guard included), its date is the newest file's. When the country rule itself changed (country.js RULE), the
+ * set is read again at the next pass and taken once without the guards: every country's rows (its holds of the old rule
+ * dropped) and the country guard of the countries it moved; only the set the old rule took, unchanged while it was
+ * read, with 0.7 of the cameras its caches hold or more (else, or a new set: the guards), and a held country only when
+ * 0.7 of its cache's cameras are still in the set (else its guards); status.json country_rule, one line on /cams. It is
+ * used while on, there and at most maxDays old; never fetched, never in freshness.
  */
 const path = require('path');
 const crypto = require('crypto');
@@ -52,7 +56,7 @@ const P = require('../../shared/cams_pack');
 const RST = require('./adapters/rs_toll');
 const FD = require('./files');
 
-const VERSION = '0.33.3';
+const VERSION = '0.33.4';
 const gzip = util.promisify(zlib.gzip);
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const ADAPTERS = {};
@@ -66,12 +70,13 @@ const RETRY_CUT_MS = 3600000;    // a job cut short (crash, kill, stop) runs aga
 const CUT_MAX = 2;               // ... unless it was cut this many times in a row: then at its next term
 const RETRY_FAIL_MS = 12 * 3600000;     // a job that failed runs again this long after its try ...
 const RETRY_FAILS = 2;                  // ... this many times in a row (2: three tries in a day), then at its next term
+const RULE_KEEP = 0.7;                  // a new country rule: unguarded only with this share of the cameras the caches hold
 const JOB_MAX_BYTES = 24 * 1048576;     // a feed's job: all its answers together (pages)
 const KEEP_PACKS = 5;
 const MARKS_VIEW_MAX = 2000;
-const REFUSED = Log.allow(['source', 'cc', 'endpoint', 'count', 'prev', 'set', 'serial', 'tries', 'jobs']);
+const REFUSED = Log.allow(['source', 'cc', 'endpoint', 'count', 'prev', 'set', 'serial', 'tries', 'jobs', 'kept']);
 const FILE_FIELDS = { seen: 's', seen_at: 'n', listed: 'n', sig: 's', tried: 's', done: 's', running: 's', file_at: 'n', run_at: 'n', files: 'n', skipped: 'n', labels: 'n', err: 's', dir_err: 's', state: 's',
-    used: 'b', stats: 'o', hashes: 'o' };
+    used: 'b', stats: 'o', hashes: 'o', rule: 'n' };
 const isNum = (v) => typeof v === 'number' && isFinite(v) && v >= 0;
 
 function tzOk(tz) {
@@ -122,7 +127,7 @@ async function start(opts) {
     const net = NET.make({ now: cfg.now, sleep: cfg.sleep, version: VERSION, allowHttpLocal: cfg.allowHttpLocal, timeouts: cfg.timeouts, caps: cfg.caps });
     const st = {
         on: cfg.on, why: cfg.on ? null : 'off', started: cfg.now(), at: 0, pass_at: 0, version: VERSION, jobs: {}, endpoint: null,
-        applied: { refresh_n: null }, warnings: [], country_held: {}, pub: {}, errors_dir: null, next_expiry: null, job: null, files: {}, big: null, pack_over: null,
+        applied: { refresh_n: null }, warnings: [], country_held: {}, pub: {}, errors_dir: null, next_expiry: null, job: null, files: {}, big: null, pack_over: null, country_rule: null,
         seed: crypto.randomBytes(8).toString('hex')        // the night window's minute per day (kept: review O-5)
     };
     const ovpState = { last: null };
@@ -133,6 +138,7 @@ async function start(opts) {
     let inp = null;                  // the owner's files as last read
     const acceptedNow = new Set();   // countries whose held drop the owner just accepted: no country guard on their next build
     const crashedHere = new Set();   // file sources whose set this process found it had died on: not again until a restart
+    const ranHere = new Set();       // file sources this process ran (borders.json unread, a cache not written: again once after a restart)
     let inSig = null, ready = false, closing = false, busy = null, timer = null, pulseTimer = null, lastDirLog = 0, lastStatusWrite = 0, first = true, stepping = false, looking = null;
     let statusChain = Promise.resolve();
     const today = () => new Date(cfg.now()).toISOString().slice(0, 10);
@@ -216,6 +222,12 @@ async function start(opts) {
                 st.pack_over = Object.keys(o).length ? o : null;
             }
             if (s.big && typeof s.big === 'object' && isNum(s.big.bytes) && isNum(s.big.count)) st.big = { bytes: s.big.bytes, count: s.big.count };
+            // the last change of the country rule (the line on /cams stays for its days across a restart)
+            const cr = s.country_rule;
+            if (cr && typeof cr === 'object' && Number.isInteger(cr.v) && isNum(cr.at)) {
+                st.country_rule = { v: cr.v, at: cr.at, moved: (Array.isArray(cr.moved) ? cr.moved : []).filter((cc) => S.BY_CC[cc]).slice(0, 60), dropped: isNum(cr.dropped) ? cr.dropped : 0,
+                    guarded: cr.guarded === 'new_set' || cr.guarded === 'short' ? cr.guarded : null, kept: (Array.isArray(cr.kept) ? cr.kept : []).filter((cc) => S.BY_CC[cc]).slice(0, 60) };
+            }
         }
         const c = await FS.readJson(F('packs', 'current.json'), S.OUT_MAX.current);
         if (c && Number.isInteger(c.serial) && c.sets && typeof c.sets === 'object') current = { v: 1, serial: c.serial, sets: c.sets };
@@ -316,8 +328,11 @@ async function start(opts) {
 
     const urlsOf = (id) => Object.assign({}, S.SRC[id].urls || {}, cfg.urls[id] || {});
 
-    /** A parsed result of a source for a country: accept it into the cache, or hold it (shrink guard). -> 'ok' | 'held' | 'error' */
-    async function take(source, cc, res, ms, bytes, endpoint) {
+    /**
+     * A parsed result of a source for a country: accept it into the cache, or hold it (shrink guard; never when force: a
+     * file source's first run under a new country rule). -> 'ok' | 'held' | 'error'
+     */
+    async function take(source, cc, res, ms, bytes, endpoint, force) {
         const j = st.jobs[source + ':' + cc] || (st.jobs[source + ':' + cc] = { source, cc });
         if (!res.records.length && res.errors > 0) {
             j.err = 'parse';
@@ -330,7 +345,7 @@ async function start(opts) {
         // a day list (it_bz: lifetimeH) is a new list each time, often empty: never held (review D-8)
         const daily = !!(S.SRC[source] && S.SRC[source].lifetimeH);
         // OpenStreetMap empty where it had cameras: never taken by itself, whatever the count (two mirrors said so)
-        const hold = !daily && ((pn >= 20 && n < 0.7 * pn) || (pn >= 5 && pn < 20 && n === 0) || (source === 'osm' && pn > 0 && n === 0));
+        const hold = !force && !daily && ((pn >= 20 && n < 0.7 * pn) || (pn >= 5 && pn < 20 && n === 0) || (source === 'osm' && pn > 0 && n === 0));
         if (hold) {
             const id = source + '-' + cc.toLowerCase() + '-' + cfg.now();
             await FS.mkdirs(F('held', source));
@@ -635,6 +650,9 @@ async function start(opts) {
      */
     async function fileRun(id, list, f, changed, eff) {
         const t0 = Date.now();
+        // a set taken under another country rule: this run may be taken without the guards (once: f.rule after it)
+        const newRule = !!f.done && f.rule !== FD.RULE;
+        ranHere.add(id);
         f.tried = list.sig;
         f.run_at = cfg.now();
         f.labels = labelSum();
@@ -656,20 +674,77 @@ async function start(opts) {
         // the records of one country at a time (heap); the same records as last time: nothing to take (the daily run)
         const ccs = new Set(r.ccs);
         for (const c of S.COUNTRIES) if (!ccs.has(c.cc) && await cache(id, c.cc)) ccs.add(c.cc);
+        // a new rule takes without the guards only the very set the old rule took (a new one, maybe a cut copy, or one
+        // the source was off for at the update: the guards; so is one that changed while it was read: a copy that came
+        // between the listing and the read), and only with about the cameras the caches hold: a rule moves rows between
+        // countries and drops few, so far fewer rows are a cut set, not the rule. The caches count each camera once
+        // (the old rule's holds left a row in two countries' caches). A held country goes without its guards only when
+        // most of the cameras of its cache are still in the set, in whatever country (the rule moved them); a hold over
+        // rows the files lost (a cut file of one country) stays
+        let force = false, guarded = null;
+        const keepHeld = new Set();
+        if (newRule) {
+            if (list.sig !== f.done || r.changed || (await FD.listing(D.in, id)).sig !== list.sig) guarded = 'new_set';
+            else {
+                const ids = new Set();
+                const heldIds = new Map();
+                for (const c of S.COUNTRIES) {
+                    const x = await cache(id, c.cc, true);
+                    if (!x) continue;
+                    x.records.forEach((q) => ids.add(q && q.id));
+                    const j = st.jobs[id + ':' + c.cc];
+                    if (j && j.held && x.records.length) heldIds.set(c.cc, x.records.map((q) => q && q.id));
+                }
+                if (r.stats.rows < RULE_KEEP * ids.size) guarded = 'short';
+                else if (heldIds.size) {
+                    ids.clear();
+                    r.ccs.forEach((cc) => r.records(cc).forEach((q) => ids.add(q.id)));
+                    heldIds.forEach((list2, cc) => { if (list2.filter((x) => ids.has(x)).length < RULE_KEEP * list2.length) keepHeld.add(cc); });
+                }
+            }
+            force = !guarded;
+        }
         const hashes = f.hashes && typeof f.hashes === 'object' ? f.hashes : {};
         f.hashes = {};
-        for (const cc of Array.from(ccs).sort()) {
-            const recs = r.records(cc);
-            const h = sha(JSON.stringify(recs)).slice(0, 16);
-            const j = st.jobs[id + ':' + cc];
-            if (hashes[cc] === h && j && (j.held ? j.held.hash === h : await cache(id, cc))) { f.hashes[cc] = h; continue; }
-            const t = await take(id, cc, { records: recs, errors: 0, dropped: 0, feedDate: r.feedDate }, 0, 0, null);
-            if (t === 'ok') { changed.add(cc); st.jobs[id + ':' + cc].last_ok = list.newest; }
-            if (t === 'held') st.jobs[id + ':' + cc].held.hash = h;
-            if (t !== 'error') f.hashes[cc] = h;
+        const moved = new Map();        // a new rule: country -> how many rows it moved (the page names the most first)
+        let dropped = 0;
+        try {
+            for (const cc of Array.from(ccs).sort()) {
+                const recs = r.records(cc);
+                const h = sha(JSON.stringify(recs)).slice(0, 16);
+                const j = st.jobs[id + ':' + cc];
+                const fc = force && !keepHeld.has(cc);
+                if (hashes[cc] === h && j && (j.held ? !fc && j.held.hash === h : await cache(id, cc))) { f.hashes[cc] = h; continue; }
+                if (fc && j && j.held) dropped++;
+                const before = j ? j.count || 0 : 0;
+                const t = await take(id, cc, { records: recs, errors: 0, dropped: 0, feedDate: r.feedDate }, 0, 0, null, fc);
+                if (t === 'ok') { changed.add(cc); st.jobs[id + ':' + cc].last_ok = list.newest; if (fc) moved.set(cc, Math.abs(recs.length - before)); }
+                if (t === 'held') st.jobs[id + ':' + cc].held.hash = h;
+                if (t !== 'error') f.hashes[cc] = h;
+            }
+        } catch (e) {
+            // a cache that could not be written (the disk full, out/src not writable): the countries taken so far stay,
+            // the rest keep their caches and hashes; the set failed (read again a day on, with new files or once after
+            // a restart: never every pass), a new rule still waits and takes the countries it took here once more
+            f.hashes = Object.assign({}, hashes, f.hashes);
+            moved.forEach((n, cc) => { delete f.hashes[cc]; });
+            f.err = 'write';
+            log.warn('files', { source: id, status: 'error', code: 'write', why: String(e && e.code || 'error').slice(0, 30), n: list.files.length, bytes: list.bytes, ms: Date.now() - t0 });
+            return;
         }
         f.done = list.sig;
         f.file_at = list.newest;
+        if (newRule) {
+            // the countries the rule moved: no country guard in the rebuild of this step (the country holds live in
+            // memory: a rule comes with a start, whose first pass judges every other country again)
+            moved.forEach((n, cc) => acceptedNow.add(cc));
+            const order = Array.from(moved.keys()).sort((a, b) => (moved.get(b) - moved.get(a)) || (a < b ? -1 : 1));
+            // the holds that stay (the files lost most of that country's cameras): the page names them
+            const kept = Array.from(keepHeld).filter((cc) => st.jobs[id + ':' + cc] && st.jobs[id + ':' + cc].held).sort();
+            st.country_rule = { v: FD.RULE, at: cfg.now(), moved: order, dropped, guarded, kept };
+            log.info('country_rule', Object.assign({ source: id, version: FD.RULE, n: moved.size, removed: dropped }, guarded ? { reason: guarded } : {}, kept.length ? { kept: kept.length } : {}));
+        }
+        f.rule = FD.RULE;
         log.info('files', { source: id, status: 'ok', n: list.files.length, bytes: list.bytes, rows: r.stats.rows, ms: Date.now() - t0 });
     }
 
@@ -766,9 +841,14 @@ async function start(opts) {
                 f.files = list.files.length;
                 f.skipped = list.skipped;
                 const ls = labelSum();
-                // a set it died on: not again in this process, only when its files change or the builder is started again
-                // (docker compose restart cams: one more try; the kill's own restart finds running and skips it)
-                const again = f.err === 'crashed' ? !crashedHere.has(id) : (cfg.now() - (f.run_at || 0) >= DAY || Math.abs(ls - (f.labels || 0)) > Math.max(100, 0.1 * (f.labels || 0)));
+                // a set it died on: not again in this process, only when its files change or the builder is started
+                // again (docker compose restart cams: one more try; the kill's own restart finds running and skips it).
+                // A new country rule: at the next pass, unless that set's last run failed (too big, unreadable: then a
+                // day on or new files, never every pass: also when a cache could not be written). The server's
+                // borders.json unread or a cache not written: once after a restart (an update mends the file, the owner
+                // frees the disk)
+                const again = f.err === 'crashed' ? !crashedHere.has(id) : (cfg.now() - (f.run_at || 0) >= DAY || Math.abs(ls - (f.labels || 0)) > Math.max(100, 0.1 * (f.labels || 0)) ||
+                    (!!f.done && f.rule !== FD.RULE && !f.err) || ((f.err === 'borders' || f.err === 'write') && !ranHere.has(id)));
                 const due = list.sig !== 'none' && inp.eff.sources[id] && (list.sig !== f.tried || (start && again));
                 if (due) await fileRun(id, list, f, out.changed, inp.eff);
             }

@@ -367,14 +367,17 @@ function parse(json, opts) {
 
 /**
  * What Overpass says went wrong, from its remark or its HTML error page (probe of 18.12.2026): 'timed_out' and
- * 'out_of_memory' (the query was too big: a tile is split), 'rate_limited', 'busy' (the dispatcher had no room for
- * it), 'db_down' (the mirror's database is not running: "open64: 2 No such file or directory ... Unix_Socket"), else
- * null.
+ * 'out_of_memory' (the query was too big: a tile is split; on a page with a status other than 200 only Overpass's own
+ * runtime error, overpass.js OWN_SPLIT), 'rate_limited', 'busy' (the dispatcher had no room for it), 'gateway_timeout'
+ * (the page of the mirror's nginx: «504 Gateway Time-out», maybe the query too long for it: overpass.js splits when
+ * the gateways of two backends, group(), cut it after a wait), 'db_down' (the mirror's database is not running:
+ * "open64: 2 No such file or directory ... Unix_Socket"), else null.
  */
 function overpassError(text) {
     const s = String(text || '').slice(0, 4000);
     if (/rate_limited/.test(s)) return 'rate_limited';
     if (/too busy|request_read_and_idx::timeout/i.test(s)) return 'busy';
+    if (/gateway time-?out/i.test(s)) return 'gateway_timeout';
     if (/timed out/i.test(s)) return 'timed_out';
     if (/out of memory|ran out of memory|run out of memory/i.test(s)) return 'out_of_memory';
     if (/No such file or directory|Unix_Socket/.test(s)) return 'db_down';

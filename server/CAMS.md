@@ -24,7 +24,8 @@ data/cams/
   tmp-r/                R  the receiver's tmp
   out/status.json       C  pulse (at, every 5 min, during a job too), job (the one running: key, since, try), jobs per source x country (last_try, last_ok,
                            count, fails, again, err, held, unfinished, tiles), country_held, warnings, seed (the night window's minute),
-                           files (the file sources), big (europe near the car's cap), pack_over (the sets publish refused);
+                           files (the file sources), big (europe near the car's cap), pack_over (the sets publish refused),
+                           country_rule (the last change of the file sources' country rule: v, at, moved, dropped, guarded);
                            big and pack_over are read back at a start, until the next publish (tail F5 of 18.12.2026)
   out/summary.json      C  counts per country / type / source, freshness, the hidden cameras (for /cams)
   out/marks_view.json   C  per pending mark: the country and the nearest camera of the base
@@ -177,14 +178,64 @@ reads them (the page shows what the builder reports).
   section by the straight distance to its end), `bent` the line 1.5 times its straight distance or more, or its first
   300 m more than 45 degrees off the straight way (the car takes a section's start only within 45 degrees of its
   bearing), `border` the end in another country. A start without an end: a point.
-- **The country of a point** (`country.js`), for files that bring none. Labels: the records of the other sources'
-  caches in `out/src` (OpenStreetMap by the country's area, an official feed by its country; not rs_toll's plazas;
-  never `out/db` or `cc_grid.json`, which hold file rows themselves). The bbox candidates; the nearest label of one of
-  them within 100 m (`exact`), else within 15 km (`near`); else the one candidate (`box`), else the one candidate
-  without a single label (its OpenStreetMap empty or missing: `empty`), else the smallest bbox (`smallest`); decided by
-  `box` or `smallest`, a country with 200 labels or more and none within 60 km: dropped (`far`: land outside the 56
-  inside a rough bbox). 15 km rather than more: a wider net pulls the points of a country without labels into its
-  neighbours. A wrong country changes only the page's counts and which country's mode applies, never a lost warning.
+- **The country of a point** (`country.js`, rule 2), for files that bring none. The candidates: the countries whose
+  bbox (or boxes) holds the point (none: dropped, `outside`). Then a label of a candidate within 100 m: its country
+  (`exact`: the same camera). Labels: the records of the other sources' caches in `out/src` (OpenStreetMap by the
+  country's area, an official feed by its country; not rs_toll's plazas; never `out/db` or `cc_grid.json`, which hold
+  file rows themselves). Else the candidate whose border holds it (`border`), but within 1.5 km of that one's line
+  with no label of it within 500 m and one of another candidate there: that one (`labels`: Natural Earth's line lies
+  some hundred metres off, OpenStreetMap's area does not). Else, on the other land (land
+  of the boxes none of the 56 holds there: western Anatolia in Greece's bbox, northern Iran in Azerbaijan's, Asian
+  Kazakhstan in Russia's box), a candidate's line within 500 m (`coast`), farther: dropped (`outside`). Else, in the
+  sea, the candidate whose border is the nearest land within 10 km with no other land nearer (`coast` within 2 km, a
+  harbour, a pier; `sea` beyond: island towns, dams and bridges Natural Earth's coast leaves out, such as Ålesund,
+  Capri, St Petersburg's flood barrier, the Øresund bridge); farther, or another land nearer (Turkey's coast by Samos):
+  dropped (`outside`). Two borders holding one point (only where a box clips one): the one it lies deeper in. The
+  borders: `server/cams/borders.json` (744 903 bytes, 88 131 points of the 56 and 5 188 of the other land, about 2.1 MB
+  of heap once indexed at the first file run; one band of 0.05 degrees of latitude per lookup; missing, cut or without
+  a country: no run, `files.<id>.err` `borders`, /cams names the file), made by
+  `tools/cams_borders.js` from Natural Earth's admin-0 countries at 1:10m (version 5.1.1, public domain, server/NOTICE
+  item 11): every point it has, rounded to 1e-4 degrees, so neighbours share their border without gap or overlap; each
+  country clipped to its bbox or boxes (the European parts of Russia, Turkey and Kazakhstan; France without its overseas
+  departments); the lines that hold no border cancelled (edges of one part that overlap on a line, as in the even-odd
+  rule: the clip's bridges along a box edge, over the Sea of Marmara or the Black Sea, the line between two records of
+  one country, the outline a redrawn microstate cut away), so every line the distances above measure to has the country
+  on one side only; Cyprus the whole island (Northern Cyprus, the buffer zone, the British bases: OpenStreetMap's Cyprus is
+  the island too), Åland with Finland (its eastern islands only: Finland's bbox ends east of Mariehamn), Crimea with
+  Ukraine (as OpenStreetMap's area of Ukraine, whose cameras are the labels). Three microstates Natural Earth draws a
+  kilometre or more off are redrawn from public maps, to about 100 m: Gibraltar up to the frontier north of the airport
+  with its water (Natural Earth's line crosses the runway), Monaco from Fontvieille to Larvotto with its water (Natural
+  Earth's lies 3 km west, over Cap-d'Ail and La Turbie), Andorra with Pas de la Casa; each polygon clipped to the
+  microstate's bbox first (Spain's land west of Gibraltar's bbox, France's east of Monaco's stay theirs). Natural Earth's lines lie some
+  hundred metres off the real border elsewhere (enclaves under its scale, such as Büsingen, Campione or Baarle, are
+  not in it; San Marino's Dogana and Faetano and St Peter's in Rome come out Italian): the label within 100 m decides
+  first.
+  Rule 1 (until this change): the nearest label within 15 km, else the one candidate, else the one without labels,
+  else the smallest bbox; dropped when 60 km from any of its 200 labels or more. It gave a small country's bbox the
+  neighbours' cameras until those had labels of their own (Slovakia's bbox holds south-east Moravia, the Netherlands'
+  a strip of Germany, Kazakhstan's the Russian Volga) and moved them away when OpenStreetMap of the big countries came:
+  shrinks the guards held although the new counts were the right ones. A border does not move with the labels (only
+  within 1.5 km of its line, by a label within 500 m).
+  A new rule (`RULE` in country.js) is taken once without the guards: the builder reads each file source's set again at
+  its next pass (status.json `files.<id>.rule` differs), takes every country's rows without the shrink guard (the holds
+  the old rule left are dropped: their «Принять новое» goes) and skips the country guard of the countries it moved in
+  that pass's rebuild; the country holds live in memory, and the first pass after a start judges the other countries
+  again. Only the very set the old rule took (`files.<id>.done`), unchanged while it was read (the folder listed again
+  after the read, and each file read with the size the listing gave: a copy that lands in between), and only when it
+  keeps at least 0.7 of the cameras the source's caches hold, each once (a rule moves rows between countries and drops
+  few; the old rule's holds left a row in two caches): a new set (copied with the update, or during the read, or after
+  a start with the source off) or a far shorter one (a cut copy) is taken with the guards (`country_rule.guarded`:
+  `new_set`, `short`). A held country loses its guards only when 0.7 of the cameras of its cache are still in the set,
+  in whatever country (the rule moved them): a hold over rows the files lost (one country's file cut, under 0.3 of the
+  set) stays, and so does that country's guard (`country_rule.kept`). A run that fails while the rule waits (too big,
+  unreadable, a cache not written: `write`, the disk full or out/src not writable) is not read again at every pass: a
+  day on, or new files (`write` also once after a restart; the countries taken before the failure are taken again).
+  One log line `country_rule` (source, version, n countries moved, removed holds; `reason` new_set / short when
+  guarded, `kept` the holds that stay); /cams says «Правило стран обновлено: …» for 3 days, with the countries it
+  moved, the most rows first, «Задержанное по старому правилу снято.» when it removed holds, «Задержанное осталось: …»
+  with the holds that stay, and why a set was taken with the guards (status.json `country_rule`). Later passes: the
+  guards as before.
+  A wrong country changes only the page's counts and which country's mode applies; a dropped row is a lost warning.
 - **Merging**: role `paid`, rank 3.5: below the owner's own records, the official feeds, rs_toll and OpenStreetMap,
   above `other` (18.12.2026), radius 50 m (`matchRadiusM`). A merged camera keeps the id, place, bearing and limit of
   its OpenStreetMap / official / own member: the owner's hides and the car's «камеры нет» marks name cameras by id, and
@@ -199,11 +250,12 @@ reads them (the page shows what the builder reports).
   ("Merging").
 - **The page**: «Источники» has the source's row (its licence «… — частная лицензия, только для этой машины», the
   file's date, its records, merged, new) and one line under the table: «SCDB: файл от ДД.ММ.ГГГГ, в базе N (совпали N,
-  новых N). Не взяты: вне 56 стран — N, страна не определена (ни одной камеры других источников ближе 60 км) — N;
-  участков стало точками — N; на платных участках Сербии — N; плохих строк — N. Частная лицензия, только для этой
-  машины.» (zero parts left out; no files: «SCDB: файлов нет»; files the latest listing found that are not read yet,
-  also right after a start: «SCDB: файлы найдены (N), сборщик прочитает их в ближайшие минуты.», and after the line of
-  the set in use «Новые файлы найдены (N), …»; switched off in «Источники»: «SCDB: выключен (снята галочка «Вкл.»),
+  новых N). Не взяты: вне 56 стран — N; участков стало точками — N; на платных участках Сербии — N; плохих строк —
+  N. Частная лицензия, только для этой машины.» («вне 56 стран»: outside every bbox, on the other land 500 m and more
+  from the candidates' lines, or in the sea with other land nearer or 10 km from any; zero parts left out; no files:
+  «SCDB: файлов нет»; files the latest listing
+  found that are not read yet, also right after a start: «SCDB: файлы найдены (N), сборщик прочитает их в ближайшие
+  минуты.», and after the line of the set in use «Новые файлы найдены (N), …»; switched off in «Источники»: «SCDB: выключен (снята галочка «Вкл.»),
   файл от ДД.ММ.ГГГГ. Камер SCDB в пакетах нет.», never «в базе 0»; ticked again: «включён, сборщик возьмёт его файлы
   в ближайшие минуты» until the builder has). «Внимание»: the file older than `warnDays`, expired, not read (too
   big, over the budget with its count, no read rights with README step 3, none like ASC), the builder died on the set
@@ -212,7 +264,11 @@ reads them (the page shows what the builder reports).
   a place or a file name the format does not accept (status.json `files.<id>`, summary.json `merge`).
 - **The pack**: `lic` gets `['scdb', 'private', 'SCDB.info (private licence)']`; `attr` names the file sources right
   after OpenStreetMap (the car folds the line to 4 lines and cuts the end). Format v1 unchanged.
-- **Logs**: `files` (source, status, n files, bytes, rows, ms; `code` on an error). Never a coordinate or a file name.
+- **Logs**: `files` (source, status, n files, bytes, rows, ms; `code` on an error: `borders` when the server's
+  borders.json is missing, cut or without a country, read again once after a restart; `write` when a cache could not
+  be written, `why` the system's code such as ENOSPC, also read again once after a restart), `country_rule` (once per
+  new rule: source, version, n, removed; reason when taken with the guards, kept when holds stay). Never a coordinate
+  or a file name.
 
 ## OpenStreetMap
 
@@ -230,9 +286,16 @@ a country can go as bbox tiles, each its own request with the area AND the tile'
 and the toll booths. `''` is the whole bbox; each digit halves it both ways (0 south-west, 1 south-east, 2 north-west,
 3 north-east), at most 3 times (64 tiles). The tiles of a job: those of its last run (`status.json` `jobs.<key>.tiles`,
 used only when they cover the bbox once), else countries.json `split` (1: 4 tiles for DE FR IT GB ES PL UA SE; 2: 16
-for RU), else one query. A tile that Overpass says timed out or ran out of memory, or that came back too big or too
-dense from two mirrors, is asked again as its four quarters, and the new tiles are kept at once. The answers are joined
-before the parse as one query's: each element once by type and id (a camera or a relation on a tile's edge, a road in
+for RU), else one query. A tile that Overpass says timed out or ran out of memory (its remark, or its own runtime error
+on a page with another status; a page that merely says «timed out», such as Cloudflare's 522 «Connection timed out» or
+an «upstream timed out», is no word on the query), that the gateways of two mirrors cut
+after waiting 15 s or more (HTTP 504 or Cloudflare's 524 without Overpass's own «too busy» page, or nginx's «Gateway
+Time-out» page: Russia's 16 tiles failed three jobs in a row with `http_504`, 18.12.2026; one mirror's hung backend
+answers 504 to anything, at once, and the tiles a split makes are kept; counted by backend, overpass.private.coffee
+and overpass.kumi.systems being one: with one backend configured, its word), or that came back too big or too dense from
+two mirrors (with one mirror configured: its word), is asked again as its four quarters, and the new tiles are kept at
+once (the split try counts among the job's 8). The
+answers are joined before the parse as one query's: each element once by type and id (a camera or a relation on a tile's edge, a road in
 two tiles; a road with its geometry wins), in Overpass's order; the kept answers lose `user`, `uid`, `changeset`,
 `version` and `bounds` first. All tiles of a job share its 8 failed tries and one parse budget: each request gets what
 the answers kept so far left of it, and an answer past that, from two mirrors, ends the job (`too_dense`, refused before
@@ -393,7 +456,8 @@ endpoint host, code; status `retry`, `ok`, `held`, `error`, `cut`, `split` with 
 serial, count, bytes), `pass`, `cams_cut` (at a start: the job the last run died in), `cams_write` (name, code
 `too_big`, bytes), `cams_dir` (EACCES: «на сервере: sudo chown -R 1000:1000 data», retried every minute); receiver `cams_pack` (car, set, status),
 `cams_marks` (car, n, result), `cams_action` (name, result); `files` (a file source's run: source, status, n, bytes,
-rows, ms) and `pack_check` (set, n left, removed). Never a coordinate, a tag or text of a feed, a URL.
+rows, ms), `country_rule` (a new country rule taken: source, version, n, removed, reason) and `pack_check` (set, n left,
+removed). Never a coordinate, a tag or text of a feed, a URL.
 
 ## Packs (`shared/cams_pack.js`, ES2017, Node 8)
 
@@ -531,7 +595,9 @@ about 135 MB of memory.
 `node tools/cams_check.js` (offline: a network fuse refuses any host but 127.0.0.1; fake Overpass and feeds; virtual
 clocks; about a minute: §5 the fold on the grid of the sections' ends against every section (G); §14 runs the builder in child processes under `--max-old-space-size=384` (compose), kills it in a
 request, feeds it 60 MiB and dense answers and a synthetic Europe; §11 the receiver under a 128 MB heap against dense
-files at its caps; §15 the file sources on invented ASC rows only: parser, kinds, sections, the country rule, the
+files at its caps; §15 the file sources on invented ASC rows only: parser, kinds, sections, the country rule (points
+near borders, enclaves, a coast, the European parts; borders.json and its generator, a broken one; a new rule taken
+once, and when not: a new or cut set, a failing one), the
 merge, the last pass over a set, the builder end to end with the page, a 200 000-line set's heap, one start with
 200 ends, the pack with SCDB rows under node:8.16.2-alpine; §16 a section's heading at its start, through the car's
 matcher). Fixtures and their provenance: `tools/fixtures/cams/SOURCES.md`.

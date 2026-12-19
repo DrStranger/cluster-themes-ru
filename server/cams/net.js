@@ -90,7 +90,10 @@ function make(o) {
         });
     }
 
-    /** request(url, { method, body, headers, accept, maxBytes, kind: 'overpass' | 'other' }) -> { status, headers, buf, url } */
+    /**
+     * request(url, { method, body, headers, accept, maxBytes, kind: 'overpass' | 'other' }) -> { status, headers, buf, url, ms
+     * (the exchange, after the gaps between requests) }
+     */
     function request(u, opts) {
         const op = opts || {};
         const run = async () => {
@@ -107,7 +110,9 @@ function make(o) {
                 for (let hop = 0; ; hop++) {
                     if (aborted) throw Object.assign(new Error('closing'), { code: 'closing' });
                     let r;
+                    const sent = now();
                     try { r = await once(url, o2); } finally { lastEnd = now(); lastHost.set(url.host, now()); }
+                    r.ms = now() - sent;
                     if (r.status >= 300 && r.status < 400 && r.headers.location) {
                         if (hop >= 3) throw Object.assign(new Error('redirects'), { code: 'redirects' });
                         let next;

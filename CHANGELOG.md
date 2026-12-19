@@ -4,6 +4,46 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 19 2026
 
+- **Receiver 0.33.4: the country of a camera file's row by the real borders, and a split when two backends' gateways
+  cut a query.** Nothing to press. Server side only (`server/`, `tools/`), plus the borders file
+  `server/cams/borders.json`.
+  - **The country rule** (`server/cams/country.js` rule 2, CAMS.md «File sources»): a row that comes without a country
+    (SCDB has none) takes the country of an OpenStreetMap or official camera within 100 m (the same camera), else the
+    one whose border holds it. The borders are Natural Earth's admin-0 countries at 1:10m (public domain,
+    server/NOTICE item 11), made by the new `tools/cams_borders.js`: clipped to the bboxes of the 56, Cyprus the whole
+    island, Crimea with Ukraine, and Gibraltar (up to the frontier north of the airport), Monaco (Fontvieille to
+    Larvotto) and Pas de la Casa (Andorra) drawn more exactly from public maps, where Natural Earth is a kilometre or
+    more off (each clipped to its bbox), and without the lines that hold no border (the clip's bridges along a box
+    edge, the line between two parts of one country). A borders.json missing, cut or without a country stops the run
+    (`borders`, named on /cams), never every row dropped. Within 1.5 km
+    of a line the cameras within 500 m decide (Natural Earth's line lies some hundred metres off). Islands, dams and
+    bridges Natural Earth's coast leaves out (Ålesund, Capri, St Petersburg's flood barrier, the Øresund bridge) are
+    kept: off the coast a row takes the nearest land within 10 km; land outside the 56 inside a bbox (western
+    Anatolia, northern Iran) is dropped. The old rule (the nearest camera within 15 km) gave a small country's bbox
+    its neighbours' rows until those had cameras of their own, then moved them away, and the guards held the drop
+    although the new counts were the right ones. Small neighbours of big countries may show fewer SCDB cameras now.
+  - **A new rule is taken once:** at its next pass the builder reads each file source's set again and takes every
+    country's rows without the guards; the holds the old rule left are cleared (their «Принять новое» goes), one log
+    line `country_rule`. Only the set the old rule took, unchanged while read, and only with 0.7 or more of the
+    cameras in use: a new set (also one copied during the read) or a far shorter one (a cut copy) goes through the
+    guards; a held country only when most of its cameras are still in the set (a hold over one country's cut file
+    stays: «Задержанное осталось: …»); a set that fails (also a cache that cannot be written: `write`, named on /cams)
+    is not read again every pass.
+    /cams says «Правило стран обновлено: …» for 3 days, with the countries it moved and «Задержанное по старому
+    правилу снято.» when it cleared holds, or why the set went through the guards (README). The SCDB line under
+    «Источники» loses its «страна не определена» part. Later passes: the guards as before.
+  - **Overpass:** a query a gateway cut (HTTP 504 or Cloudflare's 524 without Overpass's own «too busy» page, or
+    nginx's «Gateway Time-out» page; Russia's 16 tiles failed three jobs in a row with `http_504`) is split in four as
+    a time-out, but only after a wait of 15 s or more and a second backend's gateway doing the same
+    (overpass.private.coffee and overpass.kumi.systems are one backend; with one configured, its word). A hung
+    backend's 504 at once never splits; nor does another page that says «timed out» (Cloudflare's 522): only
+    Overpass's own runtime error splits at once.
+  - Checks: `tools/cams_check.js` §15 C1-C15 (points near borders, enclaves, the sea and the other land, the European
+    parts, the redrawn microstates, borders.json and its generator, the lines left, a broken borders.json), B20 (a new
+    rule taken once), B21 (when not: a new or cut set, a failing one, borders.json unread) and B22 (a hold over one
+    country's cut file, a cache not written, a copy during the read), §7 the gateway split
+    counted by backend and only Overpass's own page splitting at once. Builder, receiver and tg at 0.33.4.
+
 - **Receiver 0.33.3: a section's heading at its start, and the trips replayed through the car's camera matcher on
   the server.** Nothing changes on the pages. Server side only (`server/`, `tools/`), plus the car's built-in base
   rebuilt (`apps/cat_clusters/cams/base.json`).
