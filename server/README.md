@@ -337,7 +337,9 @@ Never a TLS-1.3-only ("modern") profile: the car's Node 8 has OpenSSL 1.0.2.
 - The container runs as uid 1000, read-only, without capabilities, with 256 MB of memory; a 3-hour trip's page and
   downloads need about 20 MB.
 - Three processes, one image, each in its own container (uid 1000, read-only, no capabilities, `no-new-privileges`):
-  `receiver` takes requests only (through Caddy) and makes no outbound connection; `cams` (640 MB: room for the camera
+  `receiver` takes requests (through Caddy) and makes one kind of outbound connection only: a GET of a map tile from
+  the tile provider over https (`RECV_TILES`, lib/tiles.js: the tile's address and the site's User-Agent and Referer,
+  never a cookie, a key or a trip; `RECV_TILES=off`: none at all); `cams` (640 MB: room for the camera
   files' budget, server/CAMS.md) only fetches from Overpass and the official open-data portals over https and sees only
   `data/cams`; `tg` (128 MB) is below. Neither
   helper gets `.env` (no password, no car keys), sees a trip or listens on a port. They talk to the receiver through
