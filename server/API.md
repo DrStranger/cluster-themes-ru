@@ -298,11 +298,12 @@ It reads JSON, GET only:
 |---|---|
 | `/ui/api/app` | version, `RECV_TZ`, which modules there are, pairings waiting |
 | `/ui/api/trips?p=N` | the trips page by page, newest first; disk use; the month; km per day for 14 days |
-| `/ui/api/trip?car=&trip=[&more=1]` | one trip: its figures, the charts' 600 columns, G-G, the report, the RaceBox files that cover it, the track in metres from its own corner (the only coordinates: the first point in the «на карте» link); `more=1`: the other sensors' charts |
+| `/ui/api/trip?car=&trip=[&more=1]` | one trip: its figures, the charts' 600 columns, G-G, the report, the RaceBox files that cover it, the track (`pts` in metres from its own corner for the drawing without a map, `ll` the same points' latitude and longitude for the map, `osm` the first point for «на карте»); `more=1`: the other sensors' charts |
 | `/ui/api/thumbs?car=&trips=a,b` | the list's pictures, up to 50 trips: 48 speeds and the track's shape in 0..100 (no coordinates) |
 | `/ui/api/cars?m=`, `/ui/api/tg?m=` | pairing and keys; Telegram; `m`: the message code a button's redirect carries |
 | `/ui/api/records` | the records |
 | `/ui/api/cams?m=` | «Камеры»: the old page's words (state, «Внимание», the file lines, the footer), every country and source, the marks with what their form offers, the owner's records, the hidden cameras, the packs |
 | `/ui/api/racebox?m=`, `/ui/api/racebox/file?car=&id=&m=` | «RaceBox»: the files; one file: its figures, the match in words, the charts' columns, its track in metres |
+| `/ui/tiles/<z>/<x>/<y>.png` | the map's tiles (OpenStreetMap, `RECV_TILES_URL`) through the receiver and its cache in `data/tiles` (`RECV_TILES_MAX_MB`): the provider asked with `catrec-tiles/<version> (+RECV_TILES_CONTACT or the site)` and the site's Referer, its cache headers honoured (7 days when none, an hour at least), an expired tile with `If-None-Match`; a 403/418/429 stops the asking for an hour. 404 for a tile that does not exist or `RECV_TILES=off`, 502/503 when the provider fails and nothing is cached (the page then draws the track alone) |
 
 Its buttons post the very forms above (same checks); the page reads the `m` code from where the answer redirects.

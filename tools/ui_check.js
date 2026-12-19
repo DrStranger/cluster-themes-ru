@@ -22,11 +22,17 @@
  *   9. «RaceBox»: a synthetic session uploaded as the page sends it, matched with a trip: its numbers, the match in
  *      words, the charts' columns, its track in metres; the trip's JSON lists it.
  *  10. Privacy: no coordinate in the server's log.
+ *  11. The map's tiles (lib/tiles.js, /ui/tiles/z/x/y.png) against a stub provider: behind the login; the User-Agent
+ *      names the app with a contact, the site's Referer; a hit from the cache, one request for many at once; a tile that
+ *      does not exist is 404; a provider's error is 502 and not cached; an expired tile asked with If-None-Match (304);
+ *      the cache never past its cap; a 429 stops the asking (the cache still answers); RECV_TILES=off; bad settings
+ *      refused; never a tile's z, x or y in the log.
  */
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const http = require('http');
 
 const ROOT = path.resolve(__dirname, '..');
 const RC = require(path.join(ROOT, 'tools', 'receiver_check.js'));
@@ -53,7 +59,7 @@ const CAR = 'car-ui1';
 const MONO = 5000000;
 const LAT0 = 10.0, LON0 = 10.0;              // the RaceBox session's made-up place (open land, not a route)
 // receiver_check's trip canary (its segments' positions) and the session's place: never in the page's JSON but the map link, never in a log
-const COORD = /48\.8[0-9]|2\.29[0-9]|10\.00[0-9]{2}/;
+const COORD = /(?<![0-9])(48\.8[0-9]|2\.29[0-9]|10\.00[0-9]{2})/;
 const AUTH = 'Basic ' + Buffer.from('owner:correct horse battery').toString('base64');
 const LOGS = [];
 let HOOK = null;
@@ -124,6 +130,108 @@ const get = (srv, p, headers) => RC.request(srv, { path: p, headers: Object.assi
 const noAuth = (srv, p, method) => RC.request(srv, { method: method || 'GET', path: p });
 const isPage = (r) => r.status === 200 && /^text\/html/.test(String(r.headers['content-type'])) && r.text.indexOf('<div id="root">') > 0;
 const isOld = (r) => r.status === 200 && r.text.indexOf('<header>') > 0 && r.text.indexOf('<div id="root">') < 0;
+
+/** A tile provider on 127.0.0.1: a 1 KiB «PNG», its ETag, the headers it got; y 999: 500, x 777: 429, y 555: max-age=0. */
+function stubProvider() {
+    const seen = [];
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(1016, 7)]);
+    const srv = http.createServer((req, res) => {
+        const m = /^\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(req.url);
+        seen.push({ url: req.url, ua: req.headers['user-agent'], referer: req.headers.referer, inm: req.headers['if-none-match'] });
+        if (!m) { res.writeHead(404); return res.end(); }
+        if (m[3] === '999') { res.writeHead(500); return res.end('no'); }
+        if (m[2] === '777') { res.writeHead(429); return res.end('slow down'); }
+        const etag = '"t-' + m[1] + '-' + m[2] + '-' + m[3] + '"';
+        if (req.headers['if-none-match'] === etag) { res.writeHead(304, { etag, 'cache-control': 'max-age=86400' }); return res.end(); }
+        res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, etag, 'cache-control': m[3] === '555' ? 'max-age=0' : 'max-age=604800' });
+        res.end(png);
+    });
+    return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ srv, seen, port: srv.address().port, png })));
+}
+
+const tileFiles = (dir) => {
+    const out = [];
+    const walk = (p) => { let l = []; try { l = fs.readdirSync(p, { withFileTypes: true }); } catch (e) { return; } l.forEach((d) => { const f = path.join(p, d.name); if (d.isDirectory()) walk(f); else out.push(f); }); };
+    walk(dir);
+    return out;
+};
+
+async function checkTiles() {
+    const stub = await stubProvider();
+    const url = 'http://127.0.0.1:' + stub.port + '/{z}/{x}/{y}.png';
+    const R = require(path.join(ROOT, 'server', 'receiver.js'));
+    const dir = tmpDir();
+    const logFrom = LOGS.length;
+    const srv = await R.start({ env: RC.envFor(dir, { RECV_DOMAIN: 'rec.test.example', RECV_TILES_CONTACT: 'ops@example.invalid' }), over: { tilesUrl: url, tilesMaxBytes: 12000 }, sink: (line) => LOGS.push(line) });
+    try {
+        let r = await noAuth(srv, '/ui/tiles/1/0/0.png');
+        ok(r.status === 401 && stub.seen.length === 0, '11 a tile without the login: 401, the provider not asked', r.status);
+        r = await get(srv, '/ui/api/app');
+        ok(r.json && r.json.tiles === true, '11 /ui/api/app: tiles on', r.text.slice(0, 120));
+        r = await get(srv, '/ui/tiles/17/70123/45321.png');
+        const s0 = stub.seen[0] || {};
+        ok(r.status === 200 && r.headers['content-type'] === 'image/png' && r.buf.length === stub.png.length && stub.seen.length === 1 && s0.url === '/17/70123/45321.png',
+            '11 a tile: asked once from the provider, given as image/png', r.status + ' ' + JSON.stringify(stub.seen));
+        ok(/^catrec-tiles\/\d+\.\d+\.\d+ \(\+ops@example\.invalid\)$/.test(String(s0.ua)) && s0.referer === 'https://rec.test.example/',
+            '11 ... its User-Agent names the app with a contact (RECV_TILES_CONTACT), its Referer is the site (the provider\'s policy)', s0.ua + ' | ' + s0.referer);
+        ok(/private, max-age=86400/.test(String(r.headers['cache-control'])) && /default-src 'none'/.test(String(r.headers['content-security-policy'])), '11 ... the browser keeps it a day, the page\'s CSP', r.headers['cache-control']);
+        r = await get(srv, '/ui/tiles/17/70123/45321.png');
+        ok(r.status === 200 && r.buf.length === stub.png.length && stub.seen.length === 1, '11 ... the second time from the cache (the provider not asked again)', stub.seen.length);
+        const many = await Promise.all([1, 2, 3, 4, 5].map(() => get(srv, '/ui/tiles/16/30000/20000.png')));
+        ok(many.every((x) => x.status === 200) && stub.seen.filter((x) => x.url === '/16/30000/20000.png').length === 1, '11 five at once of a new tile: one request to the provider', stub.seen.length);
+        for (const p of ['/ui/tiles/20/0/0.png', '/ui/tiles/2/4/0.png', '/ui/tiles/2/0/4.png', '/ui/tiles/1/0/0.jpg', '/ui/tiles/1/../0.png', '/ui/tiles/01a/0/0.png', '/ui/tiles/1/0/0', '/ui/tiles/-1/0/0.png']) {
+            const n = stub.seen.length;
+            r = await get(srv, p);
+            ok(r.status === 404 && stub.seen.length === n, '11 not a tile: ' + p + ' -> 404, the provider not asked', r.status);
+        }
+        r = await get(srv, '/ui/tiles/10/5/999.png');
+        ok(r.status === 502 && !fs.existsSync(path.join(dir, 'tiles', '10', '5', '999.png')), '11 the provider\'s 500: 502, nothing cached', r.status);
+        // an expired tile: asked again with its ETag, the provider says 304, the cached one answers
+        r = await get(srv, '/ui/tiles/12/100/555.png');
+        const meta = path.join(dir, 'tiles', '12', '100', '555.json');
+        const m0 = JSON.parse(fs.readFileSync(meta, 'utf8'));
+        ok(r.status === 200 && m0.exp - Date.now() > 3500000 && m0.exp - Date.now() < 3700000 && m0.etag === '"t-12-100-555"', '11 max-age=0 kept an hour at least (never asked more often), its ETag kept', JSON.stringify(m0));
+        fs.writeFileSync(meta, JSON.stringify(Object.assign(m0, { exp: Date.now() - 1000 })));
+        r = await get(srv, '/ui/tiles/12/100/555.png');
+        const last = stub.seen[stub.seen.length - 1];
+        ok(r.status === 200 && r.buf.length === stub.png.length && last.url === '/12/100/555.png' && last.inm === '"t-12-100-555"' && JSON.parse(fs.readFileSync(meta, 'utf8')).exp > Date.now() + 3600000,
+            '11 ... expired: asked with If-None-Match, 304, the cached tile given and its time renewed', JSON.stringify(last));
+        // the cap: 12 000 bytes; each tile is 1 KiB and its .json: past the cap the oldest go to 80 %
+        for (let i = 0; i < 20; i++) await get(srv, '/ui/tiles/15/' + (1000 + i) + '/2000.png');
+        await new Promise((res) => setTimeout(res, 200));
+        const bytes = tileFiles(path.join(dir, 'tiles')).filter((f) => !/[\\/]tmp[\\/]/.test(f)).reduce((a, f) => a + fs.statSync(f).size, 0);
+        ok(bytes <= 12000 && bytes > 4000 && fs.existsSync(path.join(dir, 'tiles', '15', '1019', '2000.png')) && !fs.existsSync(path.join(dir, 'tiles', '15', '1000', '2000.png')),
+            '11 the cache never past its cap (12 000 bytes here): the least recently used went, the newest stayed', bytes);
+        // a 429: no more asking for an hour, the cache still answers
+        r = await get(srv, '/ui/tiles/14/777/1.png');
+        const n429 = stub.seen.length;
+        const a2 = await get(srv, '/ui/tiles/14/9/9.png'), b2 = await get(srv, '/ui/tiles/15/1019/2000.png');
+        ok(r.status === 503 && a2.status === 503 && stub.seen.length === n429 && b2.status === 200, '11 the provider\'s 429: 503, nothing asked for an hour, the cached tiles still given', [r.status, a2.status, b2.status, stub.seen.length - n429].join(' '));
+    } finally {
+        await srv.close();
+    }
+    const lines = LOGS.slice(logFrom);
+    const sum = lines.map((l) => { try { return JSON.parse(l); } catch (e) { return {}; } }).find((o) => o.ev === 'tiles');
+    ok(sum && sum.hits === 2 && sum.misses === 23 && sum.renewed === 1 && sum.fails >= 1 && typeof sum.files === 'number' && typeof sum.mb === 'number', '11 the log: one line of counts at the close', JSON.stringify(sum));
+    const leak = lines.filter((l) => /70123|45321|30000|\/ui\/tiles|"(z|x|y)":/.test(l));
+    ok(lines.some((l) => /"ev":"tiles_blocked".*"status":429/.test(l)) && !leak.length, '11 ... a 429 logged with its status only; never a tile\'s z, x or y in ' + lines.length + ' lines', leak[0]);
+    // RECV_TILES=off; bad settings
+    const off = await R.start({ env: RC.envFor(tmpDir(), { RECV_TILES: 'off' }), over: { tilesUrl: url }, sink: () => {} });
+    try {
+        const n = stub.seen.length;
+        let r = await get(off, '/ui/tiles/1/0/0.png');
+        const a = await get(off, '/ui/api/app');
+        ok(r.status === 404 && stub.seen.length === n && a.json && a.json.tiles === false, '11 RECV_TILES=off: no tile, nothing asked, /ui/api/app says so (the page draws the track alone)', r.status + ' ' + a.text.slice(0, 120));
+    } finally {
+        await off.close();
+    }
+    for (const [env, re] of [[{ RECV_TILES_URL: 'http://tile.example/{z}/{x}/{y}.png' }, /RECV_TILES_URL/], [{ RECV_TILES_URL: 'https://tile.example/tiles.png' }, /RECV_TILES_URL/], [{ RECV_TILES_CONTACT: 'not a contact' }, /RECV_TILES_CONTACT/], [{ RECV_TILES_MAX_MB: '5' }, /RECV_TILES_MAX_MB/]]) {
+        let err = null;
+        try { const x = await R.start({ env: RC.envFor(tmpDir(), env), sink: () => {} }); await x.close(); } catch (e) { err = e; }
+        ok(err && err.code === 'config' && re.test(err.message), '11 refused: ' + JSON.stringify(env), err && err.message);
+    }
+    stub.srv.close();
+}
 
 async function main() {
     const t0 = Date.now();
@@ -215,8 +323,10 @@ async function main() {
         const tt = tj && tj.track;
         ok(tt && Array.isArray(tt.pts) && tt.pts.length > 10 && tt.pts.every((p) => p.length === 4 && Number.isInteger(p[0]) && Number.isInteger(p[1]) && p[0] >= 0 && p[1] >= 0 && p[0] <= tt.w + 1 && p[1] <= tt.h + 1),
             '4 the track: whole metres from its south-west corner', tt && JSON.stringify(tt.pts.slice(0, 3)));
-        const noLink = JSON.stringify(Object.assign({}, tj, { track: Object.assign({}, tt, { osm: null }) }));
-        ok(!COORD.test(noLink) && /^https:\/\/www\.openstreetmap\.org\/\?mlat=48\.8/.test(String(tt && tt.osm)), '4 ... the coordinates only in the «на карте» link', (noLink.match(/.{20}48\.8.{20}/) || [''])[0]);
+        const noLink = JSON.stringify(Object.assign({}, tj, { track: Object.assign({}, tt, { osm: null, ll: null }) }));
+        ok(!COORD.test(noLink) && /^https:\/\/www\.openstreetmap\.org\/\?mlat=48\.8/.test(String(tt && tt.osm)), '4 ... the coordinates only in the map\'s points and the «на карте» link', (noLink.match(/.{20}48\.8.{20}/) || [''])[0]);
+        ok(tt && Array.isArray(tt.ll) && tt.ll.length === tt.pts.length && tt.ll.every((p) => p.length === 2 && Math.abs(p[0] - 48.8584) < 0.05 && Math.abs(p[1] - 2.2945) < 0.05),
+            '4 ... the map\'s points: latitude and longitude of the same points, 5 decimals', tt && JSON.stringify(tt.ll.slice(0, 2)));
         r = await get(srv, '/ui/api/thumbs?car=' + CAR + '&trips=' + T1 + ',' + T2);
         const th = r.json && r.json[T1];
         ok(r.status === 200 && th && Array.isArray(th.speed) && th.speed.length === 48 && th.speed.filter((x) => x !== null).length > 30 && Math.max(...th.speed) > 90 &&
@@ -316,8 +426,9 @@ async function main() {
         ok(rf && rf.charts.length === 2 && rf.charts[0].series.some((x) => x.key === 'rb_kmh') && rf.charts.every((c) => c.series.every((x) => rf.data[x.key] && (rf.data[x.key].v || rf.data[x.key].hi).length === 600)) &&
             rf.off === 0 && rf.cols === 600 && !('series' in rf) && !('carSeries' in rf), '9 ... the charts\' 600 columns (speed, G), not the summary\'s raw series', rf && JSON.stringify(rf.charts).slice(0, 200));
         const rt = rf && rf.track;
-        ok(rt && rt.pts.length > 100 && rt.pts.every((p) => Number.isInteger(p[0]) && Number.isInteger(p[1]) && p[0] >= 0 && p[1] >= 0) && !COORD.test(JSON.stringify(Object.assign({}, rf, { track: Object.assign({}, rt, { osm: null }) }))),
-            '9 ... its track in metres, no coordinate but the map link', rt && JSON.stringify(rt.pts.slice(0, 2)));
+        ok(rt && rt.pts.length > 100 && rt.pts.every((p) => Number.isInteger(p[0]) && Number.isInteger(p[1]) && p[0] >= 0 && p[1] >= 0) && rt.ll.length === rt.pts.length &&
+            !COORD.test(JSON.stringify(Object.assign({}, rf, { track: Object.assign({}, rt, { osm: null, ll: null }) }))),
+            '9 ... its track in metres and its map points, no coordinate elsewhere', rt && JSON.stringify(rt.pts.slice(0, 2)));
         ok(rf && rf.links.to === '/racebox/' + CAR + '/' + rbId + '.csv' && rf.links.vbo === '/racebox/' + CAR + '/' + rbId + '.vbo' && /\?src=1$/.test(rf.links.src), '9 ... the downloads are the old ones', rf && JSON.stringify(rf.links));
         r = await get(srv, rf.links.to);
         ok(r.status === 200 && /^text\/csv/.test(r.headers['content-type']), '9 ... and one of them answers', r.status);
@@ -352,6 +463,10 @@ async function main() {
             await srv2.close();
         }
     }
+
+
+    /* 11. the map's tiles, against a stub provider */
+    await checkTiles();
 
     /* 10. privacy */
     const coord = LOGS.filter((l) => COORD.test(l));

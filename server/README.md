@@ -94,6 +94,13 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 **Отключить ключ** (например, продали машину): «Машины и сопряжение» → «Отключить ключ».
 
+**Карта под треком** (с 0.33.2): поездки, файлы RaceBox и отметки «Камер» лежат на тёмной карте OpenStreetMap. Тайлы
+браузер берёт только у вашего сервера: сервер сам спрашивает tile.openstreetmap.org по правилам OSM (свой User-Agent
+с контактом — впишите в `.env` `RECV_TILES_CONTACT=ваш@почта`, Referer сайта, кэш по заголовкам OSM, не чаще раза
+в час для тайла) и хранит их в `data/tiles` (до 200 МБ). Так места ваших поездок не уходят к OSM с вашего телефона;
+сам сервер просит у OSM только тайлы, которых ещё нет в кэше. Подпись «© участники OpenStreetMap» на карте обязательна.
+Выключить — `RECV_TILES=off` (останется трек без подложки).
+
 **Вид страниц.** С 0.33.0 сайт показывает новый вид («Приборка»): поездки, рекорды, камеры, RaceBox, машины и Telegram
 на телефоне, планшете и ноутбуке. Адреса прежние. Прежний вид — ссылка «Прежний вид» внизу меню (или `?old=1` в адресе):
 сайт запомнит выбор, вернуться — «Новый вид» в шапке (`?old=0`). Если образ собран без страницы, сайт сам показывает
@@ -272,6 +279,10 @@ docker compose up -d --build
 | `RECV_CAMS` | `on` | `off`: the camera builder sleeps and makes no request at all, «Камеры» says so, the car gets 404 `none_yet`. Read by the receiver and the `cams` container |
 | `RECV_CAMS_OVERPASS` | (the built-in list) | your own Overpass mirrors, https only, comma-separated; usually not needed. Read by the `cams` container |
 | `RECV_REPORT_WAIT_H` | `6` | hours to wait for a trip's last segment before its report is made from what came (1-72) |
+| `RECV_TILES` | `on` | the map under the tracks: OpenStreetMap's tiles through the receiver and its cache (the browser never asks a tile server); `off`: no map, the track alone |
+| `RECV_TILES_CONTACT` | (the site's address) | an e-mail or https address in the tile requests' User-Agent, so the provider can reach you (its policy asks for one) |
+| `RECV_TILES_MAX_MB` | `200` | the tiles' cache on disk (`data/tiles`), MB (10-10000); past it the least recently used go |
+| `RECV_TILES_URL` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | another raster tile provider (https, with `{z}`, `{x}`, `{y}`); mind its terms and attribution |
 | `RECV_TG_TOKEN` | (empty) | the Telegram bot's token from @BotFather; empty: Telegram off. Read by the `tg` container only |
 | `RECV_TOKENS` | (none) | tests only: static keys `car:token,...` for curl; the car always pairs |
 | `RECV_MAX_BODY` | `1048576` | the largest upload |
@@ -316,8 +327,10 @@ Never a TLS-1.3-only ("modern") profile: the car's Node 8 has OpenSSL 1.0.2.
 - The page: Basic auth (put it behind HTTPS only), a strict Content-Security-Policy, nothing cached; its buttons are
   POSTs checked to come from the page itself (Sec-Fetch-Site / Origin). 20 wrong passwords from one address lock it
   out for 15 minutes. The new look (server/web) runs one script and one style sheet of its own, fonts bundled, nothing
-  from another site (its CSP: script, style, font and fetch from this site only); its data (`/ui/api/*`, GET only) never
-  carries a coordinate but the «на карте» link. The old pages (`?old=1`) have no script at all.
+  from another site (its CSP: script, style, font, image and fetch from this site only). Its data (`/ui/api/*`, GET
+  only) carries coordinates only in a track's map points and the «на карте» link (the list's pictures and the log never);
+  the map's tiles come through the receiver (`/ui/tiles/`, lib/tiles.js), so the browser never asks a tile server, and
+  the log never names a tile. The old pages (`?old=1`) have no script at all.
 - The car: a key made on the car, approved by you on /cars with a 6-digit code while you have opened pairing. The
   server stores only the key's SHA-256.
 - Ids from the car must match strict patterns, so a path never leaves `data/`; every value shown is escaped.

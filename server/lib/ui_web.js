@@ -8,11 +8,13 @@
  *                          cookie until ?old=0), and without dist/ the old pages are all there is. The downloads (.csv,
  *                          .gpx, .vbo, logs) and every POST stay the old pages' (receiver.js asks screen() first).
  *   /ui/assets/<file>      its built files (names carry a hash: cached for a year); /ui/<screen> -> /<screen>
+ *   /ui/tiles/<z>/<x>/<y>.png   the map under the tracks, through the receiver and its cache (lib/tiles.js): the
+ *                          browser never asks a tile server. RECV_TILES=off: none (the page draws the track alone).
  *   /ui/api/app            the frame: version, time zone, which modules there are, pairings waiting
  *   /ui/api/trips?p=N      the trips, newest first; disk use; the month; km per day for two weeks
  *   /ui/api/trip?car=&trip=[&more=1]   one trip: its numbers, the charts' columns, the G-G grid, the track (in metres
- *                          from its own corner: no latitude or longitude, only the first point for «на карте»), the
- *                          report, the RaceBox files that cover it
+ *                          from its own corner for the drawing without a map, and its points' latitude and longitude for
+ *                          the map: the owner's own data, for his own browser), the report, the RaceBox files that cover it
  *   /ui/api/thumbs?car=&trips=a,b   the list's little pictures: speed (48 points) and the track's shape (0..100, no coordinates)
  *   /ui/api/cars?m=        pairing and the cars' keys; m: the message after a button, as /cars?m=
  *   /ui/api/records        «Рекорды»;   /ui/api/tg?m=   «Telegram» (both from the reports module, lib/report_web.js)
@@ -31,6 +33,8 @@ const F = require('./format');
 const T = require('./trips');
 const S = require('./svg');
 const PG = require('./pages');
+const Config = require('./config');
+const { Tiles, OSM_URL } = require('./tiles');
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
     "connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -71,8 +75,9 @@ function columnOf(fold, key) {
 }
 
 /**
- * GPS points ([t, lat, lon, ., kmh], as trips.js and racebox.js keep them) as a track in metres from its south-west
- * corner: the shape, the speed and the time from t0, never where it was; osm: the first point, for «на карте» only.
+ * GPS points ([t, lat, lon, ., kmh], as trips.js and racebox.js keep them) as a track: pts in metres from its south-west
+ * corner (the shape, the speed, the time from t0: the drawing without a map), ll the same points' latitude and longitude
+ * (the map, through the receiver's own tiles), osm the first point for «на карте».
  */
 function metresTrack(pts, t0, src) {
     const tp = (pts || []).filter((p) => Array.isArray(p) && isNum(p[1]) && isNum(p[2]));
@@ -81,10 +86,13 @@ function metresTrack(pts, t0, src) {
     tp.forEach((p) => { la0 = Math.min(la0, p[1]); la1 = Math.max(la1, p[1]); lo0 = Math.min(lo0, p[2]); lo1 = Math.max(lo1, p[2]); });
     const kx = 111320 * Math.cos((la0 + la1) / 2 * Math.PI / 180), ky = 110540;
     const step = Math.max(1, Math.ceil(tp.length / TRACK_MAX));
+    const kept = tp.filter((p, i) => i % step === 0 || i === tp.length - 1);
     const a = tp[0];
     return {
         src: src || null, w: Math.round((lo1 - lo0) * kx), h: Math.round((la1 - la0) * ky),
-        pts: tp.filter((p, i) => i % step === 0 || i === tp.length - 1).map((p) => [Math.round((p[2] - lo0) * kx), Math.round((p[1] - la0) * ky), isNum(p[4]) ? Math.round(p[4]) : null, isNum(p[0]) ? p[0] - t0 : 0]),
+        pts: kept.map((p) => [Math.round((p[2] - lo0) * kx), Math.round((p[1] - la0) * ky), isNum(p[4]) ? Math.round(p[4]) : null, isNum(p[0]) ? p[0] - t0 : 0]),
+        // the same points' latitude and longitude, for the map under the track (5 decimals: about a metre)
+        ll: kept.map((p) => [Math.round(p[1] * 1e5) / 1e5, Math.round(p[2] * 1e5) / 1e5]),
         osm: 'https://www.openstreetmap.org/?mlat=' + a[1].toFixed(6) + '&mlon=' + a[2].toFixed(6) + '#map=15/' + a[1].toFixed(6) + '/' + a[2].toFixed(6)
     };
 }
@@ -98,8 +106,27 @@ function make(ctx) {
     const mod = (name) => (ctx.mods || []).find((m) => m.name === name) || null;
     const clock = T.tzClock(cfg.tz);
 
+    // the map's tiles (lib/tiles.js): on unless RECV_TILES=off; the provider OpenStreetMap unless RECV_TILES_URL
+    const tilesOn = String(env.RECV_TILES || 'on') !== 'off';
+    const tilesUrl = cfg.tilesUrl || String(env.RECV_TILES_URL || '') || OSM_URL;
+    if (!cfg.tilesUrl && !/^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[^\s]*\{z\}[^\s]*\{x\}[^\s]*\{y\}[^\s]*$/.test(tilesUrl)) {
+        throw Object.assign(new Error('RECV_TILES_URL: an https address with {z}, {x} and {y}, e.g. ' + OSM_URL), { code: 'config' });
+    }
+    const contact = String(env.RECV_TILES_CONTACT || '');
+    if (contact && !/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[^\s()]*)?|[^\s@()]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/.test(contact)) {
+        throw Object.assign(new Error('RECV_TILES_CONTACT: an https address or an e-mail address (the tile provider may write to it)'), { code: 'config' });
+    }
+    const site = cfg.domain ? 'https://' + cfg.domain + '/' : null;
+    const tiles = tilesOn ? new Tiles({
+        dir: path.join(path.resolve(cfg.data), 'tiles'), url: tilesUrl, log: ctx.log, now: cfg.now,
+        maxBytes: cfg.tilesMaxBytes || Config.int(env, 'RECV_TILES_MAX_MB', 200, 10, 10000) * 1048576,
+        // the policy: a User-Agent that names the app and how to reach its operator, the site's own Referer
+        ua: 'catrec-tiles/' + (ctx.version || '0') + (contact || site ? ' (+' + (contact || site) + ')' : ''), referer: site
+    }) : null;
+
     /* ---------------- the files ---------------- */
 
+    /** cache: true for a hashed asset (a year), a string for its own Cache-Control, else no-store. */
     function sendFile(res, file, cache) {
         return new Promise((resolve) => {
             const rs = fs.createReadStream(file);
@@ -109,7 +136,7 @@ function make(ctx) {
                 try { size = fs.fstatSync(rs.fd).size; } catch (e) { /* unknown */ }
                 const h = { 'content-type': path.extname(file) === '.html' ? 'text/html; charset=utf-8' : TYPES[path.extname(file)] || 'application/octet-stream', 'content-security-policy': CSP, 'x-content-type-options': 'nosniff' };
                 if (size !== null) h['content-length'] = String(size);
-                if (cache) h['cache-control'] = 'private, max-age=31536000, immutable';
+                if (cache) h['cache-control'] = typeof cache === 'string' ? cache : 'private, max-age=31536000, immutable';
                 res.writeHead(200, H.headers(h));
                 rs.pipe(res);
             });
@@ -151,6 +178,7 @@ function make(ctx) {
         json(res, {
             version: ctx.version || null, tz: cfg.tz, built: built(),
             modules: { cams: !!(mod('cams') && mod('cams').data), reports: !!mod('reports'), racebox: !!mod('racebox') },
+            tiles: !!tiles,
             pending: keys.pendingList().length, pairOpen: keys.windowLeft() > 0
         });
     }
@@ -424,9 +452,18 @@ function make(ctx) {
         '/ui/api/racebox/file': raceboxFile
     };
 
+    async function tile(req, res, z, x, y) {
+        if (!tiles) return ctx.ui.notFound(res);
+        const r = await tiles.get(z, x, y);
+        if (r.status !== 200) return H.sendHtml(res, r.status, ctx.ui.page('Карта', '<h1>Карта недоступна</h1>'));
+        return sendFile(res, r.file, 'private, max-age=86400');
+    }
+
     function page(p) {
         if (p.indexOf('/ui') !== 0) return null;
         if (API[p]) return API[p];
+        const tm = /^\/ui\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/.exec(p);
+        if (tm) return (req, res) => tile(req, res, Number(tm[1]), Number(tm[2]), Number(tm[3]));
         let m = /^\/ui\/assets\/([^/]+)$/.exec(p);
         if (m) return (req, res) => asset(req, res, m[1], 'assets');
         m = /^\/ui\/([^/]+\.(svg|png|ico|webmanifest|txt))$/.exec(p);
@@ -436,7 +473,11 @@ function make(ctx) {
         return null;
     }
 
-    return { name: 'ui', api: {}, page, nav: [] };
+    return {
+        name: 'ui', api: {}, page, nav: [],
+        async start() { if (tiles) await tiles.start(); },
+        async close() { if (tiles) tiles.close(); }
+    };
 }
 
 module.exports = { make, CSP };

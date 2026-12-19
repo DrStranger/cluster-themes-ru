@@ -7,6 +7,7 @@ export type AppInfo = {
   modules: { cams: boolean; reports: boolean; racebox: boolean };
   pending: number;
   pairOpen: boolean;
+  tiles: boolean;
 };
 
 export type Max = { speed: number | null; rpm: number | null; boost: number | null; oil: number | null; coolant: number | null; gearbox: number | null };
@@ -103,7 +104,8 @@ export type Track = {
   w: number;
   h: number;
   pts: [number, number, number | null, number][];
-  bands: [number | null, string][];
+  ll: [number, number][];
+  bands?: [number | null, string][];
   osm: string;
 };
 

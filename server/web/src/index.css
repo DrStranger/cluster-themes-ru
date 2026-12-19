@@ -10,6 +10,7 @@
 @import "@fontsource/pt-sans-narrow/latin-700.css";
 @import "@fontsource/pt-mono/cyrillic-400.css";
 @import "@fontsource/pt-mono/latin-400.css";
+@import "leaflet/dist/leaflet.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -175,6 +176,57 @@
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* the map (components/track-map.tsx): OpenStreetMap's tiles turned dark, Leaflet's chrome in the panel's colours */
+.cc-map.leaflet-container {
+  background: #0b0c0e;
+  font-family: var(--font-sans);
+}
+.cc-tiles {
+  filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.82) saturate(0.25);
+}
+.cc-map .leaflet-control-attribution {
+  background: rgb(11 12 14 / 0.82);
+  color: var(--muted-foreground);
+  font-size: 10px;
+}
+.cc-map .leaflet-control-attribution a {
+  color: #c9ccd1;
+}
+.cc-map .leaflet-bar {
+  border: 1px solid var(--input);
+  border-radius: 2px;
+  box-shadow: none;
+}
+.cc-map .leaflet-bar a {
+  background: #121417;
+  color: #e8eaed;
+  border-bottom-color: var(--input);
+}
+.cc-map .leaflet-bar a:hover {
+  background: #1d2024;
+}
+.cc-map .leaflet-tooltip {
+  background: #121417;
+  color: #e8eaed;
+  border: 1px solid var(--input);
+  border-radius: 2px;
+  box-shadow: none;
+}
+.cc-map .leaflet-tooltip::before {
+  display: none;
+}
+.cc-map .leaflet-control-scale-line {
+  background: rgb(11 12 14 / 0.7);
+  border-color: #c9ccd1;
+  color: #c9ccd1;
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.cc-end {
+  background: var(--primary);
+  border: 2px solid #0b0c0e;
 }
 
 .pb-safe {

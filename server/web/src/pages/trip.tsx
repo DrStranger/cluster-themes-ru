@@ -13,6 +13,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Legend, TimeChart, type Axis } from './trip-charts';
 import { GgPicture, TrackLegend, TrackPicture } from './trip-pictures';
 import { RbDownloads, qClass } from './racebox';
+import { TrackMap } from '@/components/track-map';
 
 function Report({ d }: { d: Trip }) {
   const r = d.report;
@@ -256,7 +257,7 @@ export default function TripPage() {
           {d.track && (
             <div>
               <div className="label mb-4">Трек · {d.track.src === 'pos' ? 'по навигации машины' : 'по GNSS'}</div>
-              <TrackPicture track={d.track} className="h-auto max-h-[440px] w-full" />
+              <TrackMap track={d.track} fallback={<TrackPicture track={d.track} className="h-auto max-h-[440px] w-full" />} />
               <div className="mt-4">
                 <TrackLegend />
               </div>

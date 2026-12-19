@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Legend, TimeChart, type Axis } from './trip-charts';
 import { TrackLegend, TrackPicture } from './trip-pictures';
 import { RbDownloads, qClass } from './racebox';
+import { TrackMap } from '@/components/track-map';
 
 export default function RaceboxFilePage() {
   const { car = '', id = '' } = useParams();
@@ -169,7 +170,7 @@ export default function RaceboxFilePage() {
 
       {d.track && (
         <Section title="Трек RaceBox">
-          <TrackPicture track={d.track} className="h-auto max-h-[440px] w-full" />
+          <TrackMap track={d.track} fallback={<TrackPicture track={d.track} className="h-auto max-h-[440px] w-full" />} />
           <div className="mt-4">
             <TrackLegend />
           </div>

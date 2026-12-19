@@ -7,6 +7,7 @@ import { num } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { Failed, Loading, Note, PageHeader, Section } from '@/components/common';
 import { Button } from '@/components/ui/button';
+import { PointsMap, type MapPoint } from '@/components/track-map';
 
 type Mark = Cams['marks'][number];
 type Country = Cams['countries'][number];
@@ -419,6 +420,27 @@ export default function CamsPage() {
 
       <Section title="Отметки из машины" sub="Водитель нажимает кнопку, проехав камеру; место уже сдвинуто назад по ходу на 2 секунды.">
         <div id="mark">{here('marks')}</div>
+        {(d.marks.length > 0 || d.manual.length > 0 || d.hidden.length > 0) && (
+          <div className="mb-6">
+            <PointsMap
+              points={([] as MapPoint[])
+                .concat(d.marks.map((x) => ({ lat: x.lat, lon: x.lon, kind: 'mark' as const, label: x.when + ' · ' + x.kindRu })))
+                .concat(d.manual.map((x) => ({ lat: x.lat, lon: x.lon, kind: 'own' as const, label: x.typeRu + (x.maxspeed ? ' ' + x.maxspeed + ' км/ч' : '') + (x.note ? ' · ' + x.note : '') })))
+                .concat(d.hidden.map((x) => ({ lat: x.lat, lon: x.lon, kind: 'hidden' as const, label: 'скрыта: ' + x.typeRu })))}
+            />
+            <div className="text-faint mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block size-2.5 rounded-full bg-[#f0a830]" /> отметки из машины
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block size-2.5 rounded-full bg-[#e8eaed]" /> свои записи
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block size-2.5 rounded-full bg-[#5d636b]" /> скрытые
+              </span>
+            </div>
+          </div>
+        )}
         {!d.marks.length ? (
           <p className="text-muted-foreground text-sm">Отметок нет. Машина пришлёт их, когда водитель нажмёт кнопку.</p>
         ) : (

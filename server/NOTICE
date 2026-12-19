@@ -9,6 +9,12 @@ licence (10), and merges it into a base kept on your own server (data/cams). Non
 base and the packs made from it are for your own car only: do not publish them. Every pack carries the attribution
 of the sources it holds (its "attr" and "lic" fields), and the page «Камеры» lists them with their licences.
 
+The map under the tracks: tiles from tile.openstreetmap.org, fetched by the receiver under the OpenStreetMap
+Foundation's tile usage policy (https://operations.osmfoundation.org/policies/tiles/) and kept in data/tiles on your
+own server (lib/tiles.js); none is in the repository or the image. © OpenStreetMap contributors (data: ODbL 1.0,
+https://www.openstreetmap.org/copyright); the page shows this on every map. The map is drawn with Leaflet
+(BSD-2-Clause, © Volodymyr Agafonkin and contributors).
+
 The web page (server/web, built into the image as server/web/dist) bundles, unchanged: React and React DOM, React
 Router, Recharts, Radix UI, lucide-react, class-variance-authority, clsx, tailwind-merge (MIT; lucide-react ISC), the
 shadcn/ui components it copies (MIT) and Tailwind CSS (MIT); the fonts PT Sans, PT Sans Narrow and PT Mono by ParaType

@@ -4,6 +4,18 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 19 2026
 
+- **Receiver 0.33.2: a map under every track.** A trip's track, a RaceBox file's and the «Камеры» marks (the car's,
+  the owner's records, the hidden cameras) lie on a dark OpenStreetMap map that pans and zooms (fingers or mouse; the
+  wheel zooms once the map is clicked), fitted to the track on open, with its start, its end and the speed's tones as
+  before. The browser takes the tiles only from the receiver (`/ui/tiles/`): the receiver asks tile.openstreetmap.org
+  in its place under the OSM Foundation's tile usage policy (a User-Agent `catrec-tiles/<version>` with a contact,
+  `RECV_TILES_CONTACT`, else the site's address; the site's Referer; the provider's cache headers honoured, 7 days
+  when none and never more often than hourly; an expired tile asked with `If-None-Match`; nothing fetched ahead; two
+  requests at a time; a 403/418/429 stops the asking for an hour) and keeps them in `data/tiles`, at most
+  `RECV_TILES_MAX_MB` (200), the least recently used going first. «© участники OpenStreetMap» shows on every map. The
+  log counts tiles but never names one. When no tile comes (the provider down, `RECV_TILES=off`) the page draws the
+  track alone, as in 0.33.0. Server side only (`server/`, `tools/`).
+
 - **Receiver 0.33.1: a country in tiles taken whole or not at all, and the 12 h retry for the countries that never
   came.** Fixes from the review of 0.32.0's Overpass changes; server side only (`server/`, `tools/`).
   - A tile answered without a camera by a mirror that gave none of the job's cameras is asked once more of another

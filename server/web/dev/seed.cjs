@@ -297,6 +297,8 @@ async function main() {
     };
     // the page this checkout built (npm run build): the receiver serves it on the old pages' paths
     env.RECV_WEB_DIR = process.env.RECV_WEB_DIR || path.join(__dirname, '..', 'dist');
+    // the map's tiles (lib/tiles.js): RECV_TILES=off, another provider, a contact for its User-Agent, the cache's size
+    for (const k of ['RECV_TILES', 'RECV_TILES_URL', 'RECV_TILES_CONTACT', 'RECV_TILES_MAX_MB']) if (process.env[k]) env[k] = process.env[k];
     const srv = await R.start({ env, sink: (line) => { if (/"lvl":"(warn|error)"/.test(line)) process.stderr.write(line + '\n'); } });
     if (!seeded) {
         let n = 0;
