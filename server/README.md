@@ -18,6 +18,8 @@ records.
   page «RaceBox»: a RaceBox session lined up with the car's trip, `RACEBOX.md`) are modules it loads by itself.
 - `cams/`: the camera builder (`CAMS.md`); `../shared/cams_pack.js` is the pack format the car will read.
 - `tg/`: the Telegram bridge (`REPORTS.md`).
+- `replay/`: the trips on the server through the car's camera matcher, run by hand in a one-off container («Прогон
+  поездок» below, `CAMS.md` «Replay»); not in the image, it runs from the repo checkout.
 - `API.md`: what the car and the server say to each other.
 - `compose.yaml` + `Caddyfile`: the server with Caddy in front, which gets a Let's Encrypt certificate by itself.
 - `compose.proxy.yaml`: the same without Caddy, the receiver on 127.0.0.1:8080, for a host that already runs a proxy.
@@ -26,8 +28,8 @@ records.
   `shared/runs.js` and `shared/cams_pack.js` only, so the image never holds `.env`, `data/` or the docs, whichever
   builder runs.
 - `NOTICE`: the licences of the camera data and whose it is.
-- Tests: `node tools/receiver_check.js`, `node tools/cams_check.js` and `node tools/report_check.js` from the repo root
-  (Node 20 or later, offline).
+- Tests: `node tools/receiver_check.js`, `node tools/cams_check.js`, `node tools/report_check.js` and
+  `node tools/replay_check.js` from the repo root (Node 20 or later, offline).
 
 ## Быстрый старт
 
@@ -213,6 +215,31 @@ docker compose up -d --build
 
 **Настройки в `.env`:** `RECV_CAMS=off` выключает камеры целиком (сборщик не ходит в сеть, машина получает «пакетов
 нет»). `RECV_CAMS_OVERPASS` — свои зеркала Overpass через запятую (только https), обычно не нужно.
+
+## Прогон поездок
+
+Сервер может прогнать уже записанные поездки через тот же алгоритм камер, что в машине, и посчитать, сколько
+предупреждений было по делу, сколько лишних, сколько поздних и сколько камер машина пропустила; ещё — насколько курс
+машины расходится с её движением и есть ли координаты в тоннелях. Нужно для настройки камер, на страницах ничего не
+меняется. Поездки и купленные камеры с сервера не уходят: наружу выходят только итоговые числа (без мест, времени,
+номеров поездок и камер).
+
+Прогон идёт в отдельном одноразовом контейнере из образа приёмника: репозиторий и `data` только на чтение, без сети,
+под пользователем 1000 (владелец файлов). Живой приёмник не трогается. Сначала обновите сервер («Обновление»), потом
+(`сервер` — ваш):
+```
+ssh root@сервер 'cd /root/dash/server && IMG=$(docker compose images -q receiver | head -1) &&
+  docker run --rm --pull never --network none --read-only --memory 512m --cpus 1 --cap-drop ALL \
+    --security-opt no-new-privileges --user 1000:1000 -v /root/dash:/src:ro -v /root/dash/server/data:/data:ro \
+    -w /src "$IMG" node server/replay/main.js --data /data --variants base' > s2a.json
+```
+Без `-t`: иначе в файл попадут служебные строки. В `s2a.json` одна строка JSON; в окне — короткая строка с числом
+поездок и сегментов. Дополнительно: `--since 2026-12-01` и `--until 2026-12-31` (поездки, начатые в эти дни по UTC),
+`--set balkans` (другой пакет камер), `--car car-xxxxxx` (одна машина). `--variants base,c1` сравнит сегодняшний
+алгоритм с фильтром по маршруту. Для него репозиторий на сервере должен быть обновлён до версии с Cat Clusters 0.36
+(иначе ответ `no_route_gate` и код 2; версия приложения в машине здесь ни при чём). Маршрут есть только в поездках,
+записанных машиной с 0.36 (тогда в `s2a.json` `turns.samples` больше нуля); на более старых поездках c1 совпадает с
+base. Ошибка — код 1 и строка `replay: error …` (например, `no_pack`, если сборщик камер ещё не сделал пакет).
 
 ## Отчёты о поездках и Telegram
 

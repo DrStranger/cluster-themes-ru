@@ -56,8 +56,12 @@ const COUNTRIES = JSON.parse(fs.readFileSync(path.join(ROOT, 'server', 'cams', '
 const BASE_FILE = B.OUT_FILE;
 const MANIFEST = B.MANIFEST_FILE;
 
-/** The contract's numbers (CONTRACT-CAMS §1.5, §D.2) for the OpenStreetMap answers of 2026-12-16T21:21:18Z. */
-const ACCEPT = { osmBase: '2026-12-16T21:21:18Z', rows: 3372, bytes: 129562, sha256: 'e73c8d37ec3d6d2595c3297076b3aa3c0441e6f762e2e1c729564e1955248ce6',
+/**
+ * The contract's numbers (CONTRACT-CAMS §1.5, §D.2) for the OpenStreetMap answers of 2026-12-16T21:21:18Z; bytes and
+ * sha256 since Receiver 0.33's section heading (server/cams/publish.js packBearing: 27 of the 30 sections that are no
+ * toll corridor's carry the bearing of their first 300 m; was 129 562 B, e73c8d37...).
+ */
+const ACCEPT = { osmBase: '2026-12-16T21:21:18Z', rows: 3372, bytes: 129561, sha256: 'cc60e2bdb18b145f206880eba2aba87ee89c46f316c0a87605a3080babda4208',
     perCc: { RS: 567, HR: 1056, HU: 562, GR: 424, RO: 367, SI: 277, BG: 82, AL: 24, ME: 13, XK: 0 }, sections: 132, unofficial: 102, fixtures: 512218 };
 const BASE_CC = ['RS', 'HR', 'ME', 'AL', 'XK', 'SI', 'BG', 'RO', 'GR', 'HU'];
 const ATTR = '© OpenStreetMap contributors, ODbL; пункты оплаты — OpenStreetMap (ODbL); участки — по сообщениям прессы, неофициально';
@@ -174,7 +178,7 @@ function checkBuild() {
     if (d.meta.built === ACCEPT.osmBase) {
         const perOk = Object.keys(ACCEPT.perCc).every((cc) => (per[cc] || 0) === ACCEPT.perCc[cc]);
         ok(d.n === ACCEPT.rows && file.length === ACCEPT.bytes && sha256(file) === ACCEPT.sha256 && perOk && secs.length === ACCEPT.sections && unoff === ACCEPT.unofficial,
-            '2 the data of 16.12.2026 as the contract has it: 3 372 rows (RS 567, HR 1 056, HU 562, GR 424, RO 367, SI 277, BG 82, AL 24, ME 13), 129 562 B, sha256 e73c8d37..., 132 sections (102 unofficial)',
+            '2 the data of 16.12.2026 as the contract has it: 3 372 rows (RS 567, HR 1 056, HU 562, GR 424, RO 367, SI 277, BG 82, AL 24, ME 13), 129 561 B, sha256 cc60e2bd..., 132 sections (102 unofficial)',
             J([d.n, file.length, sha256(file).slice(0, 12), per, secs.length, unoff]));
     } else info('2 not the data of 16.12.2026 (' + d.meta.built + '): the contract\'s numbers not compared');
     const known = (cc) => { let n = 0, k = 0; for (let i = 0; i < d.n; i++) if (d.cc[i] === cc && d.type[i] !== 'average_section') { n++; if (d.brg[i] >= 0 || d.bi[i]) k++; } return n ? Math.round(100 * k / n) + ' %' : '-'; };

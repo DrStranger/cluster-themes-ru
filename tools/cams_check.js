@@ -50,6 +50,9 @@
  *      read within minutes (between tries and jobs, a listing while a request waits, not beside a country's tiles; B15,
  *      B16, B18, B19), the packs' lines after a restart (B17), the pack under node:8.16.2-alpine (G), the docs and
  *      README's install command (D).
+ *  16. A section's heading at its start (S1, Receiver 0.33): the pack bearing of a bent section is that of its first
+ *      300 m (start -> end kept for 2-point, corridor, reversed and off-end lines); the car over it (cams_store +
+ *      cams_match at 60 km/h) takes it at its start and not when crossing it; with today's start -> end it does neither.
  * Node 20 or later. Data in temporary folders, removed at the end. About a minute.
  */
 const fs = require('fs');
@@ -3722,6 +3725,91 @@ async function childFiles(d) {
     process.stdout.write(JSON.stringify({ rows, outside: r.stats.outside, ms: Date.now() - t0, base, peak, err: r.err }) + '\n');
 }
 
+/* ======================= 16. a section's heading at its start (S1) ======================= */
+
+/**
+ * S1 (Receiver 0.33): a section with a line of its own carries in the pack the bearing of its first 300 m, since the
+ * car uses a section's bearing only to take its start. Synthetic places around 10.0 N 10.0 E only.
+ */
+function checkSectionHeading() {
+    const O = [10.0, 10.0];
+    const pt = (n, e) => { const p = G.dest(O[0], O[1], 0, n); const q = G.dest(p[0], p[1], 90, e); return [G.r6(q[0]), G.r6(q[1])]; };
+    // 300 m north, then 2 km east: start -> end is about 81 degrees, the road at the start goes north
+    const bentLine = [pt(0, 0), pt(150, 0), pt(300, 0), pt(300, 500), pt(300, 1000), pt(300, 1500), pt(300, 2000)];
+    const secRec = (ref, line, extra) => {
+        const r = U.section(U.rec('osm', ref, line[0][0], line[0][1], 'RS', TODAY, 0.8), line);
+        r.maxspeed = 60;
+        r.src = [{ source: 'osm', id: r.id }];
+        if (extra) Object.assign(r.section, extra);
+        return r;
+    };
+    const crow = { mode: 'warn', mobile: true };
+    const bent = secRec('s1', bentLine);
+    const se = Math.round(G.bearing(O[0], O[1], bentLine[6][0], bentLine[6][1]));
+    const row = (r) => PUB.rows([r], crow, NOW0)[0];
+    const b1 = row(bent);
+    ok(Math.abs(se - 81) <= 1 && Math.abs(((b1.bearing + 180) % 360) - 180) <= 1 && bent.bearing === se && b1.section === bent.section,
+        '16 S1a a section 300 m north then 2 km east (start -> end ' + se + ' deg): pack bearing 0 (its first 300 m); the record keeps start -> end (merge matches by it)',
+        JSON.stringify([se, b1.bearing, bent.bearing]));
+    const two = secRec('s2', [pt(0, 0), pt(300, 2000)]);
+    const corr = secRec('s3', bentLine, { corridor: 'A1-N:f', unofficial: true, ord: 1 });
+    const rev = secRec('s4', bentLine.slice().reverse());
+    rev.lat = bentLine[0][0]; rev.lon = bentLine[0][1];             // the start where the line ends: the line is reversed
+    rev.section.end_lat = bentLine[6][0]; rev.section.end_lon = bentLine[6][1];
+    rev.bearing = G.norm(G.bearing(rev.lat, rev.lon, rev.section.end_lat, rev.section.end_lon));
+    const far = secRec('s5', bentLine);
+    far.section.end_lat = pt(400, 2000)[0];                          // the line's last point 100 m off the section's end
+    const short = secRec('s6', [pt(0, 0), pt(100, 0), pt(100, 100)]);
+    const mob = Object.assign(U.rec('osm', 'n6', O[0], O[1], 'RS', TODAY, 0.8), { bearing: 81, type: 'fixed' });
+    ok(row(two).bearing === two.bearing && row(corr).bearing === corr.bearing && row(rev).bearing === rev.bearing && Math.abs(rev.bearing - se) <= 1 &&
+        row(far).bearing === far.bearing && row(mob).bearing === 81,
+        '16 S1a start -> end kept: a 2-point section, a toll corridor\'s, a reversed line, a line not ending at the section\'s end, a camera point',
+        JSON.stringify([row(two).bearing, row(corr).bearing, row(rev).bearing, row(far).bearing, row(mob).bearing]));
+    ok(row(short).bearing === 45, '16 S1a a line shorter than 300 m: the bearing to its last point (100 m north, 100 m east: 45)', row(short).bearing);
+    // the car takes a section only by its start: the pack through cams_store and cams_match, a drive at 60 km/h
+    const storeOf = (rowList) => {
+        const obj = P.encode(rowList, { set: 'europe', serial: 1, built: '2026-12-19T00:00:00.000Z', attr: 'syn', lic: [['osm', 'ODbL-1.0', 'syn']], cc: { RS: ['warn', 0] } });
+        return STORE.fromObject(JSON.parse(JSON.stringify(obj))).store;
+    };
+    const path0 = [pt(-1000, 0)].concat(bentLine, [pt(300, 2300)]);
+    const crossPath = [pt(0, -1000), pt(0, 1000)];
+    const drive = (st, pts) => {
+        const mt = new MATCH({ store: st, mode: () => 'warn', mobileOk: () => true, lht: () => false });
+        const segs = [];
+        let tot = 0;
+        for (let i = 1; i < pts.length; i++) { const d = G.dist(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]); segs.push({ a: pts[i - 1], b: pts[i], s0: tot, d }); tot += d; }
+        const at = (x) => {
+            const g = segs.find((q) => x <= q.s0 + q.d) || segs[segs.length - 1];
+            const h = G.bearing(g.a[0], g.a[1], g.b[0], g.b[1]);
+            const p = G.dest(g.a[0], g.a[1], h, Math.min(g.d, x - g.s0));
+            return { lat: p[0], lon: p[1], h };
+        };
+        const kmh = 60;
+        let t = 1000, x = 0, nextFix = t, nextTick = t;
+        while (x < tot) {
+            mt.speed(kmh, t);
+            if (t >= nextFix) { nextFix += 1000; const q = at(x); mt.fix({ t, lat: q.lat, lon: q.lon, hdg: q.h, hdgSrc: 'nav' }); }
+            if (t >= nextTick) { nextTick += 200; if (mt.busy(t)) mt.tick(t); }
+            x += kmh / 3.6 * 0.1;
+            t += 100;
+        }
+        return mt.events.map((e) => (e.e === 'acquire' ? 'acquire:' + e.kind : e.e));
+    };
+    const st1 = storeOf([b1]), st0 = storeOf([Object.assign({}, b1, { bearing: bent.bearing })]);
+    const ev = st1 ? drive(st1, path0) : [];
+    const acq = ev.filter((e) => e.indexOf('acquire') === 0);
+    ok(acq.length === 1 && acq[0] === 'acquire:section' && ev.indexOf('sec-in') > ev.indexOf('acquire:section') && ev.indexOf('sec-done') > ev.indexOf('sec-in') &&
+        !ev.some((e) => /^(lost|parallel|sec-left|sec-noend|lost-nofix)/.test(e)),
+        '16 S1b the car (cams_store + cams_match) along the bent section at 60 km/h: one acquire of the section on the approach, sec-in at the start, no lost / sec-left / sec-noend while the heading turns to 90, sec-done at the end',
+        ev.join(' '));
+    const evX = st1 ? drive(st1, crossPath) : [];
+    ok(st1 && !evX.some((e) => e.indexOf('acquire') === 0), '16 S1b a car crossing the start heading 90: no acquire', evX.join(' '));
+    // what S1 fixes (its revert fails S1b): the start -> end bearing of today
+    const ev0 = st0 ? drive(st0, path0) : [], evX0 = st0 ? drive(st0, crossPath) : [];
+    ok(st0 && !ev0.some((e) => e.indexOf('acquire') === 0) && evX0.some((e) => e.indexOf('acquire') === 0),
+        '16 S1c with the start -> end bearing (Receiver 0.32): the drive along the section never takes it, the car crossing its start does (S1\'s revert fails S1b)', ev0.join(' ') + ' | ' + evX0.join(' '));
+}
+
 /* ======================= 13. privacy ======================= */
 
 function checkPrivacy(dirs) {
@@ -3768,6 +3856,7 @@ async function main() {
         await checkOverpassTails();
         await checkOverpassReview();
         await checkPublish();
+        checkSectionHeading();
         await checkDayChecks();
         await checkApi();
         await checkPage();

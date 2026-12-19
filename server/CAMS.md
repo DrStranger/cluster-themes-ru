@@ -411,6 +411,16 @@ when `europe` grows past 1.5 MiB of gzip or 200 000 rows (the car's cap is 2 MiB
 and /cams then says that the set was not updated: status.json `pack_over`, the set's bytes and rows).
 Attribution: OpenStreetMap first, then the file sources, then the rest.
 
+A section's heading at its start (Receiver 0.33, `publish.packBearing`): the car uses a section's `brg` only to take
+its start (the angle between its heading and `brg` there: at most 45 degrees), so a section whose road bends soon after
+the start (300 m north, then 2 km east: start -> end about 81 degrees) was never taken, and a car crossing its start
+on the cross street was. A section with a line of 3 or more points whose first point lies within 30 m of its start and
+whose last within 30 m of its end, and no toll corridor (`rs_toll`), carries in the pack the bearing from the start to
+the point 300 m along its line (its last point when the line is shorter). Every other row, a 2-point line, a corridor's
+section and a line the other way round keep start -> end; the base record keeps start -> end too (merge matches
+sections by it). The pack format is unchanged. The built-in base (`tools/cams_base.js build`): 27 of its 30 sections
+that are no corridor's change their `brg`, none by more than 45 degrees (31 at most).
+
 Format v1, one JSON object, gzip level 9:
 ```
 { v: 1, set, serial, built, attr, lic: [[source, licence, attribution]], cc: { RS: ['warn', flags] } (bit 0: no mobile zones),
@@ -451,6 +461,71 @@ gives 29 + 12 + 5 + 5 = 51 sections per direction against the press's 31 points 
 taken, so the car (0.33) can chain sections of one corridor by `ord` to whatever stretch the ticket really covers. A
 plaza missing from OSM -> its pairs skipped, a warning on /cams.
 
+## Replay (`server/replay/`, Receiver 0.33)
+
+The trips already on the server through the car's own matcher (S2a; with the car's recorded turns from Cat Clusters
+0.36 on, the route gate too: S2), so that tolerances and floors come from real drives and not from a simulation. It
+runs on the server, never in the live receiver (its 256 MiB): a one-off container of the receiver's image, the repo
+checkout and the data mounted read-only, no network, uid 1000 (README «Прогон поездок»). The owner's GPS tracks and
+the bought camera rows never leave the server; what comes out is aggregates only.
+
+```
+node server/replay/main.js --data /data [--set europe] [--variants base[,c1]] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--car <id>]
+```
+
+- `main.js`: the arguments (bad ones: exit 2), the pack (`cams/out/packs/current.json`: `--set`, else europe, else
+  balkans, else the first; read with `shared/cams_store.js` and the car's cap of 250 000 rows, a pack the car would
+  refuse is exit 1), the trips (`cars/<car>/trips/<trip>/seg/<seq>.csv.gz` by `shared/rec_format.js`, the first
+  version of each seq, one segment in memory at a time; a trip's day for `--since` / `--until` from its id, else its
+  first segment's clock). `c1` needs `setRoute` in `shared/cams_match.js` and `routeOf` in `shared/nav.js` of the
+  checkout it runs from (Cat Clusters 0.36 in the repo; the app's version in the car plays no part), else exit 2 with
+  `no_route_gate`; trips recorded before 0.36 carry no route, and on them c1 equals base. Writes nothing; stdout one JSON line, stderr counts or an error code only.
+- `replay.js`, as the car does it (`shared/cams.js` with `shared/position.js`): the fixes come from the car's own
+  `position.js`, fed the rows' fresh values (Positioning's lat / lon / heading -> nav; GPSData's coordinates with the
+  quality of `gps_fix` / `gps_dr` -> gnss; Vehicle2's speed for its headings); one matcher per variant, `speed()` on
+  every speed sample, `fix()` on every chosen fix, `tick()` every 200 ms while `busy()`, the pack's modes, every kind
+  on, the lead 'auto'; a new boot or trip is a new car. An error inside a fix or an event (where `position.js` would
+  swallow it) stops the run: exit 1, `internal`.
+- `route.js`, the recorder's turn columns (`turn` ... `turn2_gap_m`, `yaw_dps`, `indicator`) found by their names in
+  the segment's own header (never by `rec_format.js`'s list: it reads them before and after the receiver's copy of
+  that file knows them). Only on rows whose `turn` fresh bit is set: an empty `turn` cell is no data, `none` is no
+  manoeuvre, else the route object the car's matcher took (`kind`, `str`, `m`, `exact`, `step`, `age`, `exitDeg`,
+  `angle`, `side`, `state`, `src`, `next`); `c1` gets it before each fix with its age grown by mono_ms since the sample.
+  Nothing is gated on `yaw_dps` or `indicator`; they are read for later rules only. `turn_m` and `turn_m_exact` are
+  the metres the matcher took (that keeps c1 the car's own gate): while the car's `nav.js` leaves woc's own metres out
+  (`WOC_OWN_M` off in Cat Clusters 0.36), they are the shown text's, `turns.exact` stays 0 and `t_err` has
+  `<src>|parsed` keys only. The T error of woc's exact metres needs a recorder column of its own (a later step).
+
+The truth, without labels: a point or a section's start is passed where two fixes at most 10 s and 300 m apart cross
+it (its along on their course turns from + to -) within 20 m sideways, the heading within 45 degrees of its `brg`
+(either way when both ways, any when it has none); zones, mobile spots, a toll ticket's sections and rows of a country
+not warned of are never passed. A capture is true when its row is passed within 120 s after the acquire, else false;
+late: true with a lead (along / speed at the acquire) under 5 s; a miss: a pass with no capture of that row in the 120 s
+before. What that proxy gets wrong: a camera 20 to 30 m to the side that the car takes and passes is false (it may be
+the parallel road's, or the far side of a wide road); a camera without a direction on the other side of the road is
+a miss (the car warns of those on its own side only); a pass hidden in a tunnel longer than 10 s is not seen, so its
+capture is false. Compare variants on the same trips, not the numbers with the simulation's.
+
+The output (`v` 1; aggregates only: no id, time, coordinate, camera or row; numbers with 2 decimals at most):
+```
+{ v, matcher (12 hex of sha256(shared/cams_match.js)), set, pack: { serial, rows }, trips, segments, bad_segments,
+  hours (recorded), km (by the speed), fixes: { nav, gnss } (chosen),
+  heading: { pairs, p50, p90, p99 }        nav's heading against the course between nav fixes 15 m and more apart at
+                                           10 km/h and more (turns included: they are the p99)
+  tunnels: { spans, seconds, nav_hz, nav_gap_max_s, gnss_hz, map_status: { <code>: n } }
+                                           spans of 5 s and more at 20 km/h and more without a 2d / 3d GPS fix
+                                           (once GPSData spoke in that boot)
+  variants: { base: V, c1: V },
+  turns: { samples, by: { <kind>|<src>: n }, exact, steps: { <src>: { <step m>: n } }, states: { <state>: n },
+           t_err: { <src>|exact|parsed: { n, p10, p50, p90 } } } }    t_err: the matcher's turn point T (rtInfo, c1)
+                                           against the track's half-turn point, per turn it called done
+V = { captures, true, false, late, miss, lead_p10_s, ended: { passed, lost, parallel, lost-nofix, route-drop, switch },
+      route_drop_true, by_turn: { <kind>|<src> at the acquire (none| without a fresh route): { captures, false, late,
+      route_drop, route_drop_true } } }
+```
+A table never holds more than 64 keys (the rest under `other`). A 3 h drive against a 200 000-row pack: under a second,
+about 135 MB of memory.
+
 ## Tests
 
 `node tools/cams_check.js` (offline: a network fuse refuses any host but 127.0.0.1; fake Overpass and feeds; virtual
@@ -458,4 +533,16 @@ clocks; about a minute: §5 the fold on the grid of the sections' ends against e
 request, feeds it 60 MiB and dense answers and a synthetic Europe; §11 the receiver under a 128 MB heap against dense
 files at its caps; §15 the file sources on invented ASC rows only: parser, kinds, sections, the country rule, the
 merge, the last pass over a set, the builder end to end with the page, a 200 000-line set's heap, one start with
-200 ends, the pack with SCDB rows under node:8.16.2-alpine). Fixtures and their provenance: `tools/fixtures/cams/SOURCES.md`.
+200 ends, the pack with SCDB rows under node:8.16.2-alpine; §16 a section's heading at its start, through the car's
+matcher). Fixtures and their provenance: `tools/fixtures/cams/SOURCES.md`.
+
+`node tools/replay_check.js` (offline, about 3 s): the replay on synthetic drives around 10.0 N 10.0 E written as the
+car's segments and a synthetic pack: the turn columns by name, the fixes = `position.js` on the raw stream, base = the
+same fixes and speeds through `cams_match.js` with the 200 ms tick, the truth (true, false, late, miss, ended; a
+country off or of zones only, both ways against the bearing, a spot passed again within 60 s), hours and km against
+the drive's time and length, the heading's noise, tunnels (one the drive ends in), the turn samples and by_turn (a
+route 3 s old: none|), c1 (exit 2 without the car's gate; with a stand-in gate the route before every fix, aged;
+t_err), the parity once the car's gate is in the repo (live `shared/cams.js` with a stand-in woc -> the recorder's
+`rec_signals.js` turn columns -> replayed c1: every event the same, a route-drop among them; a route handed 2.5 s old
+gates nothing live, nor in the replay), the command line, and privacy (only the schema's keys, no id, time or
+coordinate, the data folder byte for byte as before).

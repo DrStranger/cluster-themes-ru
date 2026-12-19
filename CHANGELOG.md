@@ -4,6 +4,25 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 19 2026
 
+- **Receiver 0.33.3: a section's heading at its start, and the trips replayed through the car's camera matcher on
+  the server.** Nothing changes on the pages. Server side only (`server/`, `tools/`), plus the car's built-in base
+  rebuilt (`apps/cat_clusters/cams/base.json`).
+  - **Sections:** the car takes an average-speed section by its start, comparing its heading with the section's
+    direction; that direction was start -> end, so a section whose road bends soon after the start was never taken
+    (and a car crossing its start on the cross street was). A section with a line of its own now carries the
+    direction of its first 300 m in the pack (start -> end kept for 2-point lines, Serbia's toll corridors and lines
+    that do not run from its start to its end; the base keeps start -> end for merging). Pack format unchanged; 27 of
+    the built-in base's 30 sections that are no toll corridor's turn, by 31 degrees at most.
+  - **Replay** (`server/replay/`, README «Прогон поездок», CAMS.md «Replay»): run by hand in a one-off container of the
+    receiver's image (repo and data read-only, no network), it drives the recorded trips through the car's own
+    position rule and matcher and prints aggregates only: true, false, late and missed warnings against a pass test
+    on the track, how captures ended, the heading against the course, fixes in tunnels, and from Cat Clusters 0.36 on
+    the recorded turns (read by their column names, so this receiver reads them before its own copy of the format
+    knows them) and the route gate's variant (`--variants base,c1`; exit 2 `no_route_gate` until the car's gate is
+    in the repo). GPS tracks and bought camera rows never leave the server.
+  - Checks: `tools/cams_check.js` §16 (the heading through the car's matcher: taken at its start, not when crossing;
+    the old direction does neither), new `tools/replay_check.js`; `tools/cams_data_check.js` pins the rebuilt base.
+
 - **Receiver 0.33.2: a map under every track.** A trip's track, a RaceBox file's and the «Камеры» marks (the car's,
   the owner's records, the hidden cameras) lie on a dark OpenStreetMap map that pans and zooms (fingers or mouse; the
   wheel zooms once the map is clicked), fitted to the track on open, with its start, its end and the speed's tones as

@@ -16,6 +16,8 @@
  *  - no camera twice (the owner, 18.12.2026): the last pass over a set's rows (dedupe) makes one of two point rows
  *    (fixed, red_light) within 15 m with compatible directions, or within 30 m in two countries (each country's base is
  *    merged on its own); nearPairs() counts what is left (the builder logs it and /cams shows it: 0);
+ *  - a section with its own line carries in the pack the bearing of its first 300 m (packBearing: the car takes a
+ *    section by its start), never start -> end where its road bends soon after the start;
  *  - the attribution: OpenStreetMap first, then the files the owner supplies (SCDB), then the rest;
  *  - the pack is rewritten only when its content (all but serial and built) changed: else the same serial and ETag.
  */
@@ -125,9 +127,41 @@ function rows(records, crow, nowMs, sources) {
     const recs = (records || []).filter((r) => keep(r, crow, nowMs, sources));
     if (crow.mode === 'zone') return zones(recs);
     return recs.map((r) => ({
-        id: r.id, lat: r.lat, lon: r.lon, type: r.type, maxspeed: r.maxspeed, bearing: r.bearing, bidir: r.bidir, country: r.country, confidence: r.confidence,
+        id: r.id, lat: r.lat, lon: r.lon, type: r.type, maxspeed: r.maxspeed, bearing: packBearing(r), bidir: r.bidir, country: r.country, confidence: r.confidence,
         len: r.type === 'zone' || r.type === 'mobile_zone' ? (r.zone_len_m || 0) : 0, section: r.section, rank: rankOf(r)
     }));
+}
+
+const SEC_HEAD_M = 300;         // a section's pack bearing: from its start to the point this far along its line
+const SEC_LINE_END_M = 30;      // ... when the line's ends lie this near the section's start and end
+
+/**
+ * The bearing a row carries in the pack. The car uses a section's bearing only to take its start (the angle to its
+ * heading there), so a section whose road bends soon after the start (300 m north, then 2 km east) was never taken
+ * with the start -> end bearing: a section with a line of 3 or more points whose ends are its start and end (within
+ * 30 m), not a toll corridor's, carries the bearing from the start to the point 300 m along its line (its last point
+ * when shorter). Everything else, and the record itself (merge matches by start -> end), keeps its bearing.
+ */
+function packBearing(r) {
+    const s = r.type === 'average_section' ? r.section : null;
+    const line = s && Array.isArray(s.line) ? s.line : null;
+    if (!line || line.length < 3 || s.corridor || typeof r.bearing !== 'number') return r.bearing;
+    const a = line[0], z = line[line.length - 1];
+    const okPt = (p) => Array.isArray(p) && isFinite(p[0]) && isFinite(p[1]);
+    if (!line.every(okPt) || G.dist(a[0], a[1], r.lat, r.lon) > SEC_LINE_END_M || G.dist(z[0], z[1], s.end_lat, s.end_lon) > SEC_LINE_END_M) return r.bearing;
+    let left = SEC_HEAD_M, to = z;
+    for (let i = 1; i < line.length; i++) {
+        const p = line[i - 1], q = line[i];
+        const d = G.dist(p[0], p[1], q[0], q[1]);
+        if (d >= left) {
+            const f = d > 0 ? left / d : 0;
+            to = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+            break;
+        }
+        left -= d;
+    }
+    if (G.dist(a[0], a[1], to[0], to[1]) < 1) return r.bearing;
+    return G.norm(G.bearing(a[0], a[1], to[0], to[1]));
 }
 
 /** The best rank of a record's own (not folded) sources; 9 without any. */
@@ -245,4 +279,4 @@ function pack(set, rowList, eff, srcIds, serial, built) {
 
 const etag = (serial, gz) => '"' + serial + '-' + crypto.createHash('sha256').update(gz).digest('hex').slice(0, 8) + '"';
 
-module.exports = { zones, rows, keep, dayCheck, rankOf, dedupe, nearPairs, sets, ccHeader, attribution, pack, etag, zoneLen, frac, MAX_PACK, BIG_PACK, BIG_ROWS, NEAR_M, XBORDER_M };
+module.exports = { zones, rows, packBearing, keep, dayCheck, rankOf, dedupe, nearPairs, sets, ccHeader, attribution, pack, etag, zoneLen, frac, MAX_PACK, BIG_PACK, BIG_ROWS, NEAR_M, XBORDER_M };
