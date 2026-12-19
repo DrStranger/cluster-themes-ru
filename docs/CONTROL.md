@@ -1,13 +1,16 @@
-# Talking to Maps on cluster (Cat Clusters 0.32 «Карта», 0.33 «Камеры», 0.34 «Карта на HUD»)
+# Talking to Maps on cluster (Cat Clusters 0.32 «Карта», 0.33 «Камеры», 0.34 «Карта на HUD», 0.36 the logs, the update)
 
 Maps on cluster (waze-on-cluster) is a separate app with its own licence (GPL). Cat Clusters (MIT) works with it
 only through the sockets and files it offers: no code, comment, text or picture of it is in this repo. What follows
 is the protocol as we use it, in our own words. The code is `shared/woc_ctl.js` (the sockets, the rules, the exact
-bytes) and `shared/page_map.js` (the main screen's card «Карта» and the views «Карта» and «Карта › Ещё»); the checks
-are `tools/map_check.js` and `tools/page_check.js`.
+bytes) and `shared/page_map.js` (the main screen's card «Карта» and the views «Карта», «Карта › Ещё» and, from 0.36,
+«Карта › Подробнее»); from 0.36 also `shared/store_link.js` (the Store's updater, §6c); the checks are
+`tools/map_check.js` and `tools/page_check.js`.
 
 Cat Clusters does not need Maps on cluster: without it the card says «не установлена» and nothing else changes
-(app.json `requires` is as before). Installing it from Cat Clusters is not part of 0.32.
+(app.json `requires` is as before: a requirement would make every install of Cat Clusters install Maps on cluster, and
+with it the CarPlay patch). Cat Clusters 0.36 can update an installed Maps on cluster through the Store's updater, on
+the owner's press, parked, after a question (§6c); it installs nothing that is not there.
 
 ## 1. What is read, and whose it is
 
@@ -17,9 +20,11 @@ Cat Clusters does not need Maps on cluster: without it the card says «не ус
 | `/run/waze-on-cluster/status.json` | the render, 0644 | the same status line as a file. The render writes it when the line changes (and every second while a turn is held), not on a clock: while it shows the map its frame counts change every second, but an idle line (no phone stream) or "not supported" keeps its time for as long as it stands. The folder is the render's runtime folder, which systemd makes when the service starts and takes away when it stops, so the file being there says the render runs; only a `showing` line older than 10 s counts as none (a render that hangs). Read once a second by `shared/waze.js` alone: the «Карта» section reads waze.js's copy, there is no second reader |
 | `/dev/shm/waze-on-cluster/patch.sock` | patchd (root), 0660 `root:tm_oap_app` | the patch daemon's socket: any number of clients. Its presence is how we tell that Maps on cluster is installed |
 | `/dev/shm/waze-on-cluster/activation-pending` | patchd, 0644 | `{action, reason, boot}`: patchd's note of a change that takes effect only once the head unit has started again. A `boot` other than `/proc/sys/kernel/random/boot_id` is an old marker and does not count; one without `boot` counts. Read with the boot id at most once in 5 s, only while the card or a view needs it |
+| `/dev/shm/waze-on-cluster/logs.sock` | the logs service, a socket systemd holds (0660, group `tm_oap_app`) | 0.36, §6b: a connection starts the service that saves Maps on cluster's logs. Connected only by a press of «Сохранить журналы карты» |
+| `/dev/shm/mgu-updater/updater.sock` | the Store's updater (root), 0660 `root:tm_oap_app` | 0.36, §6c: the updater's socket, open to every app for a few requests. Held only while «Карта › Ещё» or «Карта › Подробнее» is seen |
 
-The bench overrides the paths with `WAZE_CTL`, `WAZE_STATUS`, `WOC_PATCH`, `WOC_PENDING` and `WOC_BOOT_ID`
-(`bench/fake-waze.js --patch`).
+The bench overrides the paths with `WAZE_CTL`, `WAZE_STATUS`, `WOC_PATCH`, `WOC_PENDING`, `WOC_BOOT_ID`, `WOC_LOGS` and
+`MGU_UPDATER_SOCK` (`bench/fake-waze.js --patch`; the last two: `bench/server.js`'s own stand-ins).
 
 The render's status (`W`) is the last line of `ctl.sock` while that socket is ours, however old: the render sends its
 owner each change, and a render that stops closes the socket. Otherwise it is waze.js's reading of `status.json`.
@@ -27,7 +32,9 @@ owner each change, and a render that stops closes the socket. Otherwise it is wa
 From the render's status line we keep (waze.js `_mapOf`; strings cut short, numbers and 0/1 checked, anything else
 dropped): `cluster`, `hud`, `hud_width_pct` (in effect), `hud_max_pct`, `hud_x`, `hud_y` (in effect),
 `hud_width_asked`, `hud_x_asked`, `hud_y_asked` (the settings), `hud_keep_shown`, `hud_turn_card`, `hud_card`,
-`hud_why`, `hud_others`, `hide_bmw_guidance`; `hud_cam` (Maps on cluster 0.18 and newer: its word on the speed camera
+`hud_why`, `hud_others`, `hide_bmw_guidance`; `turn_card` and `turn_card_blocked` (0.36: where the turn card sits over
+the map on BMW's own cluster view, `off`, `bottom` or `top`, and why the car gives it no turns, `''` none; `''` without
+the field); `hud_cam` (Maps on cluster 0.18 and newer: its word on the speed camera
 under its HUD arrow, §6; null without the field), `hud_map_when` (0.19 and newer: `always`, or `route` for the HUD map only
 while a navigation guides, §5a; `''` without the field); and, only when the line has `mirror` (a render that can copy
 CarPlay's screen into the theme's window), `source` and the `mirror*` fields. With `hud_map_when` `route` and the HUD map
@@ -52,6 +59,7 @@ To the render (`ctl.sock`), the values as strings except `guide`'s `hide`, as th
 | The turn arrow on the HUD | `{"cmd":"turn_card","hud":"1"}` |
 | Hide BMW's turn arrow | `{"cmd":"guide","hide":1}` |
 | Карта на HUD: Всегда / Только с маршрутом (0.34; Maps on cluster 0.19) | `{"cmd":"hud_map","when":"always"}` / `{"cmd":"hud_map","when":"route"}` |
+| Карточка поворота: Вверху карты / Внизу карты / Нет (0.36; on BMW's own cluster view) | `{"cmd":"turn_card","mode":"top"}` / `"bottom"` / `"off"` |
 | The theme's window: the phone's map / a copy of CarPlay | `{"cmd":"mirror","mode":"off"}` / `{"cmd":"mirror","mode":"carplay"}` |
 | Crop | `{"cmd":"mirror","crop":"map"}` / `"map_cards"` / `"full"` |
 | Larger, smaller, no zoom | `{"cmd":"mirror","zoom":"+1"}` / `"-1"` / `"0"` |
@@ -72,8 +80,16 @@ To patchd (`patch.sock`), numbers as numbers (patchd refuses `"1"` for 1), never
 | Вернуть карту на HUD / Перезапустить CarPlay | `{"cmd":"carplay-restart","confirm":1,"lever":"P","speed_kmh":0,"call":null,"by":"cat-clusters"}` (`"lever":null` when the car does not tell the lever) |
 | Обновить состояние | `{"cmd":"status"}`, at most once in 10 s |
 
-**Never sent**: `aa-*` (Android Auto), `capture-*`, `profile`, `profile-own`, `logs`, and nothing that runs
-`systemctl`. Android Auto, drivers' own map settings and the logs stay in Maps on cluster's own page.
+To the logs service (`logs.sock`, 0.36, §6b): `{"cmd":"save"}` on «Сохранить журналы карты», and nothing else.
+
+To the Store's updater (`updater.sock`, 0.36, §6c): `{"op":"hello","id":"cat_clusters","version":"<the app's>","language":"en"}`
+at each connection, and on «Да» of «Обновить «Карты на приборах»» `{"op":"install","id":"waze-on-cluster","rid":<n>}`;
+nothing else.
+
+**Never sent**: `aa-*` (Android Auto), `capture-*`, `profile`, `profile-own`, patchd's `logs`, the snapshot and the copy
+test, nothing that runs `systemctl`, and to the updater no request of any other kind (no reading of the sources, no
+install of a tool that is not there, no removal, no head-unit restart, nothing that needs the Store's secret). Android
+Auto and drivers' own map settings stay in Maps on cluster's own page.
 
 What we listen to on `patch.sock`: `status`, the `*-reply` of what we sent, `refused`, `carplay-restart-reply` and
 `reboot-reply`. Everything else (its log lines, capture, profile and Android Auto events) is skipped.
@@ -105,7 +121,7 @@ time, only while the view is seen. While we hold it, the old app's short profile
 owner uses shared settings (`own_settings: false`), for which a profile change sends the render nothing, so nothing
 is lost.
 
-`patch.sock` takes any number of clients: we hold it while «Карта» or «Карта › Ещё» is seen. When the main screen
+`patch.sock` takes any number of clients: we hold it while «Карта», «Карта › Ещё» or «Карта › Подробнее» is seen. When the main screen
 comes into view and patchd's last status is older than 5 minutes, we connect, wait for its first status (3 s at
 most) and close: at most once in 5 minutes, never while the screen is hidden. A line over 64 KiB without a newline
 drops either connection.
@@ -143,6 +159,15 @@ drops either connection.
   button: «Перезапуск CarPlay: до перезапуска iDrive нельзя» with patchd's reason, and the card names no button.
 - Each change of that button (on, or off and why) is one line in the log, `map: the CarPlay restart button off
   (moving)`, while a «Карта» view is seen: how it behaved on the move is read from the log after the drive.
+- **Карточка поворота** (0.36) is the render's alone, as the HUD's turn arrow: the row is there only while the render's
+  status has `turn_card` and the map is on the cluster outside a theme (`hosted` 0); a press sends its line only when the
+  status says another value. A render without `turn_card` (before 0.20) gets the row dim, «после обновления», no press. With `turn_card_blocked` set the row says the card stays empty (the car's cluster shows no
+  navigation view).
+- **Сохранить журналы карты** (0.36, §6b): parked, not while a save runs, one press a line and the next at least 10 s
+  later; not offered while Maps on cluster is not installed. The service closing its socket mid-save ends «saving» on our
+  side («нет ответа»).
+- **Обновить «Карты на приборах»** (0.36, §6c): parked, after a question, only for an installed Maps on cluster the
+  Store has newer, and only while the updater installs nothing else.
 
 **Parked** (stricter than the demos' rule): no demo; the car's own speed (Vehicle2 `statusCarSpeed2`, read every
 second through the signal hub while a «Карта» view is seen: a standing car notifies nothing) no older than 2 s and
@@ -271,6 +296,88 @@ With `cam` `""` every `cam_*` is written empty or 0 and the tone `n`. At most 51
   are `route_soon`, `no_picture`, and `no_renderer` while `hud_state` is `starting` (just after the map comes on, the
   render's new HUD feed is not linked yet); `no_renderer` in `error` (the render away for long) is a lost map.
 
+## 6a. The next turn (status fields; read by Cat Clusters 0.28, used for the cameras from 0.36)
+
+Maps on cluster puts the route's next turn into every status line (`status.json`), never a road name: from 0.16.9
+`turn` (the kind: `none`, `straight`, `slight_left`, `left`, `sharp_left`, the same to the right, `uturn` and
+`uturn_right`, `keep_left` or `_right`, `exit_left` or `_right`, `roundabout`, `arrive`, `arrive_left` or `_right`,
+`other`), `turn_exit_deg` (at a roundabout: the exit's angle in degrees, 0 straight on, growing clockwise), `turn_dist` (the
+distance as the phone shows it, `""` none), `turn_src` (`carplay`, `aa`, `bmw`, `""`), `turn_age_ms` (ms since the
+turn was set or confirmed when the line was written, -1 none). From 0.20 (turn format 2) these follow, in this order:
+`turn_v` (2), `turn_kind` (the kind; a roundabout also where traffic keeps left, which `turn` calls `other`), `turn_m`
+(metres to the turn as received, -1 none), `turn_m_exact` (1: the phone's own metres, 0: worked out from the shown
+value), `turn_m_age_ms` (ms since that value came, -1), `turn_angle` (the exit road's angle, degrees clockwise from
+straight on, -179..180, null none), `turn_side` (the side traffic keeps to there: `right`, `left`, `""`),
+`route_state` (`guiding`, `rerouting`, `""`), `turn2` (the turn after it, the same names, `none`) and `turn2_gap_m`
+(metres between the two, -1). A field only ever gets added; an older Maps on cluster sends none of the new ones.
+
+**What Cat Clusters does** (`shared/waze.js` keeps the fields with the file's write time; `shared/nav.js` `routeOf`
+makes one turn of them): the kind from `turn_kind` when `turn_v` is 2 or more, else from `turn`; the metres and the
+display step from the shown text (`wocMetres`: "1,5 km", yards, miles, fractions); its age `turn_age_ms` plus the
+file's own; the exit (`turn_angle`, else `turn_exit_deg`), the angle, side, state and next turn from format 2 only.
+The text's metres go to 4 decimals (the recorder's `turn_m` cell gives them back to the bit). 0.36 does not take
+`turn_m` yet (`WOC_OWN_M` off: with it the route sim's city turn gave 75 false warnings of 493, where the gate allows
+73); flipping that one constant makes it read `turn_m` first, the text as the fallback.
+- **The cameras' route gate** (`shared/cams_match.js` `setRoute`, given before each fix by `shared/cams.js`): a left,
+  right or sharp turn, or a roundabout whose exit is more than 30 deg off straight on where traffic keeps right, at most
+  3 s old, not while `route_state` is `rerouting`: a camera more than 60 m (or the tolerance) past the turn on the road
+  the car leaves is not shown, one shown there goes (`route-drop` in the drive's log line) and stays out until that turn
+  is behind. Slight turns, U-turns, exits, forks, arrivals and `other` change nothing.
+- **The trip recorder** (`shared/rec_signals.js` `turnTick`): the 13 turn columns (`turn` .. `turn2_gap_m`, the turn
+  as the gate took it) and the 3 sent ones (`turn_m_sent`, `turn_m_sent_exact`, `turn_m_sent_age_ms`: `turn_m`, its
+  exactness and its age as Maps on cluster sent them, whether the gate takes them or not), sampled each time waze.js
+  has read the file anew (about once a second), empty where the status says nothing.
+
+## 6b. The logs (Cat Clusters 0.36)
+
+Maps on cluster 0.19 has a small service of its own that packs its logs into an archive and lets a phone joined to
+the car's Wi-Fi hotspot download it over http. Its socket (`logs.sock`, §1) takes flat JSON lines; a connection is what starts the
+service, and it stays up while a client is connected, while a save runs, and for 15 minutes after the last save.
+
+- **What we send**: `{"cmd":"save"}`, once per press of «Сохранить журналы карты» («Карта › Ещё»), parked (§4), and not
+  again within 10 s or while the service says a save runs.
+- **What it says** (at the connection and at each change): `{"ev":"state","url","saving","error","saved","archives"}`:
+  `url` the page's address with its one-time token (`http://<the hotspot's address>:<port>/<token>/`, null while the
+  hotspot has no address), `saving` true while it packs, `error` `no-space`, `too-large` or `failed` (else null), `saved`
+  the last archive's name, `archives` the archives kept, newest first (`name`, `size`, `mtime`).
+- **What the page does**: the button and, under it, «Сохраняю журналы…», then «Сохранено. На телефоне в точке доступа машины
+  откройте:» with the address as it came (an address of the shape above, else none), «Адреса нет: включите точку доступа
+  Wi-Fi машины…» without one, or the error in our words. The address is drawn on the screen only: the log says
+  `map: logs saved (N KB)` and never the address or its token. The connection is ours from the press until «Карта ›
+  Ещё» is left; then it is closed (the service keeps the page 15 min after the save, and the address shows that long).
+  No connection at all without a press, and no answer in 5 s (or no socket: an older Maps on cluster) is said so.
+- The archives are the service's own (scrubbed there); Cat Clusters never reads, copies or uploads them.
+
+## 6c. The update of Maps on cluster through the Store (Cat Clusters 0.36)
+
+The Store's updater (mgu-updater, its own program) keeps a socket every app may use for a few requests (§1). Cat
+Clusters uses one of them, an install request for the tool `waze-on-cluster`, and only to update it. The code is
+`shared/store_link.js`; «Карта › Ещё» draws it (`page_map.js`).
+
+- **The connection**: held while «Карта › Ещё» or «Карта › Подробнее» is seen, closed on leaving; lost while seen, tried
+  again 5 s later. At each connection a `hello` (§2) says who we are; its `language` `en` keeps the other languages'
+  texts out of the updater's lines.
+- **What the updater says**: its whole state as one JSON line (`"type":"state"`), at the connection and at each change.
+  From it we keep `busy` (what it installs now: `id`, `phase` download / build / verify / install / check, `progress`,
+  `total`), `rebooting`, and of `components` the row whose `id` is `waze-on-cluster`: `installed` (null: not installed),
+  `version` (the source's), `status` (`update` when the source has a newer version), `blocked`, `queued`, `pendingReboot`,
+  `problem`, `error`. Lines up to 1 MiB are read; a longer one drops the connection.
+- **The request**: `{"op":"install","id":"waze-on-cluster","rid":<n>}` after «Да» of the question «Обновить «Карты на
+  приборах»?» (the map on the cluster and the HUD drops for a moment while the render restarts; «Вернуть карту на HUD» if
+  the phone's map does not come back, «Вернуть карту» when the HUD shows no map; parked only). Only when: the row says installed and `status` `update`, not
+  `blocked`, the updater installs nothing (`busy` null, the row not `queued`), not `rebooting`, no request of ours
+  waiting, queued or running, and parked (§4), checked at the press and again at «Да». One press, one line; nothing by
+  itself, ever: no request on a timer, after a change, or again after a refusal or no answer.
+- **The answer** carries our `rid`: `{"type":"error","op":"install","error":"<its words>","rid":n}` (a refusal: said in
+  our words by its kind, its words in «Подробнее»), or its state (queued or running: we follow the row; the row's
+  `error` with nothing queued: not updated). No answer in 10 s: said so, not asked again. Then the row's `busy` says the
+  download's percentage and the install, and `installed` reaching the version asked says done («Обновлено до X»; with
+  `pendingReboot`, «заработает после перезапуска iDrive»). The tool's own install restarts the render: while the phone
+  streams that loses the phone's map (§5), and «Карта › Ещё» shows the restore button right under the update's line,
+  named as in «Карта»: «Вернуть карту на HUD» for the HUD's map, «Вернуть карту» for the cluster's alone (§4).
+- The log: `store: update of Maps on cluster asked (A -> B)`, `taken`, `refused (code): …`, `updated to B`, never a
+  position.
+
 ## 7. Licences
 
 The protocol above is facts: command and field names, values, the rules each side keeps. They are written here in our
@@ -279,5 +386,9 @@ comments, texts, translations, README) is copied into Cat Clusters; every Russia
 section is our own. `tools/map_check.js` checks it with `MAPS_APP_DIR` (the old app's folder; the step is skipped
 without it): none of our phrases of three words or more, Russian or English, is one of the old app's Russian texts or
 English keys, case and punctuation aside; the one name allowed is «Только карта (авто)», a 3-word name from the
-owner's own plan (C.7 lets those stay). The bench's stand-in patchd (`bench/fake-waze.js --patch`) is written from the
-protocol above, not from patchd's code. Changes Maps on cluster itself needs are made in its GPL fork.
+owner's own plan (C.7 lets those stay). From 0.36 the same step also reads Maps on cluster's README, the old app's
+README and their Store texts (`IA_DIR`, the idrive-apps folder; else two folders above `MAPS_APP_DIR`): no run of 7
+words of our English and none of 4 of our Russian is in them. The bench's stand-ins (patchd: `bench/fake-waze.js
+--patch`; the logs service and the Store's updater: `bench/server.js`) are written from the protocol above, not from
+their code. The Store's updater is a GPL program too: §6c is its protocol as we use it, in our words. Changes Maps on
+cluster itself needs are made in its GPL fork.

@@ -56,6 +56,24 @@
  * heading is known (|r| <= 60, along within len / 2 each way, the direction within 45 deg when known; out on 2 fixes
  * past len / 2 + 50 behind, |r| > 90, 70 deg, or past the bend we trust), else the old circle.
  * status().cam.n: the capture's number (a new capture, a new target for the display).
+ * The route's gate (0.36, setRoute): the route's next turn (nav.js routeOf of Maps on cluster's status fields, given
+ * before each fix: m.setRoute(r | null)) keeps point and section-start cameras off the road the car is about to leave.
+ * The turn point T is an odometer anchor, odo + m - v * age, refined at each new shown text of the same kind; its
+ * tolerance tol = 15 m + one display step + v * 1.5 s. T and the old road's heading there come from the fix, the
+ * heading and the steady arc until within tol + 15 m of it, then stay. Gated: left, right, sharp_left, sharp_right, and
+ * a roundabout whose exit is more than 30 deg from straight on (a U-turn round it from 150 deg), where traffic keeps
+ * right. A row more than max(tol, 60 m) past T in the old road's frame is no candidate, but the corner (on the turn's
+ * side, at least 12 m, within tol + 40 m of T, at least the kind's smallest angle - 15 deg from T) and, once the heading
+ * has turned and is steady (3 fixes over 0.9 s within 6 deg), the new road (the line from T along it, 50 m either side);
+ * a capture there on 2 fixes ends 'route-drop' (no mute, no 'lost', counts.routeDrop), and its row stays out while the
+ * same turn is ahead. Within tol + 10 m of T only that turn's own new texts count (the phone moves on as the car turns
+ * in). The turn is done tol past T (a roundabout: 30 m past its entry with the heading within 25 deg of the exit's, or
+ * tol + 250 m on), missed when the heading has turned under a third of its smallest angle past T by min(tol, 15 m + v * 1
+ * s), or under half of it at T + tol, or when the text grows or puts T farther than both tolerances: no gating for 45 s
+ * then. The same kind again only after 10 s, a 'none', or a new text at 150 m or more. Exits and forks are followed so,
+ * never gated. Nothing is gated without a route, for 'none', a turn 3 s old, one of an unknown distance or step, while
+ * the route is recomputed, for slight turns, U-turns, straight on, arrivals, other kinds, or a roundabout where traffic
+ * keeps left: then everything is as without it.
  * Plain Node 8 (the car's 8.16.2): ES2017, nothing required.
  */
 
@@ -72,10 +90,22 @@ const C = Object.freeze({
     TICKET_MAX_M: 600000, TICKET_IDLE_MS: 1800000,
     MOB_X: 60, MOB_X_OUT: 90, MOB_OUT_M: 50, MOB_BRG: 45, MOB_BRG_OUT: 70,
     SPEED_STALE_MS: 2000, SPEED_HOLD_KMH: 3, EVENTS: 64, RING_MAX: 4096,
+    RT_FRESH_MS: 3000, RT_TOL_M: 15, RT_TOL_S: 1.5, RT_STEP_F: 1, RT_BLOCK_M: 60, RT_COOL_MS: 45000, RT_HOLD_MS: 10000, RT_HOLD_M: 150, RT_FREEZE_M: 15,
+    RT_NEAR_M: 10, RT_CORNER_M: 40, RT_SIDE_M: 12, RT_CORNER_DEG: 15, RT_NEW_DEG: 10, RT_NEW_BACK_M: 10, RT_NEW_X: 20, RT_RING_OUT_M: 30, RT_RING_DEG: 25,
+    RT_RING_FAR_M: 250, RT_RING_STRAIGHT: 30, RT_RING_UTURN: 150, RT_EARLY_S: 1, RT_STEADY_N: 3, RT_STEADY_MS: 900, RT_STEADY_WIN_MS: 1200, RT_STEADY_DEG: 6,
 });
 const RAD = Math.PI / 180;
 const KIND = ['fixed', 'red', 'section', 'mobile', 'zone'];
 const NULL_KINDS = { fixed: true, red: true, avg: true, mobile: true };
+// the route's kinds followed: s the side (+1 right), lo / hi / n the exit's angle (deg, absolute), t: 'turn' (gated),
+// 'exit' / 'fork' (followed, never gated), 'ring' (a roundabout: its spec from the exit)
+const RT_SPEC = Object.freeze({
+    left: { s: -1, lo: 45, hi: 135, n: 90, t: 'turn' }, sharp_left: { s: -1, lo: 110, hi: 175, n: 135, t: 'turn' },
+    right: { s: 1, lo: 45, hi: 135, n: 90, t: 'turn' }, sharp_right: { s: 1, lo: 110, hi: 175, n: 135, t: 'turn' },
+    keep_left: { s: -1, lo: 3, hi: 60, n: 10, t: 'fork' }, keep_right: { s: 1, lo: 3, hi: 60, n: 10, t: 'fork' },
+    exit_left: { s: -1, lo: 3, hi: 60, n: 15, t: 'exit' }, exit_right: { s: 1, lo: 3, hi: 60, n: 15, t: 'exit' },
+    roundabout: { t: 'ring' },
+});
 
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 /** |a - b| in degrees, 0..180. */
@@ -113,13 +143,35 @@ class Matcher {
         this.mob = null;
         this.mute = new Map();    // k -> { until, h, soft (a zone's approach only) }
         this.events = [];
-        this.counts = { warned: 0, kinds: { fixed: 0, red: 0, section: 0, zone: 0, mobile: 0 }, passed: 0, lost: 0, parallel: 0, sections: 0 };
+        this.counts = { warned: 0, kinds: { fixed: 0, red: 0, section: 0, zone: 0, mobile: 0 }, passed: 0, lost: 0, parallel: 0, sections: 0, routeDrop: 0 };
+        this.route = null;        // setRoute's turn, read at the next fix
+        this.rt = null;           // the turn anchored: { kind, sp, exitDeg, str, m, step, anchor, tol, state, frozen, Tla, Tlo, hOld, dropped, src, exact }
+        this.rtMemo = null;       // the turn just passed or missed (the hold-off): { kind, str, at, noneSince }
+        this.coolUntil = -Infinity;
+        this.hHist = [];          // the headings of the last 1.2 s (fixes): { t, h }
+        this.hNow = null;
+        this.hSteady = false;
+    }
+
+    /** The route's next turn (nav.js routeOf, or null), read at the next fix (see the top). */
+    setRoute(r) { this.route = r && typeof r === 'object' ? r : null; }
+
+    /**
+     * The turn anchored now: { state 'ahead' | 'done' | 'missed' | null, kind, src, exact, tol, left (m to T), T: [lat,
+     * lon] | null }. For the replay's checks only: never logged.
+     */
+    rtInfo() {
+        const rt = this.rt;
+        if (!rt) return { state: null, kind: null, src: null, exact: null, tol: null, left: null, T: null };
+        const odo = this.odoAt(this.lastT);
+        return { state: rt.state, kind: rt.kind, src: rt.src, exact: rt.exact, tol: rt.tol, left: rt.anchor - odo, T: rt.hOld === null ? null : [rt.Tla / 1e5, rt.Tlo / 1e5] };
     }
 
     setStore(store) {
         this.store = store || null;
         this.lock = null; this.pend = new Map(); this.passed = null; this.sec = null; this.secDone = null; this.zone = null; this.mob = null;
         this.near = new Map();
+        if (this.rt) this.rt.dropped = null;      // rows of the old store
     }
 
     setOptions(o) {
@@ -335,6 +387,8 @@ class Matcher {
 
     _step(t, la, lo, h, odo, dr) {
         const s = this.store;
+        this.hNow = h;
+        if (!dr) this._rtStep(t, la, lo, h, odo);
         if (this.lock && !dr) this._keep(t, la, lo, h, odo);
         if (this.sec && !dr) this._secStep(t, la, lo, h, odo);
         if (this.zone && !dr) this._zoneStep(t, la, lo, h, odo);
@@ -351,6 +405,7 @@ class Matcher {
         let best = -1, bestAlong = Infinity, bestG = null;
         let zBest = null, mBest = null;
         const pend = new Map();
+        const gating = !!(this.rt && this.rt.state === 'ahead');
         for (let i = a; i < b; i++) {
             const dl = s.lon[i] - lo;
             if (dl > dLon || dl < -dLon) continue;
@@ -372,6 +427,7 @@ class Matcher {
             this._geo(s.lat[i], s.lon[i], la, lo, h, g);
             if (g.along < 0 || g.along > L) continue;
             if (Math.abs(g.bend) > C.CURV_MAX_M) continue;
+            if (gating && this._gate(i)) continue;                  // past the route's turn, on the road the car leaves
             const off = this._brgOff(i, g.hp);
             if (off === null) {
                 const lht = this.lht(s.c[i]);
@@ -433,7 +489,7 @@ class Matcher {
         const kind = KIND[s.t[row]];
         const si = kind === 'section' ? s.secOf(row) : -1;
         this.lock = {
-            row, k: s.k[row], kind, n: ++this.capN, along: g.along, r: g.r, h0: h, odo, warn: Math.round(L), miss: 0, near: 0, cand: -1, candN: 0,
+            row, k: s.k[row], kind, n: ++this.capN, along: g.along, r: g.r, h0: h, odo, warn: Math.round(L), miss: 0, near: 0, rdrop: 0, cand: -1, candN: 0,
             lim: s.lim[row], q: s.q[row], dir: s.brg[row] >= 0, cc: this._cc(row), len: si >= 0 ? s.sec.len[si] : 0,
             unofficial: si >= 0 ? !!(s.sec.flags[si] & 1) : false,
         };
@@ -447,6 +503,11 @@ class Matcher {
         const L = this.lock;
         const s = this.store;
         if (h === null) return;
+        // on the road the car leaves at the route's turn, on 2 fixes: route-drop
+        if (this.rt && this.rt.state === 'ahead' && this._gate(L.row)) {
+            L.rdrop++;
+            if (L.rdrop >= C.MISS_N) { this._routeDrop(L); return; }
+        } else L.rdrop = 0;
         const g = this._geo(s.lat[L.row], s.lon[L.row], la, lo, h, {});
         L.odo = odo;
         if (Math.abs(g.bend) > C.CURV_MAX_M) { L.along = g.along; return; }      // past the bend we trust: held
@@ -747,6 +808,158 @@ class Matcher {
         const out = far || g.along < -half - C.MOB_OUT_M || Math.abs(g.r) > C.MOB_X_OUT || (off !== null && off > C.MOB_BRG_OUT);
         if (out) M.miss++; else M.miss = 0;
         if (M.miss >= C.MISS_N) { this._ev('mobile-out', M, g.along); this.mob = null; }
+    }
+
+    /* ---------------- the route's gate ---------------- */
+
+    /** Each fix (not dead reckoning's): the heading steady or not, then the turn. */
+    _rtStep(t, la, lo, h, odo) {
+        const hh = this.hHist;
+        if (h === null) hh.length = 0; else hh.push({ t, h });
+        while (hh.length && t - hh[0].t > C.RT_STEADY_WIN_MS) hh.shift();
+        this._rtUpdate(t, la, lo, h, odo);
+        // the heading steady over the last second (a turn finished, not one being made): only the gate reads it
+        this.hSteady = !!(this.rt && this.rt.state === 'ahead') && hh.length >= C.RT_STEADY_N && t - hh[0].t >= C.RT_STEADY_MS &&
+            hh.every((x) => angDiff(x.h, h) <= C.RT_STEADY_DEG);
+    }
+
+    /** setRoute's turn as { none (no turn: the hold-off ends), r: { kind, sp, exitDeg, str, m, step, age, src, exact } | null (not gated) }. */
+    _rtRead() {
+        const x = this.route;
+        if (!x || !isNum(x.age) || x.age >= C.RT_FRESH_MS) return { none: true, r: null };
+        const spec = typeof x.kind === 'string' && Object.prototype.hasOwnProperty.call(RT_SPEC, x.kind) ? RT_SPEC[x.kind] : undefined;
+        if (!spec || !isNum(x.m) || !isNum(x.step) || x.state === 'rerouting') return { none: false, r: null };
+        let sp = spec;
+        const e = x.exitDeg;
+        if (spec.t === 'ring') {
+            // where traffic keeps left the ring turns the other way: not gated; nor straight through
+            if (!isNum(e) || x.side === 'left' || Math.abs(e) <= C.RT_RING_STRAIGHT) return { none: false, r: null };
+            const a = Math.abs(e), sd = e >= 0 ? 1 : -1;
+            sp = a >= C.RT_RING_UTURN ? { s: sd, lo: 150, hi: 180, n: 180, t: 'uturn', ring: true }
+                : { s: sd, lo: Math.max(10, a - 30), hi: Math.min(175, a + 30), n: a, t: 'turn', ring: true };
+        }
+        return { none: false, r: { kind: x.kind, sp, exitDeg: isNum(e) ? e : 0, str: typeof x.str === 'string' ? x.str : '', m: x.m, step: x.step, age: x.age,
+            src: typeof x.src === 'string' ? x.src : '', exact: !!x.exact } };
+    }
+
+    /** Before each fix's search: the anchor, its geometry (until near T), done / missed. */
+    _rtUpdate(t, la, lo, h, odo) {
+        const rd = this._rtRead();
+        const memo = this.rtMemo;
+        if (rd.none && memo && memo.noneSince === null) memo.noneSince = t;
+        let rt = this.rt;
+        // near the turn point this turn is finished first (the phone moves on to the next one as the car enters it)
+        const holding = rt && rt.state === 'ahead' && rt.anchor - odo < rt.tol + C.RT_NEAR_M;
+        const r0 = rd.r;
+        // while holding, only this turn's own new texts refine it (another kind, none, stale: ignored)
+        const own = holding && r0 && h !== null && r0.kind === rt.kind && (!r0.sp.ring || rt.exitDeg === r0.exitDeg) && r0.str !== rt.str && r0.m <= rt.m;
+        if (!holding || own) {
+            const r = r0;
+            if (!r || h === null || t < this.coolUntil) { this.rt = null; return; }
+            const v = (this.kmh(t) || 0) / 3.6;
+            const dNow = r.m - v * r.age / 1000;
+            const tol = C.RT_TOL_M + C.RT_STEP_F * r.step + v * C.RT_TOL_S;
+            const same = rt && rt.state === 'ahead' && rt.kind === r.kind && (!r.sp.ring || rt.exitDeg === r.exitDeg);
+            if (same) {
+                if (r.str !== rt.str) {
+                    const pred = rt.anchor - odo;
+                    if (r.m > rt.m + rt.step + r.step) { this._rtMissed(rt, t); return; }          // growing: off the route
+                    if (Math.abs(dNow - pred) > rt.tol + tol) {
+                        // recomputed: a turn farther than the anchor (the old route left) or nearer
+                        if (dNow > pred) { this._rtMissed(rt, t); return; }
+                        rt = this._rtNew(r, odo, dNow, tol);
+                    } else { rt.anchor = odo + dNow; rt.tol = tol; rt.str = r.str; rt.m = r.m; rt.step = r.step; }
+                }
+            } else {
+                // the hold-off: the turn just passed or missed, its text still shown (stuck, or growing back to it)
+                if (memo && memo.kind === r.kind && memo.noneSince === null && t - memo.at < C.RT_HOLD_MS && !(r.str !== memo.str && dNow >= C.RT_HOLD_M)) { this.rt = null; return; }
+                rt = this._rtNew(r, odo, dNow, tol);
+            }
+        }
+        this.rt = rt;
+        if (rt.state !== 'ahead' || h === null) return;          // no heading (held near T): as it was
+        const left = rt.anchor - odo;
+        // the turn point and the old road's heading at it, from here (the arc ahead), until near it: then they stay
+        if (!rt.frozen) {
+            const k = this.kNow, D = Math.max(0, left);
+            let a = D, x = 0;
+            if (k !== 0) { a = Math.sin(k * D) / k; x = (1 - Math.cos(k * D)) / k; }
+            const sn = Math.sin(h * RAD), cs = Math.cos(h * RAD);
+            const dx = a * sn + x * cs, dy = a * cs - x * sn;
+            rt.Tla = la + dy / C.M_E5; rt.Tlo = lo + dx / (C.M_E5 * Math.cos(la / 1e5 * RAD));
+            rt.hOld = ((h + k * D / RAD) % 360 + 360) % 360;
+            if (left < rt.tol + C.RT_FREEZE_M) rt.frozen = true;
+        }
+        const sp = rt.sp;
+        if (sp.ring) {
+            // a roundabout: done once the heading is the exit's (the ring sweeps every heading), or far past it
+            const he = rt.hOld + (sp.s || 1) * sp.n;
+            if ((left < -C.RT_RING_OUT_M && angDiff(h, he) <= C.RT_RING_DEG) || left < -(rt.tol + C.RT_RING_FAR_M)) this._rtEnd(rt, 'done', t);
+        } else if ((sp.t === 'turn' || sp.t === 'uturn') && left < -Math.min(rt.tol, C.RT_TOL_M + (this.kmh(t) || 0) / 3.6 * C.RT_EARLY_S) && angDiff(h, rt.hOld) < sp.lo / 3) {
+            // past the turn point by the latency's own error and still straight: not taking it
+            this._rtEnd(rt, 'missed', t);
+        } else if (left < -rt.tol) {
+            this._rtEnd(rt, (sp.t === 'turn' || sp.t === 'uturn') && angDiff(h, rt.hOld) < sp.lo / 2 ? 'missed' : 'done', t);
+        }
+    }
+
+    _rtEnd(rt, state, t) {
+        rt.state = state;
+        if (state === 'missed') this.coolUntil = t + C.RT_COOL_MS;
+        this.rtMemo = { kind: rt.kind, str: rt.str, at: t, noneSince: null };
+    }
+
+    /** A turn growing or moving away (off the route): no gating for 45 s. */
+    _rtMissed(rt, t) {
+        this.coolUntil = t + C.RT_COOL_MS;
+        this.rtMemo = { kind: rt.kind, str: rt.str, at: t, noneSince: null };
+        this.rt = null;
+    }
+
+    _rtNew(r, odo, dNow, tol) {
+        return { kind: r.kind, sp: r.sp, exitDeg: r.exitDeg, str: r.str, m: r.m, step: r.step, anchor: odo + dNow, tol, state: 'ahead', frozen: false,
+            Tla: 0, Tlo: 0, hOld: null, dropped: null, src: r.src, exact: r.exact };
+    }
+
+    /** Whether a point or section-start row is past the route's turn on the road the car leaves (the turn ahead). */
+    _gate(i) {
+        const rt = this.rt;
+        if (!rt || rt.state !== 'ahead' || rt.hOld === null) return false;
+        if (rt.dropped && rt.dropped.has(i)) return true;                  // route-dropped: out while this turn is ahead
+        const sp = rt.sp;
+        if (sp.t !== 'turn' && sp.t !== 'uturn') return false;              // exits and forks: followed, never gated
+        const s = this.store;
+        const g = this._geo0(s.lat[i], s.lon[i], rt.Tla, rt.Tlo, rt.hOld);
+        const u = g.along, tol = rt.tol;
+        const sc = (sp.s || 1) * g.cross;
+        if (u <= Math.max(tol, C.RT_BLOCK_M)) return false;
+        // the corner: on the turn's side near T, in the exit's sector, is the new road's start, never the old road's
+        const cr = tol + C.RT_CORNER_M;
+        if (sp.t === 'turn' && sc >= C.RT_SIDE_M && u * u + sc * sc <= cr * cr && Math.atan2(sc, u) / RAD >= sp.lo - C.RT_CORNER_DEG) return false;
+        // turned and steady: the new road is the line from T along the car's own heading
+        const hn = this.hNow;
+        if (hn !== null && this.hSteady && angDiff(hn, rt.hOld) >= sp.lo - C.RT_NEW_DEG && sc >= C.RT_SIDE_M) {
+            const gn = this._geo0(s.lat[i], s.lon[i], rt.Tla, rt.Tlo, hn);
+            if (gn.along >= -C.RT_NEW_BACK_M && Math.abs(gn.cross) <= C.X_ACQ + C.RT_NEW_X) return false;
+        }
+        return true;
+    }
+
+    /** along / cross of a point (1e-5 deg) from (la, lo) and heading h, flat, no arc. */
+    _geo0(pla, plo, la, lo, h) {
+        const kx = C.M_E5 * Math.cos(la / 1e5 * RAD);
+        const dx = (plo - lo) * kx, dy = (pla - la) * C.M_E5;
+        const sn = Math.sin(h * RAD), cs = Math.cos(h * RAD);
+        return { along: dx * sn + dy * cs, cross: dx * cs - dy * sn };
+    }
+
+    /** A capture on the road the car leaves: ended, no mute, no 'lost'; its row stays out while this turn is ahead. */
+    _routeDrop(L) {
+        const rt = this.rt;
+        if (rt && rt.state === 'ahead') { rt.dropped = rt.dropped || new Set(); rt.dropped.add(L.row); }
+        this._ev('route-drop', L, L.along);
+        this.counts.routeDrop++;
+        this.lock = null;
     }
 
     /* ---------------- dead reckoning's search ---------------- */

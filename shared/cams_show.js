@@ -534,11 +534,12 @@ class CamsShow {
         const c = v && v.counts ? v.counts : null, b = T.base;
         const d = (k) => (c && b && isNum(c[k]) && isNum(b[k]) ? Math.max(0, c[k] - b[k]) : 0);
         const dk = (k) => (c && b && c.kinds && b.kinds && isNum(c.kinds[k]) && isNum(b.kinds[k]) ? Math.max(0, c.kinds[k] - b.kinds[k]) : 0);
-        const w = d('warned'), l = d('lost'), n = d('parallel'), t = T.tickets;
+        const w = d('warned'), l = d('lost'), n = d('parallel'), t = T.tickets, rd = d('routeDrop');
         this.fault = null;
         if (w + l + n + t <= 0 && !T.fault) return;
         this._say('info', 'cams trip: ' + w + ' warnings (fixed ' + dk('fixed') + ', red-light ' + dk('red') + ', section ' + dk('section') + ', zone ' + dk('zone') + ', mobile ' + dk('mobile') +
-            '; amber ' + T.a + ', red ' + T.r + '), ' + d('passed') + ' passed, ' + l + ' lost, ' + n + ' parallel' + (t ? ', ticket ' + t : '') + (T.fault ? ', fault' : ''));
+            '; amber ' + T.a + ', red ' + T.r + '), ' + d('passed') + ' passed, ' + l + ' lost, ' + n + ' parallel' + (rd ? ', ' + rd + ' route-drop' : '') + (t ? ', ticket ' + t : '') +
+            (T.fault ? ', fault' : ''));
         return why;
     }
 

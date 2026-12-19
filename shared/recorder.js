@@ -13,6 +13,8 @@
  *   rec.view(); rec.onChange(fn);           // the page (shared/page_recorder.js; the shape: view() below)
  *   rec.setHost(text); rec.forget(); rec.reconnect(); rec.sendNow(); rec.wipe(); rec.pageOpen(bool); rec.carId; rec.store
  *   rec.addRun(run);                        // a finished run (shared/runs.js, main.js runs.onRun): meta.runs
+ *   rec.setTurnSource(fn);                  // 0.36: fn() -> the route's next turn (waze.js turnNow()) or null, read each
+ *                                           // tick while on: the turn columns (rec_signals.js turnTick)
  *
  * The setting "recOn" (off by default): off, the recorder is idle: no timer, every SOME/IP handler and hook returns at
  * once (the seven notify-only fields' handlers keep the struct first: one assignment), the new GPS interfaces are never
@@ -223,6 +225,7 @@ class TripRecorder {
         this.ratesAt = -Infinity;
         this.cpu = { at: -Infinity, n: 0, us: 0, maxUs: 0, segN: 0, segUs: 0 };
         this.gpsWas = null;
+        this.turnFn = null;               // setTurnSource: the route's next turn (the turn columns)
         this.newSkipped = false;          // the breaker: Positioning and GPSData not watched this run
         this.camsSkip = false;            // ... because of the cameras' breaker (<data>/.cams-poswatch)
         this.sig = new RecSignals({
@@ -260,6 +263,9 @@ class TripRecorder {
 
     /** The hooks hud.js's _startDme uses: { want(id) -> ms | 0, put(id, v), poll(poller) }. Never throw. */
     hooks() { return this._hooks || NOOP_HOOKS; }
+
+    /** The route's next turn for the turn columns (0.36): fn() -> waze.js turnNow() or null, read each tick while on. */
+    setTurnSource(fn) { this.turnFn = typeof fn === 'function' ? fn : null; }
 
     /**
      * A finished run (shared/runs.js onRun): kept for the meta of the open trip's next closed segment, while recording
@@ -583,6 +589,7 @@ class TripRecorder {
             this._jumps(t, wall);
             this.sig.refresh(t);
             this.sig.providers(t);
+            if (this.turnFn) this._turn(t, wall);
             this._providerRule(t, wall);
             this._tripRule(t, wall);
             if (this.trip) {
@@ -600,6 +607,13 @@ class TripRecorder {
             const us = hrUs(h0);
             this.cpu.n++; this.cpu.us += us; if (us > this.cpu.maxUs) this.cpu.maxUs = us;
         } catch (e) { /* timing only */ }
+    }
+
+    /** The turn source's object this tick into the turn columns (a new one, or none any more: a sample). */
+    _turn(t, wall) {
+        let w = null;
+        try { w = this.turnFn(); } catch (e) { this._err('turn', e); w = null; }
+        this.sig.turnTick(w, wall, t);
     }
 
     /**

@@ -50,10 +50,11 @@ Both engines run and draw at once: the cluster on target `panel`, the HUD on tar
 ## The page (centre screen)
 
 Cat Clusters' page is the kit's canvas screen (`kit/runtime/display.js`), drawn by `shared/page.js`: a stack of views
-(main > gallery | More > sub-page > gallery | badge | calibration | details), a list (`drawPicker`) or a question
-(`drawConfirm`) over any of them. `shared/page_views.js` has More's sub-pages, `shared/page_checks.js` Checks (the
-CarPlay mirror test, the HUD slot probe panel over `shared/hud_probe.js`, calibration, developer details),
-`shared/page_status.js` the main screen's line and its tasks (and `data/panel/checks.json`), `shared/pick_sheet.js`
+(main > gallery | More > sub-page > gallery | badge | «О приложении» > «Разработчик»), a list (`drawPicker`) or a question
+(`drawConfirm`) over any of them. `shared/page_views.js` has More's sub-pages, `shared/page_server.js` «Сервер»,
+`shared/page_about.js` «О приложении» (what runs, where the log goes, every setting as a list, the door to the
+developer mode), `shared/page_dev.js` the developer mode and its view «Разработчик» (details, signals, calibration),
+`shared/page_status.js` the main screen's line and its tasks (and `<data>/panel/checks.json`), `shared/pick_sheet.js`
 the kit's scrolling list for long choices. Every place to press is a `cv.target` in drawing order, which is also the
 controller's order; the kit calls `ctx.onBack` when the controller is pushed left with nothing there (the page closes
 its top layer, or returns false on the main screen and the app closes).
@@ -109,10 +110,9 @@ layers with `showWhen` `alertRed` / `alertAmber`, three texts with `{{alertHead}
 with the map down and up: fonts and heights, inside its box, clear of the speed, the gear and the rev scales, the
 DEMO tag clear, 8 layers a connection. In the emulator (http://localhost:8077: the mouse is touch, `[` `]` turn, Enter presses,
 the arrows push) the stub head unit answers `HMIContext` with `EMU_HMI_LANGUAGE`; the engines need a cluster-render
-at `HUD_CLUSTER_SOCKET` (the bench's, or a stand-in), else the page says cluster-render is missing. The bench takes the
-HUD slot probe with `BENCH_HUD_PROBE=1` (bench/README.md; gear 0 and speed 0 in its signals are P, standing), else
-«Проверки» says «Нужно обновить Cluster renderer». Note that
-`emu.js` and the bench both build into `dist/`: don't run them on the same checkout at once.
+at `HUD_CLUSTER_SOCKET` (the bench's, or a stand-in), else the main screen's line and «О приложении» say Cluster
+renderer is not found. Note that `emu.js` and the bench both build into `dist/`: don't run them on the same checkout
+at once.
 
 ## The trip recorder («Самописец», 0.29.0)
 
@@ -213,7 +213,7 @@ The layouts are `apps/cat_clusters/<target>/layouts/<name>.json` (`schemaVersion
 - **Sport theme:** `sdash` draws the whole theme (brackets, fills, the map cut-out or a black middle, fuel and oil bars, bottom strip) in one shader. Text `near: ["speed" | "rpm", i]` lights up the scale label nearest the value.
 - **GT3 theme:** `boxes` draws the background, the map cut-out and every framed box in one shader (array uniforms, up to 12 boxes); the labels are text widgets on top.
 - **M theme pieces:** `mdash` (the whole backdrop: cards, the tyre block's car glyph, side gauges and the four setup bars in one shader, nothing uploaded), `mtach` (the bowed glass rev blade with its red marker), `icon` (line icons drawn in `shared/icons.js`), and text `color2` (a chrome fade).
-- **Layout generators:** the GT3, Sport and M layouts are written by `design/gen_gt3.py`, `gen_sport.py` and `gen_m.py` (next to the repo, `python3 design/gen_m.py apps/cat_clusters/panel/layouts/m.json`); edit the generator, not the JSON. Track is written by `layouts/make_track.py`, also next to the repo (`python3 layouts/make_track.py --install` writes `apps/cat_clusters/panel/layouts/track.json`; `--stock` the version for bimmer-lab's engine, without this repo's tokens); `tools/nav_check.js` checks that the script says what track.json does.
+- **Layout generators:** the GT3, Sport and M layouts are edited as JSON (the scripts they were first drawn with are not in the repository). Track is written by `design/make_track.py`, in this repository (`python3 design/make_track.py` writes `apps/cat_clusters/panel/layouts/track.json`, `--check` says whether the file is what it makes; `--stock --out F` the version for bimmer-lab's engine, without this repo's tokens; it reads upstream's Track with `git show upstream/main:...`); edit the script, not the JSON. `tools/gball_check.js` B9/B9b and `tools/nav_check.js` check that the script says what track.json does.
 - **Calibration:** `grid` (lines every `step` px, brighter every `major` steps) and `gridlabels` (x/y labels every `step` px). Each app ships a `grid.json` layout.
 - **Off:** the layout name `off` draws nothing and releases the screen. With `byMode` on, the `inComfort` / `inSport` / `inEco` settings pick the layout from the car's drive mode (FES `statusFESVehicleDynamicSwitchHMI`). Each engine has its own set, stored with a prefix in the app's one settings file: `c_byMode`, `c_inSport`, ... for the cluster, `h_byMode`, `h_inSport`, ... for the HUD (`shared/settings_view.js`).
 - **Effect shaders:** cluster-render's `v_uv` has (0,0) at the top-left. The bench draws the same way.

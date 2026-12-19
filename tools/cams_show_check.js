@@ -1052,7 +1052,7 @@ async function camsDemo() {
 /* ---------------- 10. the log ---------------- */
 const LOGS = [];
 const ALLOWED = [/^cams: (on|off)$/, /^cams: show (cluster and HUD|cluster|HUD)$/, /^cams: HUD: (Maps on cluster|own layout [A-Za-z0-9 ]+|none \([a-zA-Z]+\))$/, /^cams: hud_extras: [A-Za-z_]+$/,
-    /^cams demo: (playing|stopped \([^)]+\))$/, /^cams trip: \d+ warnings \(fixed \d+, red-light \d+, section \d+, zone \d+, mobile \d+; amber \d+, red \d+\), \d+ passed, \d+ lost, \d+ parallel(, ticket \d+)?(, fault)?$/,
+    /^cams demo: (playing|stopped \([^)]+\))$/, /^cams trip: \d+ warnings \(fixed \d+, red-light \d+, section \d+, zone \d+, mobile \d+; amber \d+, red \d+\), \d+ passed, \d+ lost, \d+ parallel(, \d+ route-drop)?(, ticket \d+)?(, fault)?$/,
     /^cams: base built-in: /, /^cams: pack /, /^cams: index /, /^cams: swap waited /, /^cams: tmp: /, /^cams pos: /, /^cams: [a-z][a-z ]*: [A-Za-z_]+$/];
 function logCheck() {
     const lines = LOGS.map((l) => { const i = l.indexOf('cams'); return i >= 0 ? l.slice(i) : null; }).filter((l) => l && /^cams[ :]/.test(l));
@@ -1118,6 +1118,22 @@ async function trips() {
     m.svc.v = Object.assign({}, m.svc.v, { counts: { warned: 4, kinds: { fixed: 3, red: 1, section: 0, zone: 0, mobile: 0 }, passed: 3, lost: 1, parallel: 0, sections: 0 } });
     m.show.stop();
     ok(m.log.filter((l) => /^cams trip:/.test(l)).length === 2, '12 the exit with a drive open: its line');
+    {
+        // 0.36: the route gate's drops, only when there were any in the drive (counts.routeDrop; an older matcher has none)
+        const c0 = { warned: 0, kinds: { fixed: 0, red: 0, section: 0, zone: 0, mobile: 0 }, passed: 0, lost: 0, parallel: 0, sections: 0, routeDrop: 2 };
+        const r = model({ view: { counts: c0, pos: { state: 'ok' }, data: { src: 'server' } } });
+        r.show.drive('start');
+        r.svc.v = Object.assign({}, r.svc.v, { counts: Object.assign({}, c0, { warned: 3, kinds: { fixed: 3, red: 0, section: 0, zone: 0, mobile: 0 }, passed: 1, routeDrop: 4 }) });
+        r.show.drive('end:off');
+        r.show.drive('start');
+        r.svc.v = Object.assign({}, r.svc.v, { counts: Object.assign({}, r.svc.v.counts, { warned: 4, passed: 2 }) });
+        r.show.drive('end:off');
+        const rl = r.log.filter((l) => /^cams trip:/.test(l));
+        ok(rl.length === 2 && rl[0] === 'cams trip: 3 warnings (fixed 3, red-light 0, section 0, zone 0, mobile 0; amber 0, red 0), 1 passed, 0 lost, 0 parallel, 2 route-drop' &&
+            rl[1] === 'cams trip: 1 warnings (fixed 0, red-light 0, section 0, zone 0, mobile 0; amber 0, red 0), 1 passed, 0 lost, 0 parallel',
+            '12 (0.36) the drive\'s route-drops after «parallel» (this drive\'s: 4 - 2), none in the next drive: no word of them', J(rl));
+        LOGS.push.apply(LOGS, rl);
+    }
     // main.js: onDrive for each engine with the probe or the cameras' display; a probe that fails to start leaves it (K-14)
     const src = fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'main.js'), 'utf8');
     const on = /engines\.forEach\(\(en\) => \{ if \(\(probe \|\| camsShow\) && en\.hud\) en\.hud\.onDrive = \(ev\) => \{ if \(probe\) probe\.drive\(ev\); if \(camsShow\) camsShow\.drive\(ev\); \}; \}\);/.test(src);

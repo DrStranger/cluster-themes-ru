@@ -17,8 +17,8 @@
  * no cyclist: BMW's warn-brake coordinator has no symbol for one (bmw_alerts.js WBK_SYMBOLS). The Check Control names
  * are plain words of ours, without a number (the car's own come from its cluster): ccNote says where to read it.
  *
- * Safety: it only starts while the car is parked by its OWN data (never the drive demo's), as the page's HUD probe
- * (hud_probe.js) asks: the lever in P (the gearbox's own stage) and under 3 km/h (a speed marked invalid right after
+ * Safety: it only starts while the car is parked by its OWN data (never the drive demo's), as «Калибровка» in the
+ * developer mode asks: the lever in P (the gearbox's own stage) and under 3 km/h (a speed marked invalid right after
  * driving counts as moving, car.js moving()); it stops at once when either goes (the lever out of P, 3 km/h). A car
  * that never says where its lever is (no gearbox signal on that unit: not yet seen on a car) counts as parked on its
  * own valid speed under 3 km/h alone (and no gear in, if it says its gear), so the show still works there; no speed at

@@ -16,7 +16,8 @@ Besides its own code, the app ships with:
    Its licence is reproduced at the end of this file.
 
 2. cluster_render_client.js: Mozilla Public License 2.0, Copyright (C) 2026 Robert Nisipeanu.
-   Unmodified copy from https://github.com/robertnisipeanu/idrive-apps (native/cluster-render).
+   Copied from https://github.com/robertnisipeanu/idrive-apps (native/cluster-render) and modified for Cat Clusters:
+   each change is marked "Cat Clusters change" in the file, which stays under the MPL 2.0 and ships as source.
    The MPL text: https://mozilla.org/MPL/2.0/
 
 The fonts are pre-rendered glyph atlases in two data files: panel.pack (the cluster's, from the app's panel/

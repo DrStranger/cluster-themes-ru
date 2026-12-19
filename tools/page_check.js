@@ -13,16 +13,16 @@
  * them, never started: no socket, no timer of their own) on the real SettingsView, Recorder, gauges, fonts and atlases,
  * previews and the kit's Russian catalog. cluster-render is a stand-in inside this process: every ClusterRender client
  * (the engines', and any other the page opens) gets its hello from here and its messages are read here, so a test can
- * say which HUD size the car has (G-series 800x480, F-series 480x240), whether this cluster-render takes HUD slot probes,
- * and answer a probe step by step. The clock is virtual (setTimeout, setInterval, Date.now): a test moves it.
+ * say which HUD size the car has (G-series 800x480, F-series 480x240), and whether its hello offers HUD slot probes
+ * (0.36: the page asks none any more). The clock is virtual (setTimeout, setInterval, Date.now): a test moves it.
  * The page's ctx is a stand-in for the kit's (kit/runtime/mgu.js): the GPU path (the kit runs the screen: header chrome,
  * touch targets, 49 px more below the page, text at x1.165) or the software path (a picture for the HMI, no touch).
  *
  * The checks (the simple page's spec, section 5.3):
- *   1. No text under 20 px (18 on "Developer details" and for the mirror helper's lines).
+ *   1. No text under 20 px (18 on «Разработчик», the developer mode's view).
  *   2. Every character of every text is in the atlas of its family and size (no "?").
  *   3. Russian: no Latin words but the allowed names (themes, drive modes, HUD, BMW, CarPlay, units...), except on the
- *      developer details.
+ *      developer's lines.
  *   4. Nothing cut: no text past the page's edges or wider than its button, no "…" cut.
  *   5. Targets inside the view, at least 52 px high (56 but chips), at most 30 on a view, keys unique; the main screen
  *      11 (12 with a task or the line «Обновлено до …»; 10 / 11 without page_cams.js), "More" 14 (12 tiles since
@@ -38,15 +38,8 @@
  *   2 also finds atlas entries that are only an empty box (the original bake's ← ↑ → ↓ ✕ │ are), drawn or not: every
  *   value of page_text RU and of the kit's ru.json is looked at in label and bold at each size; 4 also takes the page's
  *   own count of texts it cut (page.js tx(): page.cuts / page.cutList) and numbers broken over two lines.
- * And: the HUD slot probe panel works only in P and standing, "Stop" always works, and a refused / ended /
- * display_gone sequence from cluster-render drives it (one question before the first probe, the test picture's layer,
- * a refusal for now asked again, hud_probe_end on Stop, out of P and on leaving the view; "Повторить шаг" after a step
- * that came to no answer, "Пропустить шаг", a scene in use, "К шагу N", all done only once every step has an answer;
- * 0.28.0: «Шаг не показан» and why for a step that ended with nothing shown, "shows 0x… (stock)" before the picture
- * showed kept to do (the place still held), the probe picture's big step numbers and coloured quarters;
- * hud_probe 0 and a connection not up are not "update"); calibration gives the theme keys back (Remove, and leaving it
- * with the arrows, the gallery, the switch); the mirror test runs again; "Не напоминать" takes T1 / T2
- * away; the tasks T1-T4 open their views; the page language switches on the fly; looking through every view changes no
+ * And: calibration gives the theme keys back (Remove, and leaving it with the arrows, the gallery, the switch); the
+ * task T4 opens its question; the page language switches on the fly; looking through every view changes no
  * setting and no readout cell; every text is drawn literal; no library call newer than Node 8 in the page's files; the
  * kit's settings list (app.json labels and options) has Russian for everything; app.json has c_on, h_on, uiLanguage,
  * only BTN_SETTINGS and lists the new files. 0.29.0, More > Recorder (page_recorder.js, on a stand-in recorder whose
@@ -67,8 +60,8 @@
  * path, 800x480 and 480x240): on / off, by drive mode, an engine missing, cluster-render missing or connecting, the
  * screen or the HUD taken, the car off, a fault, the demo and BMW's warnings demo (playing, its step, each reason it
  * can't start, stopped by a real warning; one demo at a time through the two buttons), the tasks, every map code, the PHEV modes, every sensor
- * group, Dyno's 13 cells, a moved HUD, the mirror helper's states, the probe panel's states.
- * 0.31.0 (sigDetails): «Проверки › Подробности для разработчика» in two tabs, «Общее» and «Сигналы» (the signal probe,
+ * group, Dyno's 13 cells, a moved HUD.
+ * 0.31.0 (sigDetails): the developer details (0.36: «О приложении › Разработчик») in tabs, «Общее» and «Сигналы» (the signal probe,
  * shared/sig_probe.js, on a stand-in): the chips, the rows with their counts, last values and states, «Проверить снова»
  * only when skipped or hung, the 18 px rows in two columns, the Signals / Runs / Settings lines of «Общее» (Runs: the
  * process's run timer, shared/runs.js, as main.js hands both engines ctx.runs), the version above the bottom; I2 (0.31.0
@@ -81,15 +74,17 @@
  * «Камеры: страны» on the sets of §V.6 in both HUD sizes (names and notes may go to 18 px there; the sources as the pack
  * names them, folded: page_cams.js raw()); «Подробности»: «Cams: …». The world's cameras: a real shared/cams_show.js on a
  * stand-in service (camsWorld), as main.js gives it to the engines and the page.
- * 0.34.0 (gBallViews): «Ещё › G-метр» starts with «Шар перегрузок» (the cluster's c_gBall: «в SPORT», «всегда», «никогда»;
- * a chip writes it alone) and its note in each of the eleven states, two lines at most, the view above 512 px; «Шкала» and
- * «След» as two lists side by side; no row without the cluster engine; the tile «шар в SPORT · шкала 1,2 g»; app.json
- * c_gBall after c_badgeBMW, "gBall" the cluster's own in main.js, the kit's catalog in Russian (and the cameras' still).
- * 0.34 (newsChecks, «Что нового», shared/page_news.js): the notes newest first, the newest of app.json's version, 4
- * kept (0.34, 0.33, 0.32, 0.31), 1-5 lines and 0-2 to do each in en and ru, every menu name in them a name the page
- * draws; the Russian words of the review (the layout «Авто», no «огни», no «макет»); the cameras' notes (the red's
- * default is app.json camsTol's, Maps on cluster 0.18, Bosnia and North Macedonia off, the border, «Общее»); only
- * page.js loads the file; a new data folder shows no line; an update shows «Обновлено до <v> · Что нового» first (12
+ * 0.34.0 (gBallViews; 0.36.0 the four chips): «Ещё › G-метр» starts with «Шар перегрузок» (the cluster's c_gBall: «SPORT и
+ * SPORT+», the default, «любой SPORT», «всегда», «никогда»; a chip writes it alone) and its note in each of its states
+ * (0.36.0: with the car in SPORT INDIVIDUAL, by that mode's own theme, c_inSportInd), two lines at most, the view
+ * above 512 px; «Шкала» and «След» as two lists side by side; no row without the cluster engine; the tile «шар в SPORT
+ * и SPORT+ · шкала 1,2 g»; app.json c_gBall after c_badgeBMW ("reset": 1), "gBall" the cluster's own in main.js, the
+ * kit's catalog in Russian (and the cameras' still).
+ * 0.34 (newsChecks, «Что нового», shared/page_news.js): the notes newest first, the newest of app.json's version, 3
+ * kept (0.36: 0.36, 0.35, 0.34), 1-5 lines and 0-2 to do each in en and ru, every menu name in them a name the page
+ * draws; the Russian words of the review (the layout «Авто», no «огни»); 0.36's notes for the driver only (no menu path
+ * into a developer's view in any version's notes, its cameras line and to-do at «Ещё › Сервер», the G-ball's at
+ * «Ещё › G-метр › Шар перегрузок», no «вся Европа» or built-in base); only page.js loads the file; a new data folder shows no line; an update shows «Обновлено до <v> · Что нового» first (12
  * places, the controller's order with «Камеры»), it opens the view and goes, also at the next start; a visit counts
  * once, 10 min apart, 5 at most; More's «Что нового» (last, a dot while the line is on); news.json older, this one,
  * done, newer (left as it is), torn, a list, null, another shape, a folder; the write through news.json.tmp, fsync,
@@ -97,11 +92,28 @@
  * both HUD sizes); the line gives way to the software path, a demo playing (the cameras' show too) and a fault, and
  * comes before the tasks; a page_news.js that does not load. A world that brings an earlier checks.json has read this
  * version's notes (makeWorld), unless it asks for the line (newsArmed).
- * 0.35 (btViews): «Проверки › Подробности для разработчика › Bluetooth», the helper's Bluetooth probe (mirror_probe.js
- * btState / btLines on a stand-in status and request socket): the third chip, the note in each state (read only, running,
- * no result, the helper's error, helper 0.2.0, none), the 18 px lines above the bottom, «Проверить снова» asking
- * {"op":"bt"}, the tab asking by itself for an old result or one of an earlier start, the log once per result, nothing
- * shaped like an address; and the helper's «BT: …» line on «Проверки».
+ * 0.36 B1 (aboutViews, devDoor, calParked, devDump, checksGone): the developer's checks gone (no «Проверки», no mirror
+ * test, HUD slot probe or Bluetooth tab, no tasks T1-T3 even with a hello offering probes, no dot on «Ещё»; More's tiles
+ * 11 and 12 «Сервер» and «О приложении»); «О приложении» (page_about.js) in each state: the displays and Cluster
+ * renderer in plain words, a fault in amber with its reason in a few words (never the raw message), the car's data stuck
+ * (also the main screen's amber line, after the faults; skipped is not stuck), where the log goes; the faults point to
+ * «Ещё» › «О приложении»; the developer mode's door (page_dev.js: five presses of the version row within 4 s, never four,
+ * never 1.2 s apart; «Включить» writes checks.json "dev" of this version; off at the door, by «Выключить режим
+ * разработчика», and for a "dev" of another version), «Разработчик» behind it (views of the mode are opened with it on:
+ * needDev), the «подогнано» tag only in the mode; «Калибровка» only parked (no chip in D, a chip drawn in P and pressed
+ * in D changes nothing); «Записать в журнал» (every line once as "dev dump: …", not twice in 5 s, never the key, the
+ * server or a position).
+ * 0.36.0 (sportIndViews): «Темы по режимам» › SPORT INDIVIDUAL (the cluster's c_inSportInd, hidden, «Как в SPORT»): the
+ * cell after SPORT only once the car has said SPORT INDIVIDUAL (hud.js sportIndSeen; SI7: kept over restarts in
+ * panel/modes_seen.json, and until then a note under the cells and in «Что нового») or it has a theme of its own, never
+ * on the HUD; «сейчас» on it in SPORT INDIVIDUAL (SI6: the main screen's arrows write c_inSportInd, SPORT and SPORT+
+ * keep theirs); its gallery «Как в SPORT», «Штатный BMW», then the themes, a pick writing c_inSportInd alone; the main
+ * card «для режима SPORT INDIVIDUAL»; with a plug-in hybrid six cells; app.json c_inSportInd after c_inElectric,
+ * main.js's own list, the kit's catalog; c_gBall's "reset": a saved «всегда» is «SPORT и SPORT+» once after the update
+ * (the kit's store), set again it stays.
+ * 0.36.0 (packageLists, the last look): PK1 the calibrations in no hudLayout option yet taken by the engine; PK2 app.json
+ * texts.ru for the Store; PK3 the package's notes; PK4 no RHMI component of a hidden setting (mgu.js; build.py with
+ * python3); PK5 the CHANGELOG entry of this version gives this suite's count (Node 8's skips included).
  *
  * It loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js; shared/panel and shared/hud are
  * apps/cat_clusters/panel and hud), like tools/hud_fit_check.js. Data goes to a temporary folder; nothing of the repo
@@ -111,6 +123,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const childProcess = require('child_process');
 const Module = require('module');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -197,7 +210,6 @@ Object.assign(process.env, {
     HUD_CLUSTER_SOCKET: path.join(TMP, 'render.sock'), MGU_RENDERD_SOCKET: path.join(TMP, 'no-renderd.sock'),
     WAZE_STATUS: path.join(TMP, 'waze.json'), WAZE_CTL: path.join(TMP, 'waze.sock'),
     WOC_PATCH: path.join(TMP, 'patch.sock'), WOC_PENDING: path.join(TMP, 'activation-pending'), WOC_BOOT_ID: path.join(TMP, 'boot_id'),
-    MIRROR_STATUS: path.join(TMP, 'mirror.json'), MIRROR_CTL: path.join(TMP, 'mirror.sock'),
     MGU_HUD_CLAIMS: path.join(TMP, 'claims'), SCREEN_DIR: path.join(TMP, 'screen'), REDLINE_SHARE_DIR: path.join(TMP, 'share'),
     MGU_RENDERER: 'software',
 });
@@ -328,7 +340,6 @@ ClusterRender.prototype._write = function (m) {
     const w = CURRENT, msg = decode(m);
     if (!w || !msg) return;
     w.sent.push({ c: this, m: msg, t: clock.now() });
-    if (msg.op === 'hud_probe' || msg.op === 'hud_probe_end') w.probeOps.push({ c: this, m: msg, t: clock.now() });
     if (msg.op === 'status') setImmediate(() => { if (CURRENT === w) this._event({ ev: 'status', text: w.statusText || '' }); });
 };
 /** A cluster-render event to client c, as its socket would bring it (the client's own _event). */
@@ -424,14 +435,15 @@ let worldSeq = 0;
  *      recorder (null: none, as when it failed to start; else a stand-in, fakeRecorder), rec (fn(view): that stand-in's
  *      view set up, design 5.6), clock (the car's clock, shared/car_clock.js, as main.js hands it to the engines and the
  *      page: { car: minutes the cluster shows, or null for nothing yet }; by default the cluster shows UTC+3, as the old
- *      default zone did; null: no clock at all, as when it failed to start) }
+ *      default zone did; null: no clock at all, as when it failed to start), sig (0.36: a signal probe for the page, as
+ *      main.js hands it: fakeSigProbe's) }
  */
 async function makeWorld(o) {
     o = o || {};
     if (CURRENT) dispose(CURRENT);
     const w = {
         name: o.name || ('world ' + (++worldSeq)), lang: o.lang || 'en', hudSize: o.hud || '800x480', probe: o.probe, path: o.path || 'gpu',
-        noRender: !!o.noRender, clients: [], sent: [], probeOps: [], logLines: [], kicks: 0, layoutFns: [], visFns: [], clicks: {},
+        noRender: !!o.noRender, clients: [], sent: [], logLines: [], kicks: 0, layoutFns: [], visFns: [], clicks: {},
         hidden: [], sheets: [], openSettings: 0, uiText: [], backFn: null, loopFn: null, last: null, statusText: '',
         spells: [], spellAnswer: null,
     };
@@ -506,11 +518,14 @@ async function makeWorld(o) {
         // 0.32: Maps on cluster's link (shared/woc_ctl.js) as main.js makes it; its sockets and files are not there (the
         // views say "no link") unless a test puts its state in (mapState); o.woc null: none (page_map.js says so)
         w.woc = o.woc === null ? null : makeWoc(w);
+        // 0.36 (B4): the Store's updater link (shared/store_link.js) as main.js makes it; no updater socket here (the
+        // view says «нет связи со Store») unless a test puts its state in (storeState); o.updater null: none
+        w.upd = o.updater === null ? null : makeUpdater(w);
         // 0.33.0: the speed cameras' display (a real shared/cams_show.js on a stand-in service, camsWorld), as main.js
         // gives it to both engines and the page; o.cams null: none (the card says «не запустились»), a function: set up
         w.cams = o.cams === null ? null : camsWorld(w, o.cams);
         w.engines.forEach((e) => { if (e.hud) e.hud.cams = w.cams ? w.cams.show : null; });
-        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec, clock: w.clock, woc: w.woc, cams: w.cams ? w.cams.show : null });
+        w.page = new Page(w.ctx, o.pageEngines ? w.engines.filter((e) => o.pageEngines.indexOf(e.id) >= 0) : w.engines, { recorder: w.rec, clock: w.clock, woc: w.woc, cams: w.cams ? w.cams.show : null, sig: o.sig || null, updater: w.upd });
         await Promise.resolve(w.page.start());
     } catch (e) { problem('page start [' + w.name + ']', e && e.stack || e); w.page = null; }
     await flush();
@@ -544,8 +559,16 @@ function makeWoc(w) {
         motion: { demo: () => { const h = eng(); const d = h && h.car && h.car.data ? h.car.data() : null; return !!(d && d.demo); },
             stage: () => { const r = real(); return r ? r.stage : undefined; }, gear: () => { const r = real(); return r ? r.gear : undefined; } } });
 }
+/** 0.36 (B4): the Store's updater link for a world, as main.js makes it (parked by the map link's rule); its socket a path that is not there. */
+function makeUpdater(w) {
+    let StoreLink;
+    try { StoreLink = require(path.join(SHARED, 'store_link.js')); } catch (e) { return null; }       // an older shared/ (--shared): none
+    return new StoreLink({ log: logger(w, 'store'), parked: () => (w.woc ? w.woc.parked() : { ok: false, why: 'noSpeed' }), app: { id: 'cat_clusters', version: APP_JSON.version },
+        path: path.join(TMP, 'no-updater.sock') });
+}
 function dispose(w) {
     if (w.woc) { try { w.woc.close(); } catch (e) { /* gone */ } }
+    if (w.upd) { try { w.upd.close(); } catch (e) { /* gone */ } }
     clock.dropWorld(w);
     w.clients.forEach((c) => { try { c.closed = true; c.sock = null; c.ready = false; } catch (e) { /* gone */ } });
     if (CURRENT === w) CURRENT = null;
@@ -812,15 +835,11 @@ const PNGS = [];
 function checkFrame(s, meta) {
     const where = s.lang + ' ' + meta.view + ' [' + s.path + ' ' + s.w.hudSize + (meta.state ? ' ' + meta.state : '') + ']';
     seenViews.add(s.lang + ' ' + meta.view);
-    let devLines = [];
-    try { devLines = require(path.join(SHARED, 'mirror_probe.js')).lines(); } catch (e) { devLines = []; }
-    // the mirror helper's lines (Latin, 18 px for the photo), also when cut or wrapped
     // 0.32: the reasons «Карта» shows as they came from Maps on cluster (English, under our words: page_map.js raw())
     const mapRaw = (s.w && s.w.page && s.w.page._mapRaw) || [];
     // 0.33.0: the sources of the cameras' base as the pack names them (Latin, folded to the page's letters: page_cams.js raw())
     const camsRaw = meta.view === 'camsCountries' ? (s.w && s.w.page && s.w.page._camsRaw) || [] : [];
-    const isDev = (t) => meta.dev || devLines.some((d) => d === t.s || (t.s.length > 12 && d.indexOf(t.s.replace(/(…|\.\.\.)$/, '')) >= 0)) ||
-        mapRaw.indexOf(t.s) >= 0 || camsRaw.indexOf(t.s) >= 0;
+    const isDev = (t) => meta.dev || mapRaw.indexOf(t.s) >= 0 || camsRaw.indexOf(t.s) >= 0;
     s.texts.forEach((t) => {
         if (t.frame) return;
         counts.texts++;
@@ -932,8 +951,10 @@ function optionLabels(key) { const s = APP_JSON.settings.find((x) => x.key === k
 // 0.34.0: the HUD's Auto layout is a word on the Russian page («Авто», themeName), not a Latin name: no 'Auto' here
 const THEME_NAMES = optionLabels('c_hudLayout').concat(optionLabels('h_hudLayout')).filter((n) => !/[()]/.test(n) && !/calibration/i.test(n)).filter((n) => n !== 'Auto');
 const LATIN_OK = THEME_NAMES.concat(optionLabels('c_badge'), [
-    'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'Apple', 'Google', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
+    'Cluster renderer', 'Cat Clusters CarPlay mirror', 'Cat Clusters', 'Cat', 'Clusters', 'mirror', 'CarPlay', 'CARPLAY', 'STORE', 'Apple', 'Google', 'G', 'Waze', 'Store', 'iDrive', 'Live Cockpit',
     'Android Auto',
+    // 0.36.0: every drive mode by the name the page gives it (hud.js modeText: the G-ball's note, SPORT INDIVIDUAL's cell)
+    'SPORT INDIVIDUAL', 'COMFORT INDIVIDUAL', 'ECO PRO INDIVIDUAL', 'COMFORT PLUS', 'ECO PRO PLUS', 'ADAPTIVE',
     'COMFORT', 'SPORT PLUS', 'SPORT+', 'SPORT', 'ECO PRO', 'HYBRID', 'ELECTRIC', 'HUD', 'BMW', 'ALPINA', 'PHEV', 'English', 'DEMO',
     // the recorder (0.29.0): its server's address as typed (the test's), the phone's hotspot path, GPS, https
     // (and the example in «Проверьте адрес: только имя сайта, например rec.example.com»)
@@ -969,8 +990,9 @@ function wholePhrase(s) { return FULL.has(s) || FULL.has(s.replace(/\.\.\.$/, '�
 // keeps each target's key, and the English one presses the same keys (the keys don't change with the language).
 const TILES = [
     ['p1', /Темы по режимам/], ['p2', /Датчики в темах/], ['p3', /Вид приборов/], ['p4', /Вид HUD/], ['p5', /HUD: положение/],
-    ['p6', /Предупреждения и лампы/], ['p7', /G-метр/], ['p8', /Машина и единицы/], ['p9', /(^| )Демо( |$)/], ['p10', /Проверки/],
-    ['p11', /Самописец/],
+    ['p6', /Предупреждения и лампы/], ['p7', /G-метр/], ['p8', /Машина и единицы/], ['p9', /(^| )Демо( |$)/], ['p11', /Самописец/],
+    // 0.36: «О приложении» where «Проверки» was (its «Разработчик ›» only in the developer mode: needDev)
+    ['about', /^О приложении/],
 ];
 const VIEWS = [
     { name: 'gallery_cluster', parent: 'main', by: 'pic:c' },
@@ -979,6 +1001,8 @@ const VIEWS = [
     // 0.32: the map's card opens «Карта», its «Ещё ›» opens «Карта › Ещё»
     { name: 'map', parent: 'main', by: /^Карта( |$)/ },
     { name: 'mapMore', parent: 'map', by: /^Ещё$/ },
+    // 0.36 (B4): «Карта › Ещё» › «Подробнее»: the reasons as they came
+    { name: 'mapRaw', parent: 'mapMore', by: /^Подробнее$/ },
     // 0.33.0: the cameras' card opens «Камеры», its «Страны» opens «Камеры: страны»
     { name: 'cams', parent: 'main', by: /^Камеры( |$)/ },
     { name: 'camsCountries', parent: 'cams', by: /^Страны/ },
@@ -987,14 +1011,18 @@ const VIEWS = [
 ].concat(TILES.map((t) => ({ name: t[0], parent: 'more', by: t[1] })), [
     { name: 'badge', parent: 'p3', by: /Шильдик/ },
     { name: 'gallery_mode', parent: 'p1', by: /COMFORT|Всегда/ },
-    { name: 'calibration', parent: 'p10', by: /Калибровка/ },
-    { name: 'details', parent: 'p10', by: /Подробности для разработчика/, dev: true },
+    // 0.36: «Разработчик» (page_dev.js) behind «О приложении», in the developer mode only (open() turns it on first);
+    // its tabs «Сигналы» and «Калибровка» are drawn in traverse
+    { name: 'details', parent: 'about', by: /^Разработчик/, dev: true, needDev: true },
     { name: 'pick_units', parent: 'p8', by: /^Единицы /, overlay: true },
     { name: 'pick_colours', parent: 'p4', by: /Цвета/, overlay: true },
     { name: 'confirm_reset', parent: 'p2', by: /Вернуть как было/, overlay: true },
-    // the recorder (0.29.0): "Стереть всё" asks first; the server row with an address set gives a list
+    // the recorder (0.29.0): "Стереть всё" asks first
     { name: 'confirm_wipe', parent: 'p11', by: /Стереть всё/, overlay: true },
-    { name: 'pick_server', parent: 'p11', by: /Сервер/, overlay: true },
+    // B3 (0.36): «Сервер» (page_server.js), opened by «Самописец»'s row (B1's tile in More opens the same view);
+    // «Отключить» asks first
+    { name: 'server', parent: 'more', by: /^Сервер/ },   // More's tile (0.36); «Самописец»'s row opens it too
+    { name: 'confirm_disconnect', parent: 'server', by: /^Отключить$/, overlay: true },
 ]);
 const VIEW = {};
 VIEWS.forEach((v) => { VIEW[v.name] = v; });
@@ -1035,6 +1063,8 @@ async function goMain(w) {
 /** Open view name from the main screen (through its parents); the frame of it, or throws. */
 async function open(w, name) {
     const v = VIEW[name];
+    // 0.36: a view of the developer mode: the mode on first (page_dev.js setDev, as «Включить» at the door does)
+    if (v.needDev && w.page && w.page.devPage && !w.page.devPage.devOn(w.page)) w.page.devPage.setDev(w.page, true);
     const s0 = v.parent === 'main' ? await goMain(w) : await open(w, v.parent);
     let i = -1;
     if (w.lang === 'ru' || !NAVKEY[name]) {
@@ -1096,14 +1126,23 @@ async function traverse(lang, hud) {
         viewChecks(w, s, v.name);
         try { await backCheck(w, s, v.name); } catch (e) { issue('back', lang + ' ' + v.name, e.message); }
     }
-    // "All settings as a list": the kit's settings (ctx.openSettings, K5)
+    // "All settings as a list": the kit's settings (ctx.openSettings, K5); 0.36: a row of «О приложении»
     try {
-        const more = await open(w, 'more');
+        const more = await open(w, 'about');
         const i = lang === 'ru' ? find(more, /Все настройки списком/) : more.keys.indexOf(NAVKEY.allSettings);
         if (lang === 'ru' && i >= 0) NAVKEY.allSettings = more.keys[i];
         const n = w.openSettings;
-        if (i < 0) issue('views', lang + ' ' + hud, 'no "Все настройки списком" in More');
+        if (i < 0) issue('views', lang + ' ' + hud, 'no "Все настройки списком" in «О приложении»');
         else { await pressAt(w, more, i); ok(w.openSettings === n + 1, lang + ' ' + hud + ': "Все настройки списком" opens the kit\'s settings (ctx.openSettings)', 'openSettings calls ' + (w.openSettings - n)); }
+    } catch (e) { issue('views', lang + ' ' + hud, e.message); }
+    // 0.36: «Разработчик»'s other two tabs: «Сигналы» (no probe in this world: it says so) and «Калибровка» (parked)
+    try {
+        let s = await open(w, 'details');
+        s = await pressKey(w, s, 'details:tab:sig');
+        checkFrame(s, { view: 'details', state: 'signals', dev: true });
+        s = await pressKey(w, s, 'details:tab:cal');
+        checkFrame(s, { view: 'details', state: 'calibration' });
+        if (lang === 'ru') ['Сетка на приборах', 'Окно карты на приборах', 'Сетка на HUD', 'Окно HUD', 'Убрать калибровку'].forEach((x) => { if (!s.has(x)) issue('words', lang + ' details calibration [' + hud + ']', 'no ' + x); });
     } catch (e) { issue('views', lang + ' ' + hud, e.message); }
     // the tank: the kit's sheet (pick_sheet.js), drawn here as the kit would (0.30.0: no time zone row, the time is the car's)
     try {
@@ -1168,38 +1207,46 @@ function mainChecks(w, s, state) {
 
 /** What the spec says a view shows (Russian words, checked on the Russian run). */
 const EXPECT = {
-    // 0.35: the newest notes, the Bluetooth check (its menu path ends in «Bluetooth», a Latin name on the page)
-    news: [/^ЧТО ДЕЛАТЬ$/, /^Проверка Bluetooth: можно ли будет показывать RaceBox на приборах вживую$/, /^«Ещё» › «Проверки» › «Подробности для разработчика» › «Bluetooth»$/, /Эта страница всегда в «Ещё»/],
-    more: [/^Что нового$/, /Темы по режимам/, /Датчики в темах/, /Вид приборов/, /Вид HUD/, /HUD: положение/, /Предупреждения и лампы/, /G-метр/, /Машина и единицы/, /(^| )Демо( |$)/, /Самописец/, /Проверки/, /Все настройки списком/],
+    // 0.36: the newest notes, for the driver: the cameras after pairing, «О приложении» instead of «Проверки»
+    news: [/^ЧТО ДЕЛАТЬ$/, /^Камеры скорости — только с вашего сервера, когда он принял машину$/, /^Вместо «Проверок» — «О приложении»: версии, сбои, журнал и все настройки$/,
+        /^«Ещё» › «О приложении»$/, /Эта страница всегда в «Ещё»/],
+    more: [/^Что нового$/, /Темы по режимам/, /Датчики в темах/, /Вид приборов/, /Вид HUD/, /HUD: положение/, /Предупреждения и лампы/, /G-метр/, /Машина и единицы/, /(^| )Демо( |$)/, /Самописец/, /^Сервер$/, /^О приложении$/],
     p1: [/Менять тему с режимом езды/, /COMFORT/, /SPORT/, /ECO PRO/],
-    p3: [/Шильдик/, /Карта в теме/, /Ночью темнее/, /Показывать наддув/, /Предупреждения BMW внутри темы/, /Не закрывать нижнюю полосу BMW/, /Праздничное оформление/],
+    p3: [/Шильдик/, /Сама карта — в карточке «Карта» на главном экране\./, /Ночью темнее/, /Показывать наддув/, /Предупреждения BMW внутри темы/, /Не закрывать нижнюю полосу BMW/, /Праздничное оформление/],
     // 0.28.0: the directions' note names both sources (BMW's guidance, else Maps on cluster's own turn)
     p4: [/Цвета/, /Часы/, /Температура масла/, /Температура охлаждающей жидкости/, /Наддув/, /Подсказки поворотов/, /Сначала от навигации BMW, иначе от «Карт на приборах»/],
     p5: [/Размер/, /По центру/],
     p6: [/МИГАТЬ КРАСНЫМ, ЕСЛИ ВЫШЕ/i, /ЛАМПЫ ПЕРЕКЛЮЧЕНИЯ/i, /Отсечка/, /Беречь холодный мотор/, /Проверить лампы/],
     p7: [/Шкала/, /След/, /Поменять лево и право/, /Торможение сверху/, /Сбросить/],
     p8: [/МАШИНА/i, /Бак/, /Запускать вместе с машиной/, /Язык страницы/, /^Единицы$/, /Часы/],
-    p9: [/ПОЕЗДКА/, /Показать демо/, /УВЕДОМЛЕНИЯ BMW/, /Показать уведомления BMW/],
-    p10: [/ЗЕРКАЛО КАРТЫ CARPLAY/i, /МЕСТО НА HUD НАД СКОРОСТЬЮ/i, /Калибровка/, /Подробности для разработчика/],
-    p11: [/ЗАПИСЬ/, /ОТПРАВКА/, /Записывать поездки/, /Сервер/, /Отправить сейчас/, /Стереть всё/, /На флеше: 4,2 из 32,0 МБ · 3 поездки/,
-        /Наберите один раз латиницей — только имя сайта, без паролей\./, /Пишет датчики и GPS каждой поездки/],
+    p9: [/ПОЕЗДКА/, /Показать демо/, /УВЕДОМЛЕНИЯ BMW/, /Показать уведомления BMW/, /^КАМЕРЫ$/, /^Показать на приборке$/, /^Пять шагов, около 30 секунд\. Только на приборах, стоя\.$/],
+    // 0.36: «О приложении» (page_about.js) with the mode off: no «Разработчик ›»
+    about: [/^Cat Clusters \d+\.\d+\.\d+$/, /^ЧТО РАБОТАЕТ$/, /^Приборы: /, /^HUD: /, /^Cluster renderer: /, /^Все настройки списком$/, /^ЖУРНАЛ$/, /^ДАННЫЕ$/,
+        /^Камеры: участники OpenStreetMap, лицензия ODbL\./],
+    p11: [/ЗАПИСЬ/, /ОТПРАВКА/, /Записывать поездки/, /^Сервер$/, /^привязан$/, /Отправить сейчас/, /Стереть всё/, /На флеше: 4,2 из 32,0 МБ · 3 поездки/,
+        /Пишет датчики и GPS каждой поездки/],
     confirm_wipe: [/^Стереть все поездки на флеше\?$/, /4,2 МБ, 3 поездки\. Что уже на сервере, там и останется\./, /^Стереть$/, /^Отмена$/],
-    pick_server: [/^Другой адрес$/, /^Отключить от сервера$/],
-    calibration: [/Сетка на приборах/, /Окно карты на приборах/, /Сетка на HUD/, /Окно HUD/, /Убрать калибровку/],
+    // B3 (0.36): «Сервер»
+    server: [/^АДРЕС$/, /^Сервер$/, /^rec\.example\.ru$/, /Наберите один раз латиницей — только имя сайта, без паролей\./, /^Привязан$/, /^ЧТО ДАЁТ$/,
+        /База камер \(только привязанной машине\), журнал приложения после поездки/, /^Подключить заново$/, /^Отключить$/, /Ваш сервер: база камер/],
+    confirm_disconnect: [/^Отключить от сервера rec\.example\.ru\?$/, /Поездки останутся на флеше\. Камеры и отправка вернутся/, /^Отключить$/, /^Отмена$/],
     badge: [/СЕРИЯ/i, /МОДЕЛЬ/i, /Буквы BMW перед моделью/, /Без шильдика/],
     gallery_cluster: [/ТЕМА ПРИБОРОВ/],
     gallery_hud: [/РАСКЛАДКА HUD/],
     gallery_mode: [/Штатные BMW/],
     map: [/Показывать на/, /Карта в теме/, /^Ещё$/],
-    mapMore: [/^CarPlay: /, /Перезапуск CarPlay/, /Обновить состояние/, /Android Auto, свои настройки водителей и журналы/],
+    // 0.36 (B4): the logs, «Подробнее ›»; «Обновить состояние» in the developer mode only (mapB4)
+    // (the logs' button and «Android Auto…» only with Maps on cluster there: mapB4's «logs: parked»; this world has none)
+    mapMore: [/^CarPlay: /, /Перезапуск CarPlay/, /^Подробнее$/],
+    mapRaw: [/^КАРТА И CARPLAY$/, /^STORE$/],
     // 0.33.0: «Камеры» (the stand-in's view: the server's base, the position from navigation) and «Камеры: страны» (defaults)
     cams: [/^Предупреждаю$/, /^на приборке и на HUD$/, /Предупреждать о камерах/, /Показывать на/, /Предупреждать за/, /Красный при превышении на/, /^КАКИЕ$/,
-        /^Обычные и зоны$/, /^Светофоры$/, /^Участки$/, /^Мобильные$/, /Показать на приборке/, /^Позиция от машины: есть$/, /^из навигации, 3 раза в секунду$/,
-        /^База: с вашего сервера от \d\d\.\d\d/, /^43 159 камер в 38 странах · проверена сегодня/, /^Страны/, /вкл\. 42 \(с камерами 38\) · выкл\. 14/, /^Обновить базу сейчас$/,
+        /^Обычные и зоны$/, /^Светофоры$/, /^Участки$/, /^Мобильные$/, /^Позиция от машины: есть$/,
+        /^База: с вашего сервера от \d\d\.\d\d/, /^43 159 камер в 38 странах · проверена (сегодня|вчера)/, /^Страны/, /вкл\. 42 \(с камерами 38\) · выкл\. 14/, /^Обновить базу сейчас$/,
         /^На HUD: /, /^Данные: участники OpenStreetMap, лицензия ODbL; открытые данные стран$/],
     camsCountries: [/^ПРЕДУПРЕЖДАЮ \(37\)$/, /^ВЫКЛЮЧЕНО \(14\)$/, /^ТОЛЬКО ЗОНЫ$/, /^БЕЗ МОБИЛЬНЫХ$/, /^НЕТ ДАННЫХ$/, /^ИСТОЧНИКИ$/, /Германия: водителю нельзя — 75 евро и балл/,
         /Лихтенштейн — считаем так же/, /^КАК ВКЛЮЧИТЬ$/, /\(c\) OpenStreetMap contributors, ODbL; Ministere de l'Interieur/, /смотрите на знаки/],
-    details: [/UI language/, /px on the 480 x 240 HUD|px on the 800 x 480 HUD/, /Cat Clusters \d+\.\d+\.\d+/, /^Recorder: car-3f9a2c · off · rec off · up sending · q 2 sent - bad 7 lost 0 · 4\.2 of 32\.0 MiB · HTTP 201 · GPS ok$/],
+    details: [/UI language/, /px on the 480 x 240 HUD|px on the 800 x 480 HUD/, /Cat Clusters \d+\.\d+\.\d+ · developer mode/, /^Recorder: car-3f9a2c · off · rec off · up sending · q 2 sent - bad 7 lost 0 · 4\.2 of 32\.0 MiB · HTTP 201 · GPS ok$/],
 };
 function viewChecks(w, s, name) {
     const where = w.lang + ' ' + name + ' [' + w.path + ' ' + w.hudSize + ']';
@@ -1210,6 +1257,13 @@ function viewChecks(w, s, name) {
         issue('main', where, 'the controller\'s order in More: Back, the 12 tiles, «Что нового» last (' + s.keys.join(' ') + ')');
     // the recorder: Back and four places (design 8.3: the switch, the server, "Отправить сейчас", "Стереть всё")
     if (name === 'p11' && s.targets.length !== 5) issue('main', where, s.targets.length + ' targets (Back and 4): ' + s.keys.join(' '));
+    // 0.36: «О приложении» with the mode off: Back, the version row (the door), «Все настройки списком»; nothing of the mode
+    if (name === 'about' && s.sig !== 'back|about:version|about:all') issue('main', where, 'targets ' + s.keys.join(' ') + ' (Back, about:version, about:all)');
+    // B3 (0.36): «Сервер»: Back, the address row, «Подключить заново», «Отключить» (parked, a server set)
+    if (name === 'server' && s.keys.join(' ') !== 'back srv:host srv:reconnect srv:forget') issue('main', where, 'targets ' + s.keys.join(' ') + ' (back srv:host srv:reconnect srv:forget)');
+    // B3: the cameras' show is «Демо»'s (moved from «Камеры»): its button there, none in «Камеры»
+    if (name === 'p9' && s.keys.indexOf('camsDemo') < 0) issue('views', where, 'no target camsDemo (the cameras\' show)');
+    if (name === 'cams' && s.keys.indexOf('camsDemo') >= 0) issue('views', where, 'the cameras\' show still in «Камеры»');
     if (name === 'gallery_cluster' && s.targets.length !== 14) issue('main', where, s.targets.length + ' targets (13 themes and Back: 14)');
     if (name === 'gallery_hud' && s.targets.length !== 14) issue('main', where, s.targets.length + ' targets (13 layouts and Back: 14)');
     if (name === 'p3' && w.lang === 'ru') {
@@ -1245,12 +1299,17 @@ function viewChecks(w, s, name) {
 
 async function viewStates(lang) {
     const L = lang === 'ru';
-    const mirror = (o) => () => fs.writeFileSync(process.env.MIRROR_STATUS, JSON.stringify(Object.assign({ version: '0.2.0', at: clock.now(), socket: true }, o)));
-    const noMirror = () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } };
     const S = [
         { view: 'p1', state: 'HUD', press: [/^HUD$/], keys: ['eng:hud'] },
         { view: 'p1', state: 'one theme for all', o: { values: { c_byMode: false } }, expect: L && [/Всегда/] },
         { view: 'p1', state: 'plug-in hybrid', set: (w) => { eng(w, 'cluster').phevSeen = true; }, expect: L && [/HYBRID/, /ELECTRIC/] },
+        // 0.36.0: SPORT INDIVIDUAL's cell (sportIndViews checks its rules): said by the car, «Как в SPORT»; its own theme, «сейчас» on
+        // it; with the plug-in hybrid's two (six cells, the narrowest)
+        { view: 'p1', state: 'SPORT INDIVIDUAL said', set: (w) => { eng(w, 'cluster')._driveMode('sport', 'individual', 3); }, expect: L && [/SPORT INDIVIDUAL/, /Как в SPORT/] },
+        { view: 'p1', state: 'SPORT INDIVIDUAL, its own theme', o: { values: { c_inSportInd: 'cruise' } }, set: (w) => { eng(w, 'cluster')._driveMode('sport', 'individual', 3); },
+            expect: L && [/SPORT INDIVIDUAL/, /Cruise/, /сейчас/] },
+        { view: 'p1', state: 'SPORT INDIVIDUAL and a plug-in hybrid', o: { values: { c_inSportInd: 'cruise' } },
+            set: (w) => { const c = eng(w, 'cluster'); c.phevSeen = true; c._driveMode('sport', 'individual', 3); }, expect: L && [/SPORT INDIVIDUAL/, /HYBRID/, /ELECTRIC/] },
         { view: 'p2', state: 'Dyno (13 cells)', press: [/^Dyno$/], keys: ['slots:dyno'] },
         { view: 'p2', state: 'a theme without cells', o: { values: { c_hudLayout: 'minimal', c_byMode: false } }, expect: L && [/В этой теме нет ячеек для датчиков/] },
     ].concat(['Engine', 'Temps', 'Chassis', 'Fuel', 'Tyres', 'Drive'].map((c) => ({ view: 'p2', state: 'sensor group ' + c, keys: ['cat:' + c] })),
@@ -1288,7 +1347,7 @@ async function viewStates(lang) {
         { view: 'p9', state: 'stopped by a real one ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoEnded = () => ({ why: 'a real BMW warning', at: clock.now() }); }, expect: L && [/Показ остановлен: пришло настоящее сообщение BMW/] },
         { view: 'p9', state: 'stopped as the car moved ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoEnded = () => ({ why: 'the car moved', at: clock.now() }); }, expect: L && [/Показ остановлен: машина поехала/] },
         { view: 'p9', state: 'cluster theme off ' + hud, o: { hud, values: { c_on: false } }, expect: L && [/^Сначала включите тему на приборах$/], noAlerts: true },
-        { view: 'p9', state: 'no cluster engine ' + hud, o: { hud, noCluster: true }, expect: L && [/Приборы не запустились — подробности: «Ещё» › «Проверки»/], noAlerts: true },
+        { view: 'p9', state: 'no cluster engine ' + hud, o: { hud, noCluster: true }, expect: L && [/Приборы не запустились — подробности: «Ещё» › «О приложении»/], noAlerts: true },
         // why it can't start (hud.js alertsDemoBlocked), each in the page's words (2 lines at most, nothing cut)
         { view: 'p9', state: 'warnings, the lever not in P ' + hud, o: { hud, lever: 'D' }, expect: L && [/^Поставьте рычаг в P и остановитесь$/], noAlerts: true },
         { view: 'p9', state: 'warnings, no lever from the car ' + hud, o: { hud, lever: null }, expect: L && [/^Поставьте рычаг в P и остановитесь$/], noAlerts: true },
@@ -1304,14 +1363,10 @@ async function viewStates(lang) {
         ['noWidgets', /Показ остановлен: эта тема не рисует уведомления BMW/], ['notag', /Показ остановлен: метка DEMO пропала с приборов/],
         ['alertsOff', /Показ остановлен: «Предупреждения BMW внутри темы» выключены/], ['rebuild', /Показ остановлен: тема сменилась — запустите снова/],
     ].map((k) => ({ view: 'p9', state: 'stopped: ' + k[0] + ' ' + hud, o: { hud }, set: (w) => { eng(w, 'cluster').alertsDemoEnded = () => ({ why: k[0], key: k[0], at: Date.now(), ago: 1000 }); }, expect: L && [k[1]] }))), []), [
-        { view: 'p10', state: 'mirror waiting', pre: mirror({ grab: { state: 'waiting' } }), after: noMirror },
-        { view: 'p10', state: 'mirror running', pre: mirror({ busy: { op: 'stream', step: 'grab 2/3' }, grab: { state: 'running' } }), after: noMirror },
-        { view: 'p10', state: 'mirror done', pre: mirror({ grab: { state: 'done', jpeg: { bytes: 41000, w: 1088, h: 480, ms: 61 }, stream: [{ name: 'a', geo: '1088x480', fps: 10, fpsMeas: 9.8, cpu: { grabber: 12, node: 3, winston: 1, system: 20 }, tempBefore: 51, tempAfter: 53 }] }, carplay: { screen: 'map' } }), after: noMirror },
-        { view: 'p10', state: 'probes on', o: { hud: '480x240', probe: 1 } },
         { view: 'badge', state: 'series X', press: [/^X$/], keys: ['series:X'] },
         { view: 'badge', state: 'M135i set', o: { values: { c_badge: 'M135i' } } },
-        { view: 'details', state: 'byMode, F-series', o: { hud: '480x240', probe: 1 }, dev: true },
-    ], recStates(L));
+        { view: 'details', state: 'byMode, F-series', o: { hud: '480x240' }, dev: true },
+    ], recStates(L), serverStates(L));
     for (const st of S) {
         let w;
         try {
@@ -1380,10 +1435,31 @@ function recStates(L) {
         st('autoStart off', (v) => { v.rec = 'wait'; v.autoStart = false; }, { recOn: true, autoStart: false }, [/Пишет, только пока Cat Clusters открыт: включите «Запускать вместе с машиной»/]),
         st('no GPS', (v) => { v.rec = 'wait'; v.gps = 'none'; }, on, [/^GPS от машины не приходит — пишу без него$/]),
         st('everything at once', (v) => { v.rec = 'rec'; v.full = true; v.gps = 'none'; v.autoStart = false; v.trip = { id: 't0123456789ab', secs: 61 }; Object.assign(v.store, { trips: 1, segs: 1 }); Object.assign(v.up, { state: 'pairing', code: '482193', paired: false }); },
-            { recOn: true, autoStart: false }, [/^Пишет · 1:01$/, /Флеш заполнен/, /Пишет, только пока Cat Clusters открыт/, /GPS от машины не приходит/, /^482 193$/, /· 1 поездка$/]),
+            { recOn: true, autoStart: false }, [/^Пишет · 1:01$/, /Флеш заполнен/, /Пишет, только пока Cat Clusters открыт/, /GPS от машины не приходит/, /^ждёт подтверждения · код 482 193$/, /· 1 поездка$/]),
         st('the flash empty', (v) => { Object.assign(v.store, { bytes: 0, trips: 0, segs: 0, unsentSegs: 0, lastSentAt: null }); v.up.state = 'idle'; v.up.lastAt = null; }, on, [/На флеше: 0,0 из 32,0 МБ · 0 поездок/, /^Нечего отправлять$/]),
+        st('retry, no answer', (v) => { Object.assign(v.up, { state: 'retry', http: null }); }, on, [/^Сервер не отвечает — повторю позже$/]),
+        st('refused', (v) => { v.up.state = 'refused'; v.up.http = 401; }, on, [/^Сервер не принял машину$/, /^не принял машину$/]),
+        st('no recorder', null, on, [/^Самописец не запустился$/, /^Отправка недоступна$/, /^недоступен$/], { o: { values: on, recorder: null } }),
+    ].concat(REC_UP.map((u) => st('up ' + u[0], (v) => {
+        v.up.state = u[0];
+        if (u[0] === 'noserver') { v.up.host = null; v.up.paired = false; }
+        if (u[0] === 'retry') v.up.http = 502;
+        if (u[0] === 'idle') v.store.unsentSegs = 0;
+    }, on, [u[1]])));
+}
+
+/** B3 (0.36): «Сервер» (page_server.js) in each state, for viewStates: the generic checks on each, and its Russian words. */
+function serverStates(L) {
+    const on = { recOn: true };
+    const st = (state, rec, values, expect, extra) => Object.assign({ view: 'server', state: 'server ' + state, o: { values: values || on, rec }, expect: L && expect }, extra);
+    return [
+        st('paired', null, on, [/^rec\.example\.ru$/, /^Привязан$/]),
+        st('no server', (v) => { Object.assign(v.up, { state: 'noserver', host: null, paired: false }); }, on, [/^не задан$/, /^Сервер не задан$/]),
         st('pairing, the code', (v) => { Object.assign(v.up, { state: 'pairing', code: '482193', paired: false }); }, on,
             [/^КОД ДЛЯ СЕРВЕРА$/, /^482 193$/, /Откройте rec\.example\.ru на телефоне и нажмите «Принять» рядом с этим кодом/]),
+        st('pairing, the code, moving', (v) => { Object.assign(v.up, { state: 'pairing', code: '482193', paired: false }); }, on,
+            [/^482 193$/, /Откройте страницу вашего сервера на телефоне и нажмите «Принять» рядом с этим кодом/, /^видно на стоянке$/, /^Только на стоянке$/],
+            { set: (w) => { eng(w, 'cluster')._moving = () => true; } }),
         st('pairing, no code yet', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false }); }, on, [/Откройте rec\.example\.ru на телефоне и нажмите «Открыть сопряжение» — код появится здесь/]),
         st('pairing, the window closed, a path', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false, why: 'closed', url: 'rec.example.ru:8443/cc' }); }, on,
             [/Откройте rec\.example\.ru:8443\/cc на телефоне и нажмите «Открыть сопряжение» — код появится здесь/]),
@@ -1394,15 +1470,13 @@ function recStates(L) {
         st('pairing, too many waiting', (v) => { Object.assign(v.up, { state: 'pairing', code: null, paired: false, why: 'busy', http: 429 }); }, on,
             [/^На сервере слишком много запросов$/, /Отклоните лишние на странице «Машины и сопряжение»/]),
         st('offline, not paired', (v) => { Object.assign(v.up, { state: 'offline', paired: false }); }, on, [/Код появится, когда у iDrive будет интернет/]),
-        st('retry, no answer', (v) => { Object.assign(v.up, { state: 'retry', http: null }); }, on, [/^Сервер не отвечает — повторю позже$/]),
+        st('dns', (v) => { Object.assign(v.up, { state: 'dns' }); }, on, [/^Не нахожу сервер$/]),
         st('refused: connect again', (v) => { v.up.state = 'refused'; v.up.http = 401; }, on, [/^Сервер не принял машину$/, /^Подключить заново$/]),
-        st('no recorder', null, on, [/^Самописец не запустился$/, /^Отправка недоступна$/], { o: { values: on, recorder: null } }),
-    ].concat(REC_UP.map((u) => st('up ' + u[0], (v) => {
-        v.up.state = u[0];
-        if (u[0] === 'noserver') { v.up.host = null; v.up.paired = false; }
-        if (u[0] === 'retry') v.up.http = 502;
-        if (u[0] === 'idle') v.store.unsentSegs = 0;
-    }, on, [u[1]])));
+        st('refused by the cameras, the uploader paired', (v) => { Object.assign(v.up, { state: 'idle', paired: true }); }, on, [/^Сервер не принял машину$/, /^Подключить заново$/], {
+            o: { values: on, rec: (v) => { Object.assign(v.up, { state: 'idle', paired: true }); }, cams: (cv) => { cv.data.src = 'nokey'; Object.assign(cv.dl, { state: 'refused', why: 'refused', canCheck: false }); cv.pos.state = 'off'; } },
+        }),
+        st('no recorder', null, on, [/^Отправка недоступна$/, /^не задан$/], { o: { values: on, recorder: null } }),
+    ];
 }
 
 /* ---------------- check 7: ‹ ›, the switches, the gallery ---------------- */
@@ -1485,7 +1559,9 @@ async function calibrationKeys() {
     const w = await makeWorld({ name: 'calibration keys', lang: 'ru', hud: '480x240', values: { c_byMode: true, c_hudLayout: 'track', c_on: true } });
     if (!w.page) return;
     const st = () => 'byMode ' + w.store.get('c_byMode') + ', hudLayout ' + w.store.get('c_hudLayout') + ', on ' + w.store.get('c_on') + ', calPrev ' + JSON.stringify(w.page.status.get('calPrev'));
-    const cal = async (key) => { let s = await open(w, 'calibration'); s = await pressKey(w, s, key); return s; };
+    // 0.36: «Калибровка» is a tab of «Разработчик» (page_dev.js)
+    const calTab = async () => { const s = await open(w, 'details'); return pressKey(w, s, 'details:tab:cal'); };
+    const cal = async (key) => { let s = await calTab(); s = await pressKey(w, s, key); return s; };
     await cal('cal:cluster:grid');
     ok(w.store.get('c_byMode') === false && w.store.get('c_hudLayout') === 'grid' && w.store.get('c_on') === true, T + ': "Сетка на приборах": the grid alone (byMode off for it)', st());
     let s = await goMain(w);
@@ -1494,7 +1570,7 @@ async function calibrationKeys() {
     s = await pressKey(w, s, 'gallery:cluster');
     s = await pressKey(w, s, 'look:gt3');
     await cal('cal:cluster:mapcal');
-    s = await open(w, 'calibration');
+    s = await calTab();
     s = await pressKey(w, s, 'cal:off');
     ok(w.store.get('c_hudLayout') === 'gt3' && w.store.get('c_byMode') === true, T + ': GT3 picked after a calibration left by ›; calibrate again and "Убрать калибровку": GT3 and byMode as before it', st());
     // a pick in the gallery from a calibration: byMode back, the pick where the arrows write now
@@ -1510,7 +1586,7 @@ async function calibrationKeys() {
     s = await goMain(w);
     s = await pressKey(w, s, 'on:cluster');
     ok(w.store.get('c_on') === false && w.store.get('c_hudLayout') === 'm' && w.store.get('c_byMode') === true, T + ': the cluster switch off in a calibration: its own theme back (it shows when on again)', st());
-    s = await open(w, 'calibration');
+    s = await calTab();
     s = await pressKey(w, s, 'cal:off');
     ok(w.store.get('c_on') === false && w.store.get('c_hudLayout') === 'm' && w.store.get(h0) !== 'wincal' && !w.page.status.get('calPrev'),
         T + ': "Убрать калибровку" then: the HUD back, the cluster as the driver left it', st() + ', ' + h0 + ' ' + w.store.get(h0));
@@ -1544,15 +1620,20 @@ async function states(lang) {
         { state: 'BMW warnings demo plays', o: {}, set: (w) => { const c = eng(w, 'cluster'); c.alertsDemoPlaying = () => true; c.alertsDemoLeft = () => 42000; }, expect: L && [/Показ уведомлений · осталось 42 с/], chip: L ? 'ДЕМО' : 'DEMO' },
         { state: 'BMW warnings demo plays, F-series', o: { hud: '480x240', values: { tankLitres: 50, engineNm: 450, engineKw: 225, c_badge: 'M135i' }, files: { 'panel/checks.json': { onMigrated: '2026-12-01T00:00:00.000Z', f40Asked: '2026-12-13T00:00:00.000Z', f40EngineAsked: '2026-12-13T00:00:00.000Z' } } },
             set: (w) => { const c = eng(w, 'cluster'); c.alertsDemoPlaying = () => true; c.alertsDemoLeft = () => 42000; }, expect: L && [/Показ уведомлений · осталось 42 с/], chip: L ? 'ДЕМО' : 'DEMO' },
-        { state: 'F-series, tasks', o: { hud: '480x240', probe: 1 }, expect: L && [/Опыт с HUD ждёт вас: только на стоянке, рычаг в P/, /ещё 1/], task: true, press: L && /МЕСТО НА HUD НАД СКОРОСТЬЮ/i },
+        // 0.36: a cluster-render whose hello offers HUD slot probes brings no task any more (T2 nagged forever): T4 alone
+        { state: 'F-series, hud_probe 1 in the hello', o: { hud: '480x240', probe: 1 }, expect: L && [/Это BMW M135i \(F40\)\?/], absent: /Опыт с HUD|ещё 1|· 1 more/, task: true },
         { state: 'T4 alone', o: { hud: '480x240' }, expect: L && [/Это BMW M135i \(F40\)\? Подставить бак, шильдик, мотор и отсечку/], task: true, press: L && /Поставлю бак 50 л/ },
         // answered before 0.27.0 (tank and badge only): asked once more while the engine is still the B58's
         { state: 'T4 again for the engine', o: { hud: '480x240', values: { tankLitres: 50, c_badge: 'M135i' }, files: { 'panel/checks.json': { onMigrated: '2026-12-01T00:00:00.000Z', f40Asked: '2026-12-13T00:00:00.000Z' } } }, expect: L && [/Подставить бак, шильдик, мотор и отсечку/], task: true, press: L && /мотор 450 Н·м и 225 кВт и отсечку 6 500 об\/мин/ },
         { state: 'T4 answered with the engine', o: { hud: '480x240', values: { tankLitres: 50, c_badge: 'M135i', engineNm: 450, engineKw: 225 }, files: { 'panel/checks.json': { onMigrated: '2026-12-01T00:00:00.000Z', f40Asked: '2026-12-13T00:00:00.000Z' } } }, expect: L && [/Всё работает/] },
-        { state: 'HUD put back in the middle', o: { files: { 'hud/hud_size.json': { seen: ['800x480', '480x240'], last: '480x240', reset: '2026-12-13T10:00:00.000Z' } }, hud: '480x240', values: { tankLitres: 50 } }, expect: L && [/Проверьте, где HUD на стекле: его вернули в центр/], task: true, press: L && /Размер/, gone: L && /Проверьте, где HUD/ },
-        { state: 'mirror test pending', o: {}, set: () => fs.writeFileSync(process.env.MIRROR_STATUS, JSON.stringify({ version: '0.2.0', at: clock.now(), socket: true, grab: { state: 'waiting' } })),
-            after: () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } }, expect: L && [/Нужна одна проверка: карта CarPlay, 3 минуты на стоянке/], task: true, press: L && /ЗЕРКАЛО КАРТЫ CARPLAY/i },
-        { state: 'mirror helper missing', o: {}, expect: L && [/Всё работает/] },
+        // 0.36: the HUD put back in the centre (0.25.0) is no task any more (T3 gone); the old checks.json keys stay unread
+        { state: 'HUD put back in the middle', o: { files: { 'hud/hud_size.json': { seen: ['800x480', '480x240'], last: '480x240', reset: '2026-12-13T10:00:00.000Z' },
+            'panel/checks.json': { onMigrated: '2026-12-01T00:00:00.000Z', f40Asked: '2026-12-13T00:00:00.000Z', f40EngineAsked: '2026-12-13T00:00:00.000Z', mirrorAskedAt: '2026-12-14T00:00:00.000Z' } },
+            hud: '480x240', values: { tankLitres: 50, engineNm: 450, engineKw: 225, c_badge: 'M135i' } }, expect: L && [/Всё работает/], absent: /Проверьте, где HUD|Нужна одна проверка|Опыт с HUD/ },
+        // 0.36: a fault points to «О приложении»; Light or VSM hung: the car's data stuck (amber, after the faults)
+        { state: 'HUD problem, the words', o: {}, set: (w) => { const h = eng(w, 'hud'); h.problem = 'layouts/daily.json is not valid JSON (x)'; h._status(); }, expect: L && [/^Ошибка на HUD — подробности: «Ещё» › «О приложении»$/] },
+        { state: 'car data stuck', o: { sig: fakeSigProbe({ ns: { Light: 'hung', VSM: 'ok' } }).sig }, expect: L && [/^Часть данных машины зависла — вернётся после перезапуска iDrive$/], tone: '#f0a830' },
+        { state: 'car data skipped, not stuck', o: { sig: fakeSigProbe({ ns: { Light: 'skipped', VSM: 'ok' } }).sig }, expect: L && [/Всё работает/], absent: /зависла|stuck/ },
         { state: 'map in Minimal', o: { values: { c_mapInTheme: true, c_hudLayout: 'minimal', c_byMode: false } }, expect: L && [/в теме Minimal нет окна для карты/] },
     ].concat(WAZE_CODES.map((code) => ({ state: 'map ' + code, o: { values: { c_mapInTheme: true } },
         set: (w) => { const c = eng(w, 'cluster'); c.waze.info = () => ({ text: 'Waze says ' + code, up: code === 'showing', ok: ['off', 'moving', 'showing', 'waitCluster', 'waitTheme', 'waitDraw', 'waiting', 'waitMap'].indexOf(code) >= 0, code }); c._status(); } })));
@@ -1570,6 +1651,8 @@ async function states(lang) {
             const where = lang + ' main [' + st.state + ']';
             (st.expect || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re + ' (status: ' + clip(statusOf(s)) + ')'); });
             if (st.chip && !(s.tabs && s.tabs.badges || []).some((b) => b.text === st.chip)) issue('words', where, 'no header chip ' + st.chip + ' (' + JSON.stringify(s.tabs && s.tabs.badges) + ')');
+            if (st.absent && s.has(st.absent)) issue('words', where, st.absent + ' shows (status: ' + clip(statusOf(s)) + ')');
+            if (st.tone) { const t = s.texts.find((x) => !x.frame && x.y > 50 && x.y <= 100 && x.size >= 28); if (!t || String(t.color).toLowerCase() !== st.tone) issue('words', where, 'the phrase not in ' + st.tone + ': ' + (t && t.color)); }
             if (st.task && classifyMain(s, w).task < 0) issue('main', where, 'the task is no target');
             if (st.task && st.press && classifyMain(s, w).task >= 0) {
                 const s2 = await pressAt(w, s, classifyMain(s, w).task);
@@ -1733,7 +1816,7 @@ function dictionary(PT) {
     const RU = PT.RU || PT.ru;
     if (!RU || typeof RU !== 'object') { fail('page_text.RU', 'not exported'); return; }
     Object.keys(RU).forEach((k) => { if (/…$/.test(RU[k])) FULL.add(RU[k]); if (/…$/.test(k)) FULL.add(k); });
-    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|hud_probe)\.js$/.test(f));
+    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet)\.js$/.test(f));
     const keys = new Map(), dyn = [];
     files.forEach((f) => {
         const src = fs.readFileSync(path.join(SHARED, f), 'utf8');
@@ -1796,12 +1879,6 @@ function dictionary(PT) {
         ok(sl === 'пропала карта телефона: переподключите телефон', 'check 10: streamLost in Russian: «пропала карта телефона: переподключите телефон» (0.32: our own words, C.7)', sl);
     }
     ok(!fn('zoneName') && !fn('zoneOrder'), 'check 10: no time zone names any more (0.30.0: the time is the car\'s, no zone to pick)');
-    if (fn('probeWhy')) {
-        const reasons = ['the last hud probe ended less than 10000 ms ago', 'slot 0x352 is not in the latest slot table', 'scene 0x10004f8 was refused as unknown by the display (E_DCSM_SCENE_UNKNOWN)',
-            'hud probes are off until cluster-render restarts: the display service went away', 'target hud is shown since less than 3000 ms', 'refused: E_DCSM_SLOTID_UNKNOWN', 'parked behind stock', 'something new'];
-        const bad = reasons.filter((r) => { const x = call(PT.probeWhy, [r]); return !x || latinLeft(x.replace(/0x[0-9a-f]+/gi, '')); }).map((r) => r + ' -> ' + call(PT.probeWhy, [r]));
-        ok(!bad.length, 'check 10: probeWhy() says cluster-render\'s reasons in Russian', bad.join('; '));
-    }
     i18n.forceLanguage('en');
 }
 
@@ -1856,7 +1933,7 @@ function atlasBoxes(PT) {
  * the calls Node 8 lacks, in the page's files (comments and strings left out, roughly).
  */
 function node8Apis() {
-    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|hud_probe|settings_view|waze|cluster_render_client|alerts_demo|bmw_alerts)\.js$/.test(f)).map((f) => path.join(SHARED, f))
+    const files = fs.readdirSync(SHARED).filter((f) => /^(page.*|pick_sheet|settings_view|waze|cluster_render_client|alerts_demo|bmw_alerts)\.js$/.test(f)).map((f) => path.join(SHARED, f))
         .concat([path.join(KIT, 'speller.js')].filter((f) => fs.existsSync(f)));
     const NEW = [[/\.flat(Map)?\(/, 'Array flat / flatMap (Node 11)'], [/Object\.fromEntries/, 'Object.fromEntries (Node 12)'], [/\.finally\(/, 'Promise finally (Node 10)'],
         [/\.trim(Start|End)\(/, 'trimStart / trimEnd (Node 10)'], [/\.matchAll\(/, 'matchAll (Node 12)'], [/\.replaceAll\(/, 'replaceAll (Node 15)'],
@@ -1892,13 +1969,17 @@ function appJson() {
     ok(ul && ul.type === 'choice' && ul.default === 'auto' && JSON.stringify((ul.options || []).map((o) => o[0])) === '["auto","ru","en"]', 'app.json: uiLanguage (auto, ru, en; auto)', JSON.stringify(ul));
     const main = (APP_JSON.screens || []).find((x) => x.name === 'MAIN');
     ok(main && JSON.stringify(main.buttons) === JSON.stringify([['BTN_SETTINGS', 'All settings']]), 'app.json: the MAIN screen has only BTN_SETTINGS "All settings"', JSON.stringify(main && main.buttons));
-    ok(APP_JSON.version === '0.35.0', 'app.json: version 0.35.0', APP_JSON.version);
+    ok(APP_JSON.version === '0.36.0', 'app.json: version 0.36.0', APP_JSON.version);
     const shared = APP_JSON.shared || [];
-    const want = ['page_text.js', 'page_status.js', 'page_views.js', 'page_checks.js', 'pick_sheet.js', 'hud_probe.js', 'alerts_demo.js', 'page_recorder.js',
+    const want = ['page_text.js', 'page_status.js', 'page_views.js', 'pick_sheet.js', 'alerts_demo.js', 'page_recorder.js',
         'rec_format.js', 'rec_store.js', 'rec_signals.js', 'recorder.js', 'rec_upload.js', 'rec_roots.js', 'woc_ctl.js', 'page_map.js',
         'cams_show.js', 'cam_draw.js', 'hud_extras.js', 'page_cams.js', 'g_ball.js', 'hud_auto.js', 'page_news.js'].filter((f) => fs.existsSync(path.join(SHARED, f)));
     const notListed = want.filter((f) => shared.indexOf(f) < 0);
     ok(!notListed.length, 'app.json "shared" lists the page\'s and the recorder\'s new files (else the build leaves them out)', notListed.join(', '));
+    // 0.36: the developer's checks went (page_checks.js, the HUD slot probe, the mirror helper's app side): neither listed nor there
+    const goneFiles = ['page_checks.js', 'hud_probe.js', 'mirror_probe.js'];
+    ok(!goneFiles.some((f) => shared.indexOf(f) >= 0 || fs.existsSync(path.join(SHARED, f))), 'app.json "shared" and shared/: no page_checks.js, hud_probe.js, mirror_probe.js (0.36)',
+        goneFiles.filter((f) => shared.indexOf(f) >= 0 || fs.existsSync(path.join(SHARED, f))).join(', '));
     // 0.29.0, the trip recorder «Самописец»: off by default (GPS privacy), its folder, the upload, the two GPS interfaces
     const ro = by('recOn');
     ok(ro && ro.type === 'bool' && ro.default === false && ro.label === 'Recorder: record trips', 'app.json: recOn (bool, off by default: GPS privacy), "Recorder: record trips"', JSON.stringify(ro));
@@ -2051,478 +2132,22 @@ async function settingsGone() {
     ok(e8.has(/^Clock: waiting for the car$/) && e8.keys.indexOf('clock:adopt') < 0, T + ': nothing from the car yet: «Clock: waiting for the car», no button', e8.keys.join(' '));
 }
 
-/* ---------------- the HUD slot probe panel (spec 3.5 П10 B, probe_design 4) ---------------- */
-
-/** The car's gear and speed, as the engines' Car and the kit's parked watch hear them. */
-function setDrive(w, stage, kmh) {
-    w.engines.forEach((e) => {
-        if (!e.hud) return;
-        e.hud.car.live.stage = stage;
-        e.hud.car.live.gear = stage === 'D' ? 2 : stage === 'R' ? -1 : 0;
-    });
-    w.signals.feed('statusCarSpeed2', { speedVehicleCentreOfGravity: Math.round(kmh / 0.015625) });
-    w.engines.forEach((e) => { if (e.hud) e.hud.car.live.speed = kmh; });
-}
-/** The next hud_probe / hud_probe_end op sent (pred on its message) within ms of the virtual clock, the page drawing at 4 fps; else null. */
-async function waitOp(w, pred, ms) {
-    w.opSeen = w.opSeen || 0;
-    for (let t = 0; ; t += 250) {
-        for (let i = w.opSeen; i < w.probeOps.length; i++) if (pred(w.probeOps[i].m)) { w.opSeen = i + 1; return w.probeOps[i]; }
-        if (t >= ms) return null;
-        await clock.tick(250);
-        try { await frame(w); } catch (e) { /* drawn again below */ }
-    }
-}
-function stepEv(op, state, extra) {
-    return Object.assign({ ev: 'hud_probe', id: op.m.id, slot: op.m.slot, scene: op.m.scene || 0x1000400, from: 0x373, state, left_ms: 0,
-        rows: 'slot 0x351 status 1: 0x0 class 0 map 0; slot 0x373 status 2: 0x1000400 class 0 map 1' }, extra || {});
-}
-/** cluster-render takes the probe and shows it: moving, asking, shown (11 s left). */
-async function shown(w, op) {
-    toClient(op.c, stepEv(op, 'moving', { left_ms: 13000 })); await clock.tick(300);
-    toClient(op.c, stepEv(op, 'asking', { left_ms: 12700 })); await clock.tick(300);
-    toClient(op.c, stepEv(op, 'shown', { left_ms: 11000, rendering: 1 })); await clock.tick(50);
-    return frame(w);
-}
-async function endBack(w, op, result, reason) {
-    toClient(op.c, stepEv(op, 'ended', { result, reason, shown_ms: result === 'not_shown' ? 0 : 4000 })); await clock.tick(200);
-    toClient(op.c, stepEv(op, 'back')); await clock.tick(200);
-    return frame(w);
-}
-const pairOf = (m) => m.slot + '/' + (m.scene || 0);
-// the panel's main button: "Следующий", "Повторить шаг" (a step that came to no answer), "К шагу N", "Начать заново"
-const NEXT = /^(Следующий|Повторить шаг|К шагу \d+|Начать заново)$/;
-
-async function probePanel() {
-    const T = 'probe panel';
-    const hasClient = typeof ClusterRender.prototype.hudProbe === 'function' && typeof ClusterRender.prototype.hudProbeEnd === 'function';
-    ok(hasClient, T + ': shared/cluster_render_client.js has hudProbe() / hudProbeEnd() (from idrive-apps cluster-render js client)');
-    // a cluster-render without probes: the panel says to update it; Stop is there all the same
-    {
-        const w = await makeWorld({ name: 'probe, old renderer', lang: 'ru', hud: '480x240' });
-        setDrive(w, 'P', 0);
-        try {
-            const s = await open(w, 'p10');
-            checkFrame(s, { view: 'p10', state: 'no hud_probe' });
-            ok(s.has(/Нужно обновить Cluster renderer/), T + ': no hud_probe in the hello: "Нужно обновить Cluster renderer"');
-            ok(find(s, /Стоп/) >= 0, T + ': "Стоп" is there without probes too');
-            ok(find(s, NEXT) < 0, T + ': no "Следующий ›" without probes');
-        } catch (e) { fail(T + ' (old renderer)', e.message); }
-    }
-    // hud_probe 0 in the hello (known, not available: off in the conf, or until cluster-render restarts): not "update"
-    {
-        const w = await makeWorld({ name: 'probe, hud_probe 0', lang: 'ru', hud: '480x240', probe: 0 });
-        setDrive(w, 'P', 0);
-        try {
-            const s = await open(w, 'p10');
-            checkFrame(s, { view: 'p10', state: 'hud_probe 0' });
-            ok(s.has(/Опыты выключены в Cluster renderer — до его перезапуска/) && !s.has(/Нужно обновить/), T + ': hello hud_probe 0: "Опыты выключены в Cluster renderer — до его перезапуска", not "Нужно обновить"',
-                clip(s.all.filter((x) => /Опыт|обновить|Шаг/.test(x)).join(' / ')));
-            ok(find(s, NEXT) < 0 && find(s, /Стоп/) >= 0, T + ': hud_probe 0: the step buttons off, "Стоп" on');
-            // the HUD's connection not up (the F Series HUD's client connects again after the auto move): connecting, not "update"
-            const c = w.engines.find((e) => e.id === 'hud').hud.client;
-            c.ready = false;
-            const s2 = await frame(w);
-            ok(s2.has(/Подключаюсь к Cluster renderer/) && !s2.has(/Нужно обновить/), T + ': not connected: "Подключаюсь к Cluster renderer…", not "Нужно обновить"',
-                clip(s2.all.filter((x) => /Подключ|обновить|Шаг/.test(x)).join(' / ')));
-            c.ready = true;
-        } catch (e) { fail(T + ' (hud_probe 0)', e.message); }
-    }
-    const w = await makeWorld({ name: 'probe', lang: 'ru', hud: '480x240', probe: 1 });
-    if (!w.page) return;
-    setDrive(w, 'P', 0);
-    let s;
-    try { s = await open(w, 'p10'); } catch (e) { fail(T, e.message); return; }
-    checkFrame(s, { view: 'p10', state: 'probe ready' });
-    const has3 = () => ({ prev: find(s, /Предыдущий/), next: find(s, NEXT), stop: find(s, /Стоп/) });
-    let b = has3();
-    ok(b.next >= 0 && b.stop >= 0, T + ': in P, standing: "Следующий ›" and "Стоп" ("‹ Предыдущий" once there is a step before)', JSON.stringify(b));
-    ok(s.has(/Готово к началу/), T + ': "Готово к началу" before the first step', clip(s.all.filter((x) => /Шаг|Готово|Метка/.test(x)).join(' / ')));
-    ok(s.has(/Только на стоянке, рычаг в P/), T + ': the instructions (only parked, in P)');
-    // the gate: not P, or moving
-    for (const g of [['D', 0, 'gear D'], ['N', 25, 'moving at 25 km/h'], ['P', 12, 'P but rolling at 12 km/h']]) {
-        setDrive(w, g[0], g[1]);
-        await clock.tick(2100);
-        s = await frame(w);
-        b = has3();
-        ok(s.has(/Поставьте рычаг в P и остановитесь/) && b.prev < 0 && b.next < 0 && b.stop >= 0, T + ': ' + g[2] + ': "Поставьте рычаг в P и остановитесь", the step buttons off, "Стоп" on', JSON.stringify(b));
-        checkFrame(s, { view: 'p10', state: 'probe ' + g[2] });
-    }
-    setDrive(w, 'P', 0);
-    await clock.tick(2100);
-    s = await frame(w);
-    if (find(s, NEXT) < 0) { fail(T, 'no "Следующий ›" in P standing again'); return; }
-    // the run: Next (the driver is asked once; a first reference step may send nothing)
-    let confirms = 0;
-    const start = async () => {
-        for (let k = 0; k < 4; k++) {
-            const op = await waitOp(w, (m) => m.op === 'hud_probe', 1500);
-            if (op) return op;
-            s = await frame(w);
-            const yes = s.keys.indexOf('confirm:yes');
-            if (yes >= 0 || (s.has(/перезапуст|мигн|restart/i) && find(s, NEXT) < 0)) {
-                confirms++;
-                const i = yes >= 0 ? yes : s.targets.findIndex((g, j) => !/Отмена|Нет|Назад|Cancel|No/.test(s.label(j)));
-                if (i < 0) return null;
-                if (!s.has(/перезапуст|мигн/i)) issue('words', 'ru probe question', 'the question before the first probe does not say the cluster and HUD may restart: ' + clip(s.all.slice(-6).join(' / '), 200));
-                s = await pressAt(w, s, i);
-                continue;
-            }
-            const n = find(s, NEXT);
-            if (n < 0) return null;
-            s = await pressAt(w, s, n);
-        }
-        return null;
-    };
-    s = await press(w, s, /Следующий/);
-    let op = await start();
-    if (!ok(!!op, T + ': "Следующий ›" in P asks cluster-render for a probe (hud_probe)', 'nothing sent; ops: ' + JSON.stringify(w.sent.slice(-5).map((x) => x.m.op)))) return;
-    ok(confirms === 1, T + ': the driver is asked once before the first probe (the cluster and HUD may restart)', 'questions ' + confirms);
-    const m = op.m;
-    ok(m.parked === 1 && m.ms >= 1000 && m.ms <= 15000 && m.slot >= 0x350 && m.slot <= 0x37f, T + ': the probe: parked 1, ms 1000-15000, a slot of the F-series HUD (0x350-0x37f)', JSON.stringify(m));
-    const pattern = w.sent.find((x) => x.m.op === 'layer' && x.m.target === 'hud' && x.m.class === 'alert' && x.m.exclusive === 1);
-    ok(!!pattern, T + ': the test picture: a layer on hud, class alert, exclusive (probe_design 4)', 'no such layer sent');
-    // a refusal for now: wait and ask again for the same slot and scene, not the next one
-    toClient(op.c, { ev: 'error', op: 'hud_probe', reason: 'the last hud probe ended less than 10000 ms ago' });
-    s = await frame(w);
-    let op2 = await waitOp(w, (x) => x.op === 'hud_probe', 15000);
-    ok(op2 && pairOf(op2.m) === pairOf(m), T + ': refused for now (the last probe ended < 10 s ago): asks again for the same slot and scene', op2 ? pairOf(op2.m) + ' after ' + pairOf(m) : 'not asked again in 15 s');
-    if (!op2) return;
-    op = op2;
-    s = await shown(w, op);
-    ok(s.has(/Метка на HUD · ещё 1[01] с/), T + ': shown: "Метка на HUD · ещё 11 с"', clip(s.all.filter((x) => /Метка|Шаг|ещё/.test(x)).join(' / ')));
-    ok(s.has(/^Шаг \d+ из \d+$/) && s.has(/слот 0x3[0-9a-f]{2}/), T + ': "Шаг N из M" and "слот 0x… · сцена 0x…"', clip(s.all.filter((x) => /Шаг|слот/.test(x)).join(' / ')));
-    checkFrame(s, { view: 'p10', state: 'probe shown' });
-    s = await endBack(w, op, 'shown', 'its 13000 ms are over');
-    ok(find(s, /Следующий/) >= 0, T + ': after "back" the next step can start');
-    ok(find(s, /Предыдущий/) >= 0, T + ': "‹ Предыдущий" on step 2 and later');
-    // the next step; refused for this slot: shown as refused, never asked again
-    const asked = [pairOf(op.m)];
-    s = await press(w, s, /Следующий/);
-    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    if (!ok(op && asked.indexOf(pairOf(op.m)) < 0, T + ': "Следующий ›" asks for another slot or scene', op ? pairOf(op.m) : 'nothing')) return;
-    asked.push(pairOf(op.m));
-    const refused = pairOf(op.m);
-    toClient(op.c, { ev: 'error', op: 'hud_probe', reason: 'slot 0x' + op.m.slot.toString(16) + ' is not in the latest slot table' });
-    s = await frame(w);
-    ok(s.has(/Шаг отклонён/), T + ': refused for this slot: "Шаг отклонён: …"', clip(s.all.filter((x) => /Шаг|отклон/.test(x)).join(' / ')));
-    let op3 = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    if (!op3) { s = await frame(w); const n = find(s, NEXT); if (n >= 0) { s = await pressAt(w, s, n); op3 = await waitOp(w, (x) => x.op === 'hud_probe', 3000); } }
-    ok(op3 && pairOf(op3.m) !== refused, T + ': after a refusal for this slot the run goes on with another one', op3 ? pairOf(op3.m) : 'nothing asked');
-    if (!op3) return;
-    // Stop while shown: hud_probe_end with its id
-    s = await shown(w, op3);
-    s = await press(w, s, /Стоп/);
-    let end = await waitOp(w, (x) => x.op === 'hud_probe_end', 1000);
-    ok(end && end.m.id === op3.m.id, T + ': "Стоп" ends the running probe (hud_probe_end with its id)', end ? JSON.stringify(end.m) : 'none sent');
-    s = await endBack(w, op3, 'cut_short', 'ended by the client');
-    ok(s.has(/Остановлено — нажмите «Повторить шаг»/), T + ': after "Стоп": "Остановлено — нажмите «Повторить шаг»"', clip(s.all.filter((x) => /Останов|Шаг/.test(x)).join(' / ')));
-    ok(s.label(find(s, NEXT)) === 'Повторить шаг' && find(s, /Пропустить шаг/) >= 0, T + ': a stopped step: the main button is "Повторить шаг", and "Пропустить шаг" is there',
-        s.targets.map((g, j) => s.label(j)).join(' / '));
-    // P left during a probe: ended at once; the step is asked again by "Повторить шаг" (not skipped)
-    s = await press(w, s, NEXT);
-    op = await start();
-    ok(op && pairOf(op.m) === pairOf(op3.m), T + ': "Повторить шаг" after "Стоп" asks for the same slot and scene again', op ? pairOf(op.m) + ' after ' + pairOf(op3.m) : 'nothing asked');
-    if (op) {
-        ok(confirms === 1, T + ': not asked again on later steps', 'questions ' + confirms);
-        s = await shown(w, op);
-        setDrive(w, 'D', 0);
-        end = await waitOp(w, (x) => x.op === 'hud_probe_end', 2500);
-        ok(!!end, T + ': out of P during a probe: hud_probe_end within 2.5 s', 'none sent');
-        s = await endBack(w, op, 'cut_short', 'ended by the client');
-        setDrive(w, 'P', 0);
-        await clock.tick(2100);
-        s = await frame(w);
-        ok(s.label(find(s, NEXT)) === 'Повторить шаг', T + ': a step cut short by driving off: "Повторить шаг", not the next step', s.label(find(s, NEXT)));
-    } else fail(T, 'no probe after "Остановлено"');
-    // leaving the view during a probe: ended
-    s = await frame(w);
-    if (find(s, NEXT) >= 0) {
-        s = await press(w, s, NEXT);
-        op = await start();
-        if (op) {
-            s = await shown(w, op);
-            await back(w);
-            end = await waitOp(w, (x) => x.op === 'hud_probe_end', 1000);
-            ok(!!end, T + ': leaving "Проверки" during a probe ends it (hud_probe_end)', 'none sent');
-            await endBack(w, op, 'cut_short', 'ended by the client');
-        }
-    }
-    // a step that ended well, then the display service went away: the run stops there
-    s = await open(w, 'p10');
-    if (find(s, NEXT) >= 0) {
-        s = await press(w, s, NEXT);
-        op = await start();
-        if (op) {
-            s = await shown(w, op);
-            s = await endBack(w, op, 'shown', 'its 13000 ms are over');
-            toClient(op.c, stepEv(op, 'ended', { result: 'display_gone', reason: 'the display service went away', shown_ms: 11000 }));
-            await clock.tick(200);
-            s = await frame(w);
-            const more = await waitOp(w, (x) => x.op === 'hud_probe', 30000);
-            ok(!more, T + ': display_gone (a second "ended" after "back"): the run stops, nothing more asked', more ? 'asked ' + pairOf(more.m) : '');
-            s = await frame(w);
-            ok(s.has(/Остановлено|Мигнули/), T + ': after display_gone the panel says the run stopped', clip(s.all.filter((x) => /Шаг|Останов|Мигнул|Готов/.test(x)).join(' / ')));
-            checkFrame(s, { view: 'p10', state: 'probe display_gone' });
-        } else fail(T, 'no probe for the display_gone case');
-    }
-}
-
-/**
- * The run to its end with scenes in use (the cluster's theme holds 0x010004f8, Maps on cluster 0x010004f0): a step that
- * ended so is never "all done", says what to do, is asked again by "Повторить шаг" (waiting for the scene then), can be
- * left by "Пропустить шаг", and after the last step "К шагу N" goes back to it; all done only once every step came to an
- * answer (then T2 goes: probeDone). And a "for now" refusal says what it waits for.
- */
-async function probeScenes() {
-    const T = 'probe run to the end';
-    const w = await makeWorld({ name: 'probe scenes', lang: 'ru', hud: '480x240', probe: 1 });
-    if (!w.page) return;
-    setDrive(w, 'P', 0);
-    let s = await open(w, 'p10');
-    const pressNext = async () => {
-        s = await frame(w);
-        const i = s.keys.indexOf('confirm:yes');
-        if (i >= 0) s = await pressAt(w, s, i);
-        s = await press(w, s, NEXT);
-        const j = s.keys.indexOf('confirm:yes');
-        if (j >= 0) s = await pressAt(w, s, j);
-    };
-    const line = () => clip(s.all.filter((x) => /Шаг|Жду|сцен|Все шаги|Остались|Остановлено/.test(x)).join(' / '), 200);
-    await pressNext();          // the reference (no probe, 12 s): to its end
-    for (let i = 0; i < 52; i++) await clock.tick(250);
-    s = await frame(w);
-    ok(s.has(/Шаг пройден — нажмите «Следующий»/), T + ': the reference step to its end: "Шаг пройден — нажмите «Следующий»"', line());
-    let op, sawWait = false, inUse = 0, total = 0;
-    for (let k = 0; k < 14; k++) {
-        await pressNext();
-        op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-        if (!op) { fail(T, 'no probe asked at step ' + w.page.probe.step + ': ' + line()); return; }
-        total = w.page.probe.state().total;
-        if (!sawWait && op.m.slot === 0x350) {
-            // BMW's own content in the slot (a route): waits and says what to do
-            toClient(op.c, { ev: 'error', op: 'hud_probe', reason: 'slot 0x350 shows 0x1000c01 (stock): not probed while it does' });
-            s = await frame(w);
-            ok(s.has(/Жду: там картинка BMW/), T + ': a "for now" refusal (BMW\'s route in the slot): "Жду: там картинка BMW … шаг начнётся сам"', line());
-            sawWait = true;
-            op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-            if (!op) { fail(T, 'not asked again after a "for now" refusal'); return; }
-        }
-        if (op.m.scene === 0x10004f0 && !inUse) {
-            toClient(op.c, { ev: 'error', op: 'hud_probe', reason: "scene 0x10004f0 is target map's, which is in use" });
-            s = await frame(w);
-            ok(s.has(/«Карты на приборах»/) && s.has(/Повторить шаг/), T + ': the map\'s scene in use: "Эту сцену держат «Карты на приборах»: закройте их и нажмите «Повторить шаг»"', line());
-            inUse++;
-            s = await press(w, s, /Пропустить шаг/);
-            op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-            if (!op) { fail(T, '"Пропустить шаг" asked for nothing'); return; }
-        }
-        if (op.m.scene === 0x10004f8) {
-            toClient(op.c, { ev: 'error', op: 'hud_probe', reason: "scene 0x10004f8 is target panel's, which is in use" });
-            s = await frame(w);
-            break;
-        }
-        s = await shown(w, op);
-        s = await endBack(w, op, 'shown', 'its 13000 ms are over');
-    }
-    const st = w.page.probe.state();
-    ok(st.step === total && !s.has(/Все шаги пройдены/) && !w.page.status.get('probeDone'), T + ': the last step refused (the cluster\'s scene in use): not "Все шаги пройдены", T2 stays',
-        'step ' + st.step + '/' + total + ', ' + line() + ', probeDone ' + w.page.status.get('probeDone'));
-    ok(s.has(/тема приборов/) && s.has(/выключите/), T + ': the cluster\'s scene in use: "Эту сцену держит тема приборов: выключите её на главном и нажмите «Повторить шаг»"', line());
-    checkFrame(s, { view: 'p10', state: 'probe scene in use' });
-    ok(s.label(find(s, NEXT)) === 'Повторить шаг' && find(s, /Пропустить шаг/) >= 0, T + ': there: "Повторить шаг" and "Пропустить шаг"', s.targets.map((g, j) => s.label(j)).join(' / '));
-    // the driver turned the theme off: "Повторить шаг"; in use a moment longer: waited for
-    const pair = pairOf(op.m);
-    await pressNext();
-    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    ok(op && pairOf(op.m) === pair, T + ': "Повторить шаг" asks for the same scene again', op ? pairOf(op.m) : 'nothing');
-    if (!op) return;
-    toClient(op.c, { ev: 'error', op: 'hud_probe', reason: "scene 0x10004f8 is target panel's, which is in use" });
-    s = await frame(w);
-    ok(s.has(/Жду, пока освободится сцена/), T + ': asked again after "in use": waits for the scene ("Жду, пока освободится сцена…")', line());
-    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    if (!op) { fail(T, 'not asked again while waiting for the scene'); return; }
-    s = await shown(w, op);
-    s = await endBack(w, op, 'shown', 'its 13000 ms are over');
-    ok(s.has(/Шаг пройден\. Остались шаги: 8/) && s.label(find(s, NEXT)) === 'К шагу 8', T + ': the last step done, one left: "Шаг пройден. Остались шаги: 8" and "К шагу 8"',
-        line() + ' / ' + s.label(find(s, NEXT)));
-    await pressNext();
-    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    ok(op && op.m.scene === 0x10004f0, T + ': "К шагу 8" asks for the step left (scene 0x10004f0)', op ? pairOf(op.m) : 'nothing');
-    if (!op) return;
-    s = await shown(w, op);
-    s = await endBack(w, op, 'shown', 'its 13000 ms are over');
-    ok(s.has(/Все шаги пройдены/) && !!w.page.status.get('probeDone') && s.label(find(s, NEXT)) === 'Начать заново',
-        T + ': every step came to an answer: "Все шаги пройдены — спасибо!", T2 done (probeDone), "Начать заново"', line() + ', probeDone ' + w.page.status.get('probeDone'));
-    checkFrame(s, { view: 'p10', state: 'probe all done' });
-}
-
-/**
- * 0.28.0: a step that ended with nothing on the HUD says «Шаг не показан» and why. "slot 0x… shows 0x… (stock)" before
- * the picture ever showed (on the F40 cluster-render's own scene still listed right after our release, steps 8 and 10 of
- * 14.12) is «место ещё занято картинкой» and the step stays to do («Повторить шаг»); the car's "not shown" is an answer
- * (the next step); the same words after the picture showed are a cut, an answer too.
- */
-async function probeHeld() {
-    const T = 'probe step not shown';
-    const w = await makeWorld({ name: 'probe held', lang: 'ru', hud: '480x240', probe: 1 });
-    if (!w.page) return;
-    setDrive(w, 'P', 0);
-    let s = await open(w, 'p10');
-    const pressNext = async () => {
-        s = await frame(w);
-        const i = s.keys.indexOf('confirm:yes');
-        if (i >= 0) s = await pressAt(w, s, i);
-        s = await press(w, s, NEXT);
-        const j = s.keys.indexOf('confirm:yes');
-        if (j >= 0) s = await pressAt(w, s, j);
-    };
-    const line = () => clip(s.all.filter((x) => /Шаг|Жду|место|машина|Остались|Остановлено/.test(x)).join(' / '), 200);
-    await pressNext();          // the reference (no probe, 12 s): to its end
-    for (let i = 0; i < 52; i++) await clock.tick(250);
-    await pressNext();
-    let op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    if (!op) { fail(T, 'no probe asked: ' + line()); return; }
-    const pair = pairOf(op.m), n = w.page.probe.state().step;
-    toClient(op.c, stepEv(op, 'moving', { left_ms: 13000 })); await clock.tick(300);
-    s = await endBack(w, op, 'not_shown', 'slot 0x' + op.m.slot.toString(16) + ' shows 0x1000400 (stock)');
-    ok(s.has(/^Шаг не показан: место ещё занято картинкой$/), T + ': "shows 0x1000400 (stock)" before anything showed: "Шаг не показан: место ещё занято картинкой"', line());
-    ok(s.label(find(s, NEXT)) === 'Повторить шаг' && w.page.probe.res[n - 1] === 'open', T + ': there the step stays to do: "Повторить шаг" (not an answer)',
-        s.label(find(s, NEXT)) + ', ' + w.page.probe.res[n - 1]);
-    checkFrame(s, { view: 'p10', state: 'probe step held' });
-    await pressNext();
-    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    ok(op && pairOf(op.m) === pair, T + ': "Повторить шаг" asks for the same slot and scene again', op ? pairOf(op.m) : 'nothing');
-    if (!op) return;
-    // a fixed cluster-render: our own scene still leaving when the step's time ran out: still held, still to do
-    toClient(op.c, stepEv(op, 'moving', { left_ms: 13000 })); await clock.tick(300);
-    s = await endBack(w, op, 'not_shown', 'slot 0x' + op.m.slot.toString(16) + ' still shows 0x1000400 (hud\'s own, leaving) after 3000 ms');
-    ok(s.has(/^Шаг не показан: место ещё занято картинкой$/) && s.label(find(s, NEXT)) === 'Повторить шаг' && w.page.probe.res[n - 1] === 'open',
-        T + ': "still shows 0x1000400 (hud\'s own, leaving)": the place still held, the step still to do', line() + ', ' + w.page.probe.res[n - 1]);
-    await pressNext();
-    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    ok(op && pairOf(op.m) === pair, T + ': "Повторить шаг" again: the same slot and scene', op ? pairOf(op.m) : 'nothing');
-    if (!op) return;
-    s = await shown(w, op);
-    s = await endBack(w, op, 'shown', 'its 13000 ms are over');
-    ok(s.has(/Шаг пройден/) && w.page.probe.res[n - 1] === 'shown', T + ': asked again, it showed: "Шаг пройден"', line());
-    // the car's own "not shown": an answer, the run goes on
-    await pressNext();
-    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    if (!op) { fail(T, 'no next probe: ' + line()); return; }
-    const n2 = w.page.probe.state().step;
-    toClient(op.c, stepEv(op, 'moving', { left_ms: 13000 })); await clock.tick(300);
-    toClient(op.c, stepEv(op, 'asking', { left_ms: 12700 })); await clock.tick(300);
-    s = await endBack(w, op, 'not_shown', 'slot 0x' + op.m.slot.toString(16) + ' was not enabled within 3000 ms');
-    ok(s.has(/^Шаг не показан: машина её не показала$/) && s.label(find(s, NEXT)) === 'Следующий' && w.page.probe.res[n2 - 1] === 'notShown',
-        T + ': the car did not show it: "Шаг не показан: машина её не показала", an answer ("Следующий")', line() + ' / ' + s.label(find(s, NEXT)));
-    checkFrame(s, { view: 'p10', state: 'probe step not shown' });
-    // shown, then a picture in the slot: a cut (the driver saw it), not "не показан"
-    await pressNext();
-    op = await waitOp(w, (x) => x.op === 'hud_probe', 3000);
-    if (!op) { fail(T, 'no third probe: ' + line()); return; }
-    const n3 = w.page.probe.state().step;
-    s = await shown(w, op);
-    s = await endBack(w, op, 'cut_short', 'slot 0x' + op.m.slot.toString(16) + ' shows 0x1000210 (stock)');
-    ok(!s.has(/Шаг не показан/) && s.has(/место ещё занято картинкой/) && w.page.probe.res[n3 - 1] === 'cut', T + ': shown, then cut by a picture in the slot: an answer (cut), not "Шаг не показан"',
-        line() + ', ' + w.page.probe.res[n3 - 1]);
-    // "not probed while it does" is still "там картинка BMW" (a for-now refusal), not the new words
-    ok(PAGE_TEXT.probeWhy('slot 0x350 shows 0x1000c01 (stock): not probed while it does') === 'там картинка BMW' &&
-        PAGE_TEXT.probeWhy('slot 0x373 shows 0x1000400 (foreign)') === 'место ещё занято картинкой' &&
-        PAGE_TEXT.probeWhy('slot 0x373 still shows 0x1000400 (hud\'s own, leaving) after 3000 ms') === 'место ещё занято картинкой',
-        T + ': probeWhy: BMW\'s picture before a probe, the place still held as a step ends (also our own scene still leaving)');
-}
-
-/** The probe's picture (HudProbe.paint): the step's number big in each quarter (A, C), the quarters coloured (A). */
-function probePicture() {
-    const T = 'probe picture';
-    let HudProbe;
-    try { HudProbe = require(path.join(SHARED, 'hud_probe.js')); } catch (e) { fail(T, e.message); return; }
-    const QC = [[0, 255, 0], [0, 255, 255], [255, 255, 0], [255, 0, 255]];
-    [[480, 240], [800, 480]].forEach((sz) => {
-        const W = sz[0], H = sz[1], hw = Math.floor(W / 2), hh = Math.floor(H / 2);
-        const qs = [[0, 0], [hw, 0], [0, hh], [hw, hh]];
-        const px = (b, x, y) => { const o = (y * W + x) * 4; return [b[o], b[o + 1], b[o + 2], b[o + 3]]; };
-        const count = (b, q, pred) => { let k = 0; for (let y = q[1] + 6; y < q[1] + hh - 6; y++) for (let x = q[0] + 6; x < q[0] + hw - 6; x++) if (pred(px(b, x, y))) k++; return k; };
-        // how tall the number's ink is in a quarter, as a share of the quarter's height
-        const tall = (b, q, pred) => { let y0 = -1, y1 = -1; for (let y = q[1] + 6; y < q[1] + hh - 6; y++) for (let x = q[0] + 6; x < q[0] + hw - 6; x++) if (pred(px(b, x, y))) { if (y0 < 0) y0 = y; y1 = y; } return y0 < 0 ? 0 : (y1 - y0 + 1) / hh; };
-        ['7', '12'].forEach((n) => {
-            const a = HudProbe.paint('A', Number(n), W, H), c = HudProbe.paint('C', Number(n), W, H), bk = HudProbe.paint('B', Number(n), W, H), pr = HudProbe.paint('P', Number(n), W, H);
-            const where = W + 'x' + H + ' step ' + n;
-            const colOk = qs.every((q, i) => J(px(a, q[0] + 10, q[1] + 10).slice(0, 3)) === J(QC[i]));
-            const digitsA = qs.map((q) => tall(a, q, (p) => p[0] < 30 && p[1] < 30 && p[2] < 30 && p[3] === 255));
-            ok(colOk && digitsA.every((f) => f > 0.4), T + ' ' + where + ': A: the quarters green, cyan, yellow, magenta, the number black in each, over 40 % of its height', digitsA.map((f) => (f * 100).toFixed(0) + ' %').join(' '));
-            const digitsC = qs.map((q, i) => tall(c, q, (p) => p[3] > 200 && J(p.slice(0, 3)) === J(QC[i])));
-            const clear = J(px(c, hw / 2, 12)) === J([0, 0, 0, 0]);
-            ok(clear && digitsC.every((f) => f > 0.4), T + ' ' + where + ': C: see-through, the number as big in each quarter in its colour', digitsC.map((f) => (f * 100).toFixed(0) + ' %').join(' '));
-            // the number stays inside its quarter (none crosses into the next one: the middle lines are clear)
-            const crossA = []; for (let y = 6; y < H - 6; y++) { const p = px(c, hw, y); if (p[3] > 0) crossA.push(y); }
-            ok(!crossA.length, T + ' ' + where + ': the numbers stay in their quarters', crossA.length + ' px on the middle line');
-            const whiteB = qs.slice(0, 1).concat(qs.slice(2)).map((q) => count(bk, q, (p) => p[0] > 30 || p[1] > 30 || p[2] > 30));
-            ok(whiteB.every((k) => k === 0) && count(bk, qs[1], (p) => p[0] > 200) > 0, T + ' ' + where + ': B: black, the number small top right only', J(whiteB));
-            const mid = (b, q) => { let k = 0; for (let y = q[1] + (hh >> 2); y < q[1] + 3 * (hh >> 2); y++) for (let x = q[0] + (hw >> 2); x < q[0] + 3 * (hw >> 2); x++) if (px(b, x, y)[3] > 0) k++; return k; };
-            ok(qs.every((q) => mid(pr, q) === 0) && qs.every((q) => mid(c, q) > 0), T + ' ' + where + ': P (before "shown"): the frame and the small number only, no big numbers');
-        });
-    });
-}
-
-/** Block A: the mirror test runs again once one finished (a spoilt run, a new helper); a status file that cannot be read
- *  is said (the helper's line), with the button there; not installed: no button. */
-async function mirrorButton() {
-    const T = 'mirror test';
-    const put = (x) => fs.writeFileSync(process.env.MIRROR_STATUS, typeof x === 'string' ? x : JSON.stringify(Object.assign({ version: '0.2.0', at: clock.now(), socket: true }, x)));
-    const gone = () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } };
-    const cases = [
-        { name: 'one finished', set: () => put({ grab: { state: 'done', stream: [{ name: 'a', geo: '1088x480', fps: 10, fpsMeas: 9.8, cpu: {} }] } }), files: { 'panel/checks.json': { onMigrated: 'x', mirrorDone: '2026-12-01T00:00:00Z' } },
-            want: (s) => s.keys.indexOf('test:mirror') >= 0 && s.label(s.keys.indexOf('test:mirror')) === 'Запустить ещё раз' && s.has(/Проверка пройдена/), say: '"Запустить ещё раз" can be pressed, "Проверка пройдена"' },
-        { name: 'status unreadable', set: () => put('{"version": "0.2'), want: (s) => s.keys.indexOf('test:mirror') >= 0 && s.has(/status unreadable/), say: 'the button there, the helper\'s line "status unreadable (...)"' },
-        { name: 'not installed', set: gone, want: (s) => s.keys.indexOf('test:mirror') < 0 && s.has(/Помощник не установлен/), say: 'no button, "Помощник не установлен"' },
-    ];
-    for (const c of cases) {
-        try {
-            c.set();
-            const w = await makeWorld({ name: 'mirror ' + c.name, lang: 'ru', files: c.files });
-            await clock.tick(1100);
-            const s = await open(w, 'p10');
-            ok(c.want(s), T + ' (' + c.name + '): ' + c.say, s.targets.map((g, j) => g.key + ' "' + s.label(j) + '"').slice(0, 4).join(', '));
-            checkFrame(s, { view: 'p10', state: 'mirror ' + c.name });
-        } catch (e) { fail(T + ' (' + c.name + ')', e.message); }
-        gone();
-    }
-}
-
-/** "Не напоминать" in Checks takes the task off the main screen: block A (T1, the mirror), block B (T2, the probe). */
-async function noRemind() {
-    const cases = [
-        { name: 'block B (T2)', o: { hud: '480x240', probe: 1, values: { tankLitres: 50 } }, task: /Опыт с HUD/, right: true },
-        { name: 'block A (T1)', o: {}, task: /Нужна одна проверка/, right: false,
-            set: () => fs.writeFileSync(process.env.MIRROR_STATUS, JSON.stringify({ version: '0.2.0', at: clock.now(), socket: true, grab: { state: 'waiting' } })),
-            after: () => { try { fs.unlinkSync(process.env.MIRROR_STATUS); } catch (e) { /* gone */ } } },
-    ];
-    for (const c of cases) {
-        try {
-            if (c.set) c.set();
-            const w = await makeWorld(Object.assign({ name: 'no remind ' + c.name, lang: 'ru' }, c.o));
-            await clock.tick(1100);
-            let s = await frame(w);
-            if (!ok(s.has(c.task), 'ru "Не напоминать" ' + c.name + ': the task shows first', clip(statusOf(s)))) { if (c.after) c.after(); continue; }
-            s = await open(w, 'p10');
-            let i = -1;
-            s.targets.forEach((g, j) => { if (/Не напоминать/.test(s.label(j)) && (c.right ? g.x >= 930 : g.x < 930)) i = j; });
-            if (!ok(i >= 0, 'ru "Не напоминать" in ' + c.name)) { if (c.after) c.after(); continue; }
-            await pressAt(w, s, i);
-            s = await goMain(w);
-            ok(!s.has(c.task), 'ru "Не напоминать" ' + c.name + ' takes the task off the main screen', clip(statusOf(s)));
-        } catch (e) { fail('ru "Не напоминать" ' + c.name, e.message); }
-        if (c.after) c.after();
-    }
-}
-
 /* ---------------- More > Recorder (0.29.0, page_recorder.js; design 8, R3, R4, R6) ---------------- */
 
 const AMBER = '#f0a830';
 /** The drawn text that is exactly t (or matches re), or null. */
 function textOf(s, re) { return s.texts.find((t) => !t.frame && !t.under && (typeof re === 'string' ? t.s === re : re.test(t.s))) || null; }
+/** The button of key drawn primary (page.js button(): filled with C.blue): an RRECT of that colour at its target in the frame's recording. */
+function primaryAt(s, key) {
+    const k = s.keys.indexOf(key);
+    if (k < 0) return false;
+    const g = s.targets[k], u = s.words, fl = new Float32Array(u.buffer, u.byteOffset, u.length);
+    const blue = rec.pack(require(path.join(SHARED, 'page_style.js')).C.blue), near = (a, b) => Math.abs(a - b) < 0.5;
+    for (let j = 0; j + 7 <= u.length; j++) {
+        if (u[j] === rec.OP.RRECT && u[j + 6] === blue && near(fl[j + 1], g.x) && near(fl[j + 2], g.y) && near(fl[j + 3], g.w) && near(fl[j + 4], g.h)) return true;
+    }
+    return false;
+}
 /** Every file under dir with its size and time (what "nothing written" compares). */
 function treeOf(dir) {
     const out = [];
@@ -2559,9 +2184,10 @@ async function recorderPage() {
             ['the recorder broken', (v) => { v.started = false; }, on, 'не запустился', true],
             ['off', null, {}, 'выкл.', false],
             ['cannot write', (v) => { v.rec = 'error'; v.why = 'write'; Object.assign(v.up, { state: 'refused' }); }, on, 'не может писать', true],
-            ['refused', (v) => { v.rec = 'rec'; v.up.state = 'refused'; }, on, 'сервер · проблема · 4,2 МБ', true],
-            ['tls', (v) => { v.up.state = 'tls'; }, on, 'сервер · проблема · 4,2 МБ', true],
-            ['full', (v) => { v.up.state = 'full'; }, on, 'сервер · проблема · 4,2 МБ', true],
+            // B3 (0.36): the recording's state only; the server's problems are «Сервер»'s (its tile, page_server.js)
+            ['refused', (v) => { v.rec = 'rec'; v.up.state = 'refused'; }, on, 'пишет · 4,2 МБ', false],
+            ['tls', (v) => { v.up.state = 'tls'; }, on, 'ждёт машину · 4,2 МБ', false],
+            ['full', (v) => { v.up.state = 'full'; }, on, 'ждёт машину · 4,2 МБ', false],
             ['recording', (v) => { v.rec = 'rec'; v.up.state = 'noserver'; }, on, 'пишет · 4,2 МБ', false],
             ['no server', (v) => { v.rec = 'wait'; v.up.state = 'noserver'; v.up.host = null; }, on, 'нет сервера · 4,2 МБ', false],
             ['all sent today', (v) => { v.rec = 'wait'; v.store.unsentSegs = 0; v.store.lastSentAt = at(15, 11, 5); v.up.state = 'idle'; }, on, 'отправлено · сегодня в 14:05', false],
@@ -2604,38 +2230,55 @@ async function recorderPage() {
             ['idle, never sent', (v) => { v.up.state = 'idle'; v.up.lastAt = null; v.store.lastSentAt = null; v.store.unsentSegs = 0; }, on, 'Нечего отправлять', false],
             ['idle, today', (v) => { v.up.state = 'idle'; v.store.lastSentAt = at(15, 11, 5); }, on, 'Всё отправлено · сегодня в 14:05', false],
             ['retry without a status', (v) => { v.up.state = 'retry'; v.up.http = null; }, on, 'Сервер не отвечает — повторю позже', true],
-            ['pairing off on the server', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'off' }); }, on, 'Сервер не принимает новые машины', true],
+            ['pairing off on the server', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'off' }); }, on, 'Сервер не принимает новые машины', true, null, 'server'],
             // UI1: /pair failed (a wrong address, the server down): the reason, never "open pairing"
             ['pairing, the server errs', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'error', http: 404 }); }, on, 'Ошибка сервера 404 — повторю позже', true, /Открыть сопряжение|Ждёт подтверждения/],
             ['pairing, the server errs: the address', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'error', http: 502 }); }, on,
-                'Проверьте адрес: только имя сайта, например rec.example.com', false, /Открыть сопряжение/],
+                'Проверьте адрес: только имя сайта, например rec.example.com', false, /Открыть сопряжение/, 'server'],
             ['pairing, no answer', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'error', http: null }); }, on, 'Сервер не отвечает — повторю позже', true, /Открыть сопряжение/],
             ['pairing, too many waiting', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'busy', http: 429 }); }, on,
                 'На сервере слишком много запросов', true, /Открыть сопряжение|Проверьте адрес/],
             ['pairing, too many waiting: what to do', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'busy', http: 429 }); }, on,
-                'Отклоните лишние на странице «Машины и сопряжение»', false, /Ждёт подтверждения/],
+                'Отклоните лишние на странице «Машины и сопряжение»', false, /Ждёт подтверждения/, 'server'],
             ['pairing, the window closed', (v) => { Object.assign(v.up, { state: 'pairing', code: null, why: 'closed', http: 403 }); }, on, 'Ждёт подтверждения на сервере', false, /Проверьте адрес|повторю/],
-            ['offline, never paired', (v) => { Object.assign(v.up, { state: 'offline', paired: false }); }, on, 'Код появится, когда у iDrive будет интернет', false],
-            ['offline, paired', (v) => { Object.assign(v.up, { state: 'offline', paired: true }); }, on, null, false, /Код появится/],
+            ['offline, never paired', (v) => { Object.assign(v.up, { state: 'offline', paired: false }); }, on, 'Код появится, когда у iDrive будет интернет', false, null, 'server'],
+            ['offline, paired', (v) => { Object.assign(v.up, { state: 'offline', paired: true }); }, on, null, false, /Код появится/, 'server'],
         ]);
         for (const c of lineCases) {
             const w = await mk('line ' + c[0], c[1], { values: c[2] });
-            const s = await open(w, 'p11');
-            checkFrame(s, { view: 'p11', state: 'line ' + c[0] });
+            const s = await open(w, c[6] || 'p11');
+            checkFrame(s, { view: c[6] || 'p11', state: 'line ' + c[0] });
             if (c[3]) {
                 const t = textOf(s, c[3]);
-                ok(t && (t.color === AMBER) === c[4], T + ' (' + c[0] + '): «' + String(c[3]).replace(/^\/\^?|\$?\/$/g, '') + '»' + (c[4] ? ' amber' : ''), t ? t.color : 'not drawn: ' + clip(s.all.join(' / '), 300));
+                ok(t && (t.color === AMBER) === c[4], (c[6] ? 'Сервер' : T) + ' (' + c[0] + '): «' + String(c[3]).replace(/^\/\^?|\$?\/$/g, '') + '»' + (c[4] ? ' amber' : ''), t ? t.color : 'not drawn: ' + clip(s.all.join(' / '), 300));
             }
-            if (c[5]) ok(!s.has(c[5]), T + ' (' + c[0] + '): no ' + c[5], clip(s.all.join(' / '), 200));
+            if (c[5]) ok(!s.has(c[5]), (c[6] ? 'Сервер' : T) + ' (' + c[0] + '): no ' + c[5], clip(s.all.join(' / '), 200));
         }
-        // ---- the pairing code ----
+        // OWN-3 (0.36.0): a paired car without internet (parked off the phone's hotspot) is still «Привязан» in «Сервер»
+        // (the 0.36 todo sends the owner there to read it), what sending waits for under it in the recorder's words
+        {
+            const bad = [];
+            for (const c of [['offline', 'Нет интернета — отправлю, когда появится', false], ['hotspot', 'Хотспот не найден: Store › Wi-Fi › Поиск', true],
+                ['notrouted', 'Интернет есть, но не для Cat Clusters — обновите его в Store', true], ['dns', 'Не нахожу сервер', true], ['clock', 'Жду точное время', false]]) {
+                const w = await mk('paired, ' + c[0], (v) => { Object.assign(v.up, { state: c[0], paired: true }); });
+                const s = await open(w, 'server');
+                checkFrame(s, { view: 'server', state: 'paired, ' + c[0] });
+                const pd = textOf(s, 'Привязан'), t = textOf(s, c[1]);
+                if (!pd || pd.color === AMBER || !t || (t.color === AMBER) !== c[2] || !(t.y > pd.y)) bad.push(c[0] + ': ' + clip(s.all.join(' / '), 200));
+            }
+            ok(!bad.length, 'Сервер (OWN-3): paired and offline, the hotspot not found, not routed, the name not found, waiting for the time: «Привязан», the state under it (amber where it asks for something)', bad.join(' | '));
+        }
+        // ---- the pairing code (B3, 0.36: «Сервер»'s; «Самописец» shows «Сервер»'s line) ----
         {
             const w = await mk('pairing', (v) => { Object.assign(v.up, { state: 'pairing', code: '482193', paired: false }); });
-            const s = await open(w, 'p11');
+            const s = await open(w, 'server');
             const code = textOf(s, '482 193');
             ok(code && code.size >= 44 && s.has(/^КОД ДЛЯ СЕРВЕРА$/) && s.has(/Откройте rec\.example\.ru на телефоне и нажмите «Принять» рядом с этим кодом/),
-                T + ': pairing: «КОД ДЛЯ СЕРВЕРА», the code large as «482 193», «Откройте rec.example.ru на телефоне…»', code ? code.size + ' px' : clip(s.all.join(' / '), 300));
-            ok(s.keys.indexOf('rec:send') < 0, T + ': pairing: «Отправить сейчас» can\'t be pressed', s.keys.join(' '));
+                'Сервер: pairing: «КОД ДЛЯ СЕРВЕРА», the code large as «482 193», «Откройте rec.example.ru на телефоне…»', code ? code.size + ' px' : clip(s.all.join(' / '), 300));
+            const r = await open(w, 'p11');
+            ok(r.keys.indexOf('rec:send') < 0 && r.has(/^ждёт подтверждения · код 482 193$/) && !textOf(r, '482 193'), T + ': pairing: «Отправить сейчас» can\'t be pressed; the row «Сервер» says «ждёт подтверждения · код 482 193», no code block', r.keys.join(' '));
+            const r2 = await pressKey(w, r, 'rec:server');
+            ok(r2.has(/^АДРЕС$/) && r2.has(/^КОД ДЛЯ СЕРВЕРА$/), T + ': the row «Сервер» opens «Сервер»', clip(r2.all.join(' / '), 200));
         }
         // ---- «Отправить сейчас» ----
         {
@@ -2645,26 +2288,65 @@ async function recorderPage() {
             s = await pressKey(w, s, 'rec:send');
             ok(recCalls(w, n) === 'sendNow', T + ': «Отправить сейчас» calls rec.sendNow()', recCalls(w, n));
             const off = [];
-            for (const st of ['none', 'noserver', 'offline', 'hotspot', 'notrouted', 'clock', 'pairing']) {
+            for (const st of ['none', 'noserver', 'offline', 'hotspot', 'notrouted', 'clock', 'pairing', 'refused']) {
                 const w2 = await mk('send ' + st, (v) => { v.up.state = st; });
                 const s2 = await open(w2, 'p11');
                 if (s2.keys.indexOf('rec:send') >= 0 || !s2.has(/^Отправить сейчас$/)) off.push(st);
             }
-            ok(!off.length, T + ': «Отправить сейчас» drawn but not pressable while none, noserver, offline, hotspot, notrouted, clock, pairing', off.join(', '));
+            ok(!off.length, T + ': «Отправить сейчас» drawn but not pressable while none, noserver, offline, hotspot, notrouted, clock, pairing, refused', off.join(', '));
             const w3 = await mk('send nothing', (v) => { v.up.state = 'retry'; v.store.unsentSegs = 0; v.trip = null; });
             const s3 = await open(w3, 'p11');
             const w4 = await mk('send a trip', (v) => { v.up.state = 'idle'; v.store.unsentSegs = 0; v.rec = 'rec'; v.trip = { id: 'x', secs: 5 }; });
             const s4 = await open(w4, 'p11');
             ok(s3.keys.indexOf('rec:send') < 0 && s4.keys.indexOf('rec:send') >= 0, T + ': nothing unsent and no trip: not pressable; a trip open: pressable', s3.keys.join(' ') + ' / ' + s4.keys.join(' '));
         }
-        // ---- refused: «Подключить заново» (R6: a new key, the same server, no typing) ----
+        // ---- refused: «Подключить заново» at once (R6: a new key, the same server, no typing); paired: asked first ----
         {
             const w = await mk('refused', (v) => { v.up.state = 'refused'; v.up.http = 401; });
-            let s = await open(w, 'p11');
-            const i = s.keys.indexOf('rec:send'), n = w.rec.calls.length;
-            ok(i >= 0 && s.label(i) === 'Подключить заново' && !s.has(/задайте сервер заново/), T + ': refused: «Подключить заново» in its place, never «задайте сервер заново»', i >= 0 ? s.label(i) : s.keys.join(' '));
+            let s = await open(w, 'server');
+            const i = s.keys.indexOf('srv:reconnect'), n = w.rec.calls.length;
+            ok(i >= 0 && s.label(i) === 'Подключить заново' && primaryAt(s, 'srv:reconnect') && s.has(/^Сервер не принял машину$/) && !s.has(/задайте сервер заново/),
+                'Сервер: refused: «Подключить заново» (primary), never «задайте сервер заново»', i >= 0 ? s.label(i) + (primaryAt(s, 'srv:reconnect') ? ' primary' : ' not primary') : s.keys.join(' '));
             if (i >= 0) s = await pressAt(w, s, i);
-            ok(recCalls(w, n) === 'reconnect' && w.spells.length === 0, T + ': «Подключить заново» calls rec.reconnect(), no keyboard', recCalls(w, n));
+            await flush();
+            ok(recCalls(w, n) === 'reconnect' && w.spells.length === 0 && !w.page.confirm, 'Сервер: refused: «Подключить заново» calls rec.reconnect() at once, no keyboard, no question', recCalls(w, n));
+            const w2 = await mk('reconnect paired', (v) => { v.up.state = 'idle'; });
+            let s2 = await open(w2, 'server');
+            const n2 = w2.rec.calls.length, prim2 = primaryAt(s2, 'srv:reconnect');
+            s2 = await pressKey(w2, s2, 'srv:reconnect');
+            await flush();
+            const asked = !!w2.page.confirm && s2.has(/^Подключить к серверу заново\?$/) && s2.has(/Машина получит новый ключ — подтвердите его код на сервере ещё раз\. До тех пор камер не будет\./);
+            let none = recCalls(w2, n2);
+            if (asked) {
+                s2 = await pressKey(w2, s2, 'confirm:no');
+                none = recCalls(w2, n2);
+                s2 = await pressKey(w2, s2, 'srv:reconnect');
+                s2 = await pressKey(w2, s2, 'confirm:yes');
+                await flush();
+            }
+            ok(asked && !prim2 && none === '' && recCalls(w2, n2) === 'reconnect', 'Сервер: paired: «Подключить заново» (not primary) asks first («Подключить к серверу заново?»); «Отмена» nothing, the answer rec.reconnect()',
+                none + ' | ' + recCalls(w2, n2) + (prim2 ? ' | primary' : ''));
+        }
+        // ---- the cameras hold a refusal (data/cams/refused, kept over restarts), the uploader idle and paired (its own
+        // refusal only in memory, a while): «Сервер» says so in amber, «Подключить заново» primary and at once ----
+        {
+            const camsRefused = (cv) => {
+                Object.assign(cv.data, { src: 'nokey', set: '', serial: null, built: '', rows: 0, countries: 0, ageDays: null });
+                Object.assign(cv.dl, { state: 'refused', why: 'refused', canCheck: false });
+                cv.pos.state = 'off';
+            };
+            const w = await mk('refused by the cameras', (v) => { Object.assign(v.up, { state: 'idle', paired: true }); v.store.unsentSegs = 0; }, { cams: camsRefused });
+            const r = await open(w, 'p11');
+            const row = r.keys.indexOf('rec:server'), rowT = row < 0 ? null : r.inTarget[row].find((t) => /^не принял машину$/.test(t.s));
+            let s = await open(w, 'server');
+            const link = textOf(s, /^Сервер не принял машину$/), prim = primaryAt(s, 'srv:reconnect');
+            const i = s.keys.indexOf('srv:reconnect'), n = w.rec.calls.length;
+            ok(rowT && rowT.color === AMBER && link && link.color === AMBER && !s.has(/^Привязан$/) && prim,
+                'Сервер: the cameras hold a refusal, the uploader idle and paired: «не принял машину» in amber (Самописец\'s row «Сервер»), «Сервер не принял машину» in amber, «Подключить заново» primary',
+                J({ row: rowT ? rowT.color : null, link: link ? link.color : null, paired: s.has(/^Привязан$/), prim }));
+            if (i >= 0) s = await pressAt(w, s, i);
+            await flush();
+            ok(recCalls(w, n) === 'reconnect' && w.spells.length === 0 && !w.page.confirm, 'Сервер: the cameras\' refusal: «Подключить заново» calls rec.reconnect() at once, no question', recCalls(w, n));
         }
         // ---- «Стереть всё», asked first ----
         {
@@ -2682,37 +2364,34 @@ async function recorderPage() {
             s = await frame(w);
             ok(recCalls(w, n) === 'wipe' && s.keys.indexOf('rec:wipe') < 0 && s.has(/На флеше: 0,0 из 32,0 МБ · 0 поездок/), T + ': «Стереть» calls rec.wipe() once; then nothing to erase', recCalls(w, n));
         }
-        // ---- the server: «Другой адрес», «Отключить от сервера» asked first ----
+        // ---- «Отключить» asked first; the address row types a new one ----
         {
             const w = await mk('forget', (v) => { v.up.state = 'idle'; });
-            let s = await open(w, 'p11');
+            let s = await open(w, 'server');
             const n = w.rec.calls.length;
-            s = await pressKey(w, s, 'rec:server');
-            ok(w.page.picker && s.has(/^Другой адрес$/) && s.has(/^Отключить от сервера$/) && w.spells.length === 0, T + ': the server row with an address: a list «Другой адрес», «Отключить от сервера»', clip(s.all.join(' / '), 200));
-            s = await pressKey(w, s, 'pick:forget');
-            ok(s.has(/^Отключить от сервера rec\.example\.ru\?$/) && s.has(/Поездки останутся на флеше\. Чтобы снова отправлять, задайте сервер и подтвердите код\./) && s.has(/^Отключить$/),
-                T + ': «Отключить от сервера» asks «Отключить от сервера rec.example.ru?»', clip(s.all.slice(-8).join(' / '), 300));
+            s = await pressKey(w, s, 'srv:forget');
+            ok(s.has(/^Отключить от сервера rec\.example\.ru\?$/) && s.has(/Поездки останутся на флеше\. Камеры и отправка вернутся, когда снова зададите сервер и подтвердите код\./) && s.has(/^Отключить$/),
+                'Сервер: «Отключить» asks «Отключить от сервера rec.example.ru?»', clip(s.all.slice(-8).join(' / '), 300));
             s = await pressKey(w, s, 'confirm:no');
-            ok(recCalls(w, n) === '', T + ': «Отмена» keeps the server', recCalls(w, n));
-            s = await pressKey(w, s, 'rec:server');
-            s = await pressKey(w, s, 'pick:forget');
+            ok(recCalls(w, n) === '', 'Сервер: «Отмена» keeps the server', recCalls(w, n));
+            s = await pressKey(w, s, 'srv:forget');
             s = await pressKey(w, s, 'confirm:yes');
             await flush();
             s = await frame(w);
-            ok(recCalls(w, n) === 'forget' && s.has(/^не задан$/) && s.has(/^Сервер не задан — поездки ждут на флеше$/), T + ': «Отключить» calls rec.forget(); the row says «не задан»', recCalls(w, n));
-            // «Другой адрес»: the keyboard, then setHost
+            ok(recCalls(w, n) === 'forget' && s.has(/^не задан$/) && s.has(/^Сервер не задан$/) && s.keys.indexOf('srv:forget') < 0 && s.keys.indexOf('srv:reconnect') < 0,
+                'Сервер: «Отключить» calls rec.forget(); the row says «не задан», no «Отключить» or «Подключить заново» to press', recCalls(w, n) + ' | ' + s.keys.join(' '));
+            // the row with no server: the keyboard, then setHost
             w.spellAnswer = 'other.example.ru';
-            s = await pressKey(w, s, 'rec:server');
+            s = await pressKey(w, s, 'srv:host');
             await flush(); s = await frame(w);
-            ok(w.spells.length === 1 && recCalls(w, n) === 'forget, setHost other.example.ru', T + ': with no server the row opens the keyboard at once; its text goes to rec.setHost()', recCalls(w, n));
+            ok(w.spells.length === 1 && recCalls(w, n) === 'forget, setHost other.example.ru', 'Сервер: with no server the row opens the keyboard; its text goes to rec.setHost()', recCalls(w, n));
             const w2 = await mk('another', (v) => { v.up.state = 'idle'; });
             w2.spellAnswer = 'third.example.ru';
-            let s2 = await open(w2, 'p11');
+            let s2 = await open(w2, 'server');
             const n2 = w2.rec.calls.length;
-            s2 = await pressKey(w2, s2, 'rec:server');
-            s2 = await pressKey(w2, s2, 'pick:other');
+            s2 = await pressKey(w2, s2, 'srv:host');
             await flush(); s2 = await frame(w2);
-            ok(w2.spells.length === 1 && recCalls(w2, n2) === 'setHost third.example.ru', T + ': «Другой адрес» opens the keyboard; its text goes to rec.setHost()', recCalls(w2, n2));
+            ok(w2.spells.length === 1 && recCalls(w2, n2) === 'setHost third.example.ru', 'Сервер: with an address the row opens the keyboard too (another address); its text goes to rec.setHost()', recCalls(w2, n2));
         }
         // ---- the keyboard's answers (design 8.3; ctx.spell scripted) ----
         const spellCases = [
@@ -2733,40 +2412,54 @@ async function recorderPage() {
             else w.spellAnswer = c[1];
             if (c[1] === 'throws') w.rec.setHost = (t) => { w.rec.calls.push(['setHost', t]); throw new Error('setHost broke'); };
             if (c[1] === 'odd') w.rec.setHost = (t) => { w.rec.calls.push(['setHost', t]); return Promise.resolve({ ok: false, why: 'constructor' }); };
-            let s = await open(w, 'p11');
+            let s = await open(w, 'server');
             const n = w.rec.calls.length;
-            s = await pressKey(w, s, 'rec:server');
+            s = await pressKey(w, s, 'srv:host');
             await flush(); await clock.tick(10);
             s = await frame(w);
             const msg = c[3] ? textOf(s, c[3]) : null;
             const okMsg = c[3] ? !!msg && msg.color === AMBER && !s.has(/Наберите один раз латиницей/) : s.has(/^Наберите один раз латиницей — только имя сайта, без паролей\.$/);
             ok(recCalls(w, n) === c[2] && okMsg && (!c[4] || c[4](s)) && (c[1] === 'nokit' || w.spells[0] === 'Адрес сервера'),
-                T + ': keyboard ' + c[0] + ': ' + (c[2] || 'no setHost') + (c[3] ? ', «' + c[3] + '» amber' : ', no message'), recCalls(w, n) + ' | ' + J(w.spells) + ' | ' + clip(s.all.join(' / '), 200));
-            checkFrame(s, { view: 'p11', state: 'keyboard ' + c[0] });
+                'Сервер: keyboard ' + c[0] + ': ' + (c[2] || 'no setHost') + (c[3] ? ', «' + c[3] + '» amber' : ', no message'), recCalls(w, n) + ' | ' + J(w.spells) + ' | ' + clip(s.all.join(' / '), 200));
+            checkFrame(s, { view: 'server', state: 'keyboard ' + c[0] });
         }
-        // ---- parked only: moving, the row opens nothing ----
+        // ---- parked only: moving, the address hidden, the row and the buttons do nothing ----
         {
             const w = await mk('moving', (v) => { v.up.state = 'idle'; });
             eng(w, 'cluster')._moving = () => true;
-            let s = await open(w, 'p11');
+            let s = await open(w, 'server');
             const t = textOf(s, 'Только на стоянке');
             const n = w.rec.calls.length;
-            s = await pressKey(w, s, 'rec:server');
+            const hidden = s.has(/^видно на стоянке$/) && s.joined.indexOf('rec.example.ru') < 0;
+            s = await pressKey(w, s, 'srv:host');
             await flush(); s = await frame(w);
-            ok(t && t.color === AMBER && !w.page.picker && !w.page.confirm && w.spells.length === 0 && recCalls(w, n) === '', T + ': moving: «Только на стоянке»; the server row opens nothing (no list, no keyboard)',
-                (t ? t.color : 'no line') + ' | ' + J(w.spells) + ' | ' + recCalls(w, n));
+            ok(t && t.color === AMBER && hidden && !w.page.picker && !w.page.confirm && w.spells.length === 0 && recCalls(w, n) === '' && s.keys.indexOf('srv:forget') < 0 && s.keys.indexOf('srv:reconnect') < 0,
+                'Сервер: moving: «Только на стоянке», the address not drawn («видно на стоянке»); the row opens nothing, «Отключить» and «Подключить заново» can\'t be pressed',
+                (t ? t.color : 'no line') + ' | ' + hidden + ' | ' + J(w.spells) + ' | ' + recCalls(w, n) + ' | ' + s.keys.join(' '));
             const w2 = await mk('moving, no server', (v) => { v.up.state = 'noserver'; v.up.host = null; });
             eng(w2, 'hud')._moving = () => true;
-            let s2 = await open(w2, 'p11');
-            s2 = await pressKey(w2, s2, 'rec:server');
-            ok(w2.spells.length === 0, T + ': moving (the HUD engine\'s speed), no server: no keyboard', J(w2.spells));
-            // the list open, then the car moves: «Другой адрес» opens nothing
+            let s2 = await open(w2, 'server');
+            s2 = await pressKey(w2, s2, 'srv:host');
+            ok(w2.spells.length === 0, 'Сервер: moving (the HUD engine\'s speed), no server: no keyboard', J(w2.spells));
+            // the question open, then the car moves: its answer does nothing
             const w3 = await mk('moving later', (v) => { v.up.state = 'idle'; });
-            let s3 = await open(w3, 'p11');
-            s3 = await pressKey(w3, s3, 'rec:server');
+            let s3 = await open(w3, 'server');
+            const n3 = w3.rec.calls.length;
+            s3 = await pressKey(w3, s3, 'srv:forget');
             eng(w3, 'cluster')._moving = () => true;
-            s3 = await pressKey(w3, s3, 'pick:other');
-            ok(w3.spells.length === 0, T + ': the list open, then moving: «Другой адрес» opens no keyboard', J(w3.spells));
+            s3 = await pressKey(w3, s3, 'confirm:yes');
+            await flush();
+            const afterForget = recCalls(w3, n3);
+            // the same for «Подключить заново» (in a fresh world: the answer above must not have changed this one)
+            const w5 = await mk('moving later, reconnect', (v) => { v.up.state = 'idle'; });
+            let s5 = await open(w5, 'server');
+            const n5 = w5.rec.calls.length;
+            s5 = await pressKey(w5, s5, 'srv:reconnect');
+            eng(w5, 'cluster')._moving = () => true;
+            if (w5.page.confirm) s5 = await pressKey(w5, s5, 'confirm:yes');
+            await flush();
+            const calls = (afterForget + ', ' + recCalls(w5, n5)).split(', ');
+            ok(calls.every((c) => /^pageOpen/.test(c) || c === ''), 'Сервер: a question open, then moving: «Отключить» and «Подключить заново» answered do nothing', afterForget + ' | ' + recCalls(w5, n5));
         }
         // ---- the switch ----
         {
@@ -2777,29 +2470,32 @@ async function recorderPage() {
             s = await pressKey(w, s, 'set:recOn');
             ok(a === true && w.store.get('recOn') === false, T + ': «Записывать поездки» writes recOn (the kit store) on and off', a + ' -> ' + w.store.get('recOn'));
         }
-        // ---- rec.pageOpen; nothing written on open or leave ----
+        // ---- rec.pageOpen: «Сервер»'s (B3, 0.36: the code is there); «Самописец» none; nothing written on open or leave ----
         {
             const w = await mk('page open');
             await goMain(w);
-            const tree0 = treeOf(w.dir), writes0 = w.store.writes.length, n = w.rec.calls.length;
-            let s = await open(w, 'p11');
+            const tree0 = treeOf(w.dir), writes0 = w.store.writes.length, n0 = w.rec.calls.length;
+            await open(w, 'p11');
+            const rec0 = recCalls(w, n0);
+            const n = w.rec.calls.length;
+            let s = await open(w, 'server');
             const opened = recCalls(w, n);
             s = await pressAt(w, s, 0);                     // ‹ Back
             const closed = recCalls(w, n);
-            await open(w, 'p11');
+            await open(w, 'server');
             await back(w);                                  // the controller pushed left
             const tree1 = treeOf(w.dir);
-            ok(opened === 'pageOpen true' && closed === 'pageOpen true, pageOpen false' && recCalls(w, n) === 'pageOpen true, pageOpen false, pageOpen true, pageOpen false',
-                T + ': opening the view calls rec.pageOpen(true), Back and the controller rec.pageOpen(false), nothing else', recCalls(w, n));
-            ok(tree0 === tree1 && w.store.writes.length === writes0, T + ': opening and leaving the view writes nothing (data folder, settings)', w.store.writes.slice(writes0).map((x) => x[0]).join(', ') || 'files changed');
-            // a list over it is no leaving; the screen hidden and shown again with it on top: pageOpen(false / true)
-            s = await open(w, 'p11');
+            ok(rec0 === '' && opened === 'pageOpen true' && closed === 'pageOpen true, pageOpen false' && recCalls(w, n) === 'pageOpen true, pageOpen false, pageOpen true, pageOpen false',
+                'Сервер: opening the view calls rec.pageOpen(true), Back and the controller rec.pageOpen(false), nothing else; «Самописец» calls none', rec0 + ' | ' + recCalls(w, n));
+            ok(tree0 === tree1 && w.store.writes.length === writes0, 'Сервер, ' + T + ': opening and leaving the views writes nothing (data folder, settings)', w.store.writes.slice(writes0).map((x) => x[0]).join(', ') || 'files changed');
+            // a question over it is no leaving; the screen hidden and shown again with it on top: pageOpen(false / true)
+            s = await open(w, 'server');
             const n2 = w.rec.calls.length;
-            s = await pressKey(w, s, 'rec:wipe');
+            s = await pressKey(w, s, 'srv:forget');
             s = await pressKey(w, s, 'confirm:no');
             w.visFns.forEach((fn) => fn('MAIN', false));
             w.visFns.forEach((fn) => fn('MAIN', true));
-            ok(recCalls(w, n2) === 'pageOpen false, pageOpen true', T + ': a question over it is no leaving; the screen hidden / shown: pageOpen(false) / pageOpen(true)', recCalls(w, n2));
+            ok(recCalls(w, n2) === 'pageOpen false, pageOpen true', 'Сервер: a question over it is no leaving; the screen hidden / shown: pageOpen(false) / pageOpen(true)', recCalls(w, n2));
             await goMain(w);
             const n3 = w.rec.calls.length;
             w.visFns.forEach((fn) => fn('MAIN', false));
@@ -2816,11 +2512,12 @@ async function recorderPage() {
             for (const st of ['idle', 'pairing', 'refused', 'retry', 'dns']) {
                 const w = await mk('canary ' + st, (v) => { v.up.state = st; v.up.code = st === 'pairing' ? '482193' : null; v.rec = 'rec'; v.trip = { id: 'x', secs: 9 }; });
                 look(await open(w, 'p11'), st);
+                look(await open(w, 'server'), st + ' server');
                 look(await open(w, 'details'), st + ' details');
                 look(await open(w, 'more'), st + ' more');
                 w.logLines.forEach((x) => { if (x.indexOf(REC_KEY.slice(0, 12)) >= 0 || /55\.75|37\.62/.test(x)) leaks.push(st + ' log: ' + clip(x)); });
             }
-            ok(!leaks.length, T + ': the key and the position a view carries are never drawn (view, More, developer details) nor logged', leaks.slice(0, 5).join('; '));
+            ok(!leaks.length, T + ': the key and the position a view carries are never drawn (view, «Сервер», More, developer details) nor logged', leaks.slice(0, 5).join('; '));
             const w = await mk('details');
             const d = await open(w, 'details');
             ok(d.has(/^Recorder: car-3f9a2c · on · rec off · up sending · q 2 sent - bad 7 lost 0 · 4\.2 of 32\.0 MiB · HTTP 201 · GPS ok$/) && !d.has(/rec\.example\.ru/),
@@ -2846,10 +2543,11 @@ async function recorderPage() {
             w.rec.pageOpen = () => { throw new Error('pageOpen broke'); };
             const t = await recTile(w);
             const s = await open(w, 'p11');
+            const sv = await open(w, 'server');
             await back(w);
-            const warns = w.logLines.filter((x) => /recorder (view|pageOpen): .* broke/.test(x));
-            ok(t && t.text === 'не запустился' && t.warn && s.has(/^Самописец не запустился$/) && warns.length === 2 && warns.every((x) => /^W /.test(x)),
-                T + ': view() and pageOpen() throwing: «не запустился», the page goes on, each warned once', J(t && t.text) + ' | ' + warns.join(' / '));
+            const warns = w.logLines.filter((x) => /(recorder|server) (view|pageOpen): .* broke/.test(x));
+            ok(t && t.text === 'не запустился' && t.warn && s.has(/^Самописец не запустился$/) && sv.has(/^Отправка недоступна$/) && warns.length === 3 && warns.every((x) => /^W /.test(x)),
+                T + ', Сервер: view() and pageOpen() throwing: «не запустился», «Отправка недоступна», the page goes on, each warned once (the recorder\'s view; «Сервер»\'s view and pageOpen)', J(t && t.text) + ' | ' + warns.join(' / '));
         }
         // ---- R3: page_recorder.js that does not load: the tile says so, the page goes on ----
         {
@@ -2942,17 +2640,28 @@ async function recorderDocs() {
     ok(n > 0 && prev === 'tile:demo' && ch.indexOf('a new tile after «Демо» (the ' + nth + '; the grid is now full at ' + tiles.length + ')') > 0 &&
         pr.indexOf("More's " + nth + ' tile, after Demo') > 0 && !/\b12th tile\b|More's 12th/.test(ch + pr),
         'docs: «Самописец» is the ' + nth + ' of ' + tiles.length + ' tiles in More, after «Демо», as the CHANGELOG and page_recorder.js say (UI6)', tiles.join(' '));
-    const bullet = (/\*\*«ОТПРАВКА»\*\*[^\n]*/.exec(app) || [''])[0];
+    // 0.36: pairing is told in «Сервер»'s paragraph (the server's rows left «Самописец»); «ОТПРАВКА» points there
+    const bullet = (/\*\*«Сервер» \(Server[^\n]*/.exec(app) || [''])[0], send = (/\*\*«ОТПРАВКА»\*\*[^\n]*/.exec(app) || [''])[0];
     const iOpen = bullet.indexOf('«Открыть сопряжение»'), iCode = bullet.indexOf('6-digit code'), iOk = bullet.indexOf('«Принять»');
-    ok(/«На флеше: \d+,\d из 32,0 МБ · \d+ поезд/.test(app) && !/из 32 МБ/.test(app) && iOpen > 0 && iOpen < iCode && iCode < iOk,
-        'docs: the app README quotes the flash line as the page draws it (32,0 МБ) and pairing in its order: open pairing, then the code, then «Принять» (UI6)', [iOpen, iCode, iOk].join(' '));
+    ok(/«На флеше: \d+,\d из 32,0 МБ · \d+ поезд/.test(app) && !/из 32 МБ/.test(app) && iOpen > 0 && iOpen < iCode && iCode < iOk && /«Сервер ›»/.test(send),
+        'docs: the app README quotes the flash line as the page draws it (32,0 МБ) and pairing in its order in «Сервер» (0.36): open pairing, then the code, then «Принять»; «ОТПРАВКА» points to «Сервер ›» (UI6)', [iOpen, iCode, iOk, /«Сервер ›»/.test(send)].join(' '));
     const recPart = readme.slice(readme.indexOf('## Trip recorder'), readme.indexOf('## Install'));
     ok(/public DNS/.test(recPart) && /publicDns/.test(recPart) && !/Nothing is sent anywhere else/.test(recPart),
         'docs: README names the one other thing that leaves the car (the server\'s name to public DNS, publicDns) (UI6)');
     const unchecked = (/\*\*Not yet checked on a car:\*\*[\s\S]*?\n {2}- \*\*/.exec(ch.slice(Math.max(0, ch.indexOf('**Cat Clusters 0.29.0')))) || [''])[0];   // 0.29.0's entry (0.33.0 has one of its own above it)
     ok(/machine id when the app can read it/.test(ch) && /\/etc\/machine-id/.test(unchecked), 'docs: the car id survives a wipe only if the app can read the machine id; the CHANGELOG lists that as not checked yet (UI6)');
+    // 0.36: the docs' page pictures are page_check --png's (1600 x 569: the page as drawn), More's with its 12 tiles
     const shots = (readme + '\n' + app).split('\n').filter((l) => /page-more\.png/.test(l));
-    ok(shots.length === 2 && shots.every((l) => /0\.28\.0/.test(l)), 'docs: the More screenshot (11 tiles, no «Самописец») is captioned as 0.28.0\'s until it is retaken (UI6)', shots.join(' | '));
+    const dims = ['page-more.png', 'page-main.png', 'page-main-ru.png'].map((f) => {
+        try { const b = fs.readFileSync(path.join(ROOT, 'docs', 'images', f)); return b.readUInt32BE(16) + 'x' + b.readUInt32BE(20); } catch (e) { return f + ' ' + e.code; }
+    });
+    ok(shots.length === 2 && shots.every((l) => /0\.36\.0/.test(l) && !/0\.28\.0|Taken with/.test(l)) && dims.every((d) => d === '1600x569'),
+        'docs: the More, main and Russian main pictures are page_check --png\'s of 0.36 (1600 x 569), More captioned 0.36.0 in both READMEs (UI6)', dims.join(' ') + ' | ' + shots.join(' | '));
+    // 0.36: the developer guide names nothing 0.36 took away (the developer's checks, the HUD slot probe, the bench's switch for it)
+    const devDoc = rd(path.join('docs', 'DEVELOPING.md'));
+    const gone = ['page_checks.js', 'hud_probe.js', 'BENCH_HUD_PROBE', '«Проверки»', 'Нужно обновить Cluster renderer'].filter((x) => devDoc.indexOf(x) >= 0);
+    ok(devDoc.length > 0 && !gone.length && devDoc.indexOf('shared/page_about.js') > 0 && devDoc.indexOf('shared/page_dev.js') > 0,
+        'docs: docs/DEVELOPING.md names none of what 0.36 removed (page_checks.js, hud_probe.js, BENCH_HUD_PROBE, «Проверки») and names page_about.js and page_dev.js', gone.join(' | '));
     dispose(w);
 }
 
@@ -3000,8 +2709,9 @@ async function wazeHud() {
 }
 
 /**
- * 0.30.0: «Карта ночью» on «Ещё › Вид приборов» (P3): only while the map is in the theme, right under «Карта в теме»,
- * 100 % / 80 % / 60 % in a list, saved as c_mapNight; English «Map at night».
+ * 0.30.0: «Карта ночью» (0.36, B4: on «Карта», moved from «Ещё › Вид приборов»): only while the map is in the theme, right
+ * under «Карта в теме», 100 % / 80 % / 60 % in a list, saved as c_mapNight; English «Map at night». «Вид приборов» keeps
+ * none of the map's rows, only where its window is.
  */
 async function mapNightRow() {
     const T = 'map at night';
@@ -3009,15 +2719,18 @@ async function mapNightRow() {
     ok(!!item && item.default === 100 && JSON.stringify(item.options.map((o) => o[0])) === '[100,80,60]' && PAGE_TEXT && PAGE_TEXT.RU['Map at night'] === 'Карта ночью',
         T + ': app.json c_mapNight 100 / 80 / 60 (100 by default), «Карта ночью» in page_text');
     let w = await makeWorld({ name: T + ' off', lang: 'ru', values: { c_mapInTheme: false } });
-    let s = await open(w, 'p3');
-    ok(!s.has(/Карта ночью/) && s.keys.indexOf('set:mapNight') < 0, T + ': the map not in the theme: no «Карта ночью»', clip(s.all.join(' / '), 200));
+    let s = await open(w, 'map');
+    ok(!s.has(/Карта ночью/) && s.keys.indexOf('set:mapNight') < 0, T + ': the map not in the theme: no «Карта ночью» on «Карта»', clip(s.all.join(' / '), 200));
     dispose(w);
     w = await makeWorld({ name: T, lang: 'ru', values: { c_mapInTheme: true } });
     s = await open(w, 'p3');
-    checkFrame(s, { view: 'p3' });         // the size, cut, target and Latin checks on the view with the row (reported with the views)
+    ok(['set:mapInTheme', 'set:mapNight', 'open:map'].every((k) => s.keys.indexOf(k) < 0) && !s.has(/^Карта в теме$/) && !s.has(/^Карта ночью$/) && s.has(/Окно для карты есть в темах/),
+        T + ': «Вид приборов» has no «Карта в теме», «Карта ночью» or «Карта ›» (0.36: «Карта»\'s alone), the themes with the window stay', clip(s.keys.join(' '), 200));
+    s = await open(w, 'map');
+    checkFrame(s, { view: 'map', state: 'map at night' });
     const i = s.keys.indexOf('set:mapNight'), m = s.keys.indexOf('set:mapInTheme');
     ok(i >= 0 && s.label(i).indexOf('Карта ночью') >= 0 && s.label(i).indexOf('100 %') >= 0 && m >= 0 && s.targets[i].y > s.targets[m].y && Math.abs(s.targets[i].x - s.targets[m].x) < 2,
-        T + ': the map in the theme: «Карта ночью · 100 %» under «Карта в теме», in the left column', i >= 0 ? s.label(i) : clip(s.keys.join(' '), 200));
+        T + ': the map in the theme: «Карта ночью · 100 %» under «Карта в теме», in «Карта»\'s left column', i >= 0 ? s.label(i) : clip(s.keys.join(' '), 200));
     s = await pressKey(w, s, 'set:mapNight');
     const picks = s.keys.filter((k) => /^pick:\d/.test(k));
     ok(w.page.picker && picks.join(' ') === 'pick:100 pick:80 pick:60' && s.has(/^100 %$/) && s.has(/^80 %$/) && s.has(/^60 %$/), T + ': a list of 100 %, 80 %, 60 %', picks.join(' '));
@@ -3026,8 +2739,8 @@ async function mapNightRow() {
     ok(w.store.get('c_mapNight') === 80 && j >= 0 && s.label(j).indexOf('80 %') >= 0 && !w.page.picker, T + ': 80 % picked: saved as c_mapNight 80, the row says it', String(w.store.get('c_mapNight')));
     dispose(w);
     w = await makeWorld({ name: T + ' en', lang: 'en', values: { c_mapInTheme: true, c_mapNight: 60 } });
-    s = await open(w, 'p3');
-    checkFrame(s, { view: 'p3' });
+    s = await open(w, 'map');
+    checkFrame(s, { view: 'map', state: 'map at night' });
     const k = s.keys.indexOf('set:mapNight');
     ok(k >= 0 && /Map at night/.test(s.label(k)) && /60 %/.test(s.label(k)), T + ' (en): «Map at night · 60 %»', k >= 0 ? s.label(k) : '');
     dispose(w);
@@ -3077,11 +2790,12 @@ async function mapViews(lang) {
     const S = [
         { state: 'all well, the HUD on', o: { W: MW(), ps: MPS(), kmh: 0 }, expect: R && [/^в теме Track и на HUD$/, /^HUD: показана$/, /^Размер$/, /стандартный \(57 %\)/, /^Положение$/, /Стрелка манёвра на HUD/, /Поверх окон BMW/] },
         { state: 'the HUD map moved and sized', o: { W: MW({ hud_width_pct: 70, hud_width_asked: 70, hud_x: 30, hud_y: -20, hud_x_asked: 30, hud_y_asked: -20, hud_keep_shown: 1 }), ps: MPS() }, expect: R && [/^70 %$/] },
-        { state: 'the copy and the HUD', o: { W: MW(MIRROR()), ps: MPS() }, expect: R && [/^HUD$/, /^Копия$/, /В окне темы/] , tab: 'tab:copy', expectTab: R && [/Копия: идёт, 10 к\/с/, /^Обрезка$/, /Только карта \(авто\)/, /^Крупнее$/, /^Мельче$/, /Масштаб 1, сдвиг 0, -2/, /Кадров в секунду/, /^По центру$/],
+        { state: 'the copy and the HUD', o: { W: MW(MIRROR()), ps: MPS() }, expect: R && [/^HUD$/, /^Копия$/, /В окне темы/] , tab: 'tab:copy', expectTab: R && [/Копия: идёт, 10 к\/с/, /^Обрезка$/, /Только карта \(авто\)/, /^Крупнее$/, /^Мельче$/, /Масштаб 1, сдвиг 0, -2/, /^По центру$/],
             // L-6: one «Сбросить» on the copy's tab (the zoom's); the shift's own is «По центру», as the HUD map's place
             tabCheck: (s) => s.all.filter((x) => x === 'Сбросить').length === 1 || 'two «Сбросить» on the copy\'s tab' },
         { state: 'the copy alone, failed', o: { W: MW(Object.assign(MIRROR({ mirror_state: 'failed', mirror_why: 'no_frames' }), { hud: 0, hud_why: 'off' })), ps: MPS() }, expect: R && [/Копия: не работает: кадры не приходят/] },
-        { state: 'the copy, an unknown why', o: { W: MW(Object.assign(MIRROR({ mirror_state: 'retrying', mirror_why: 'brand_new' }), { hud: 0, hud_why: 'off' })), ps: MPS() }, expect: R && [/brand_new/] },
+        { state: 'the copy, an unknown why', o: { W: MW(Object.assign(MIRROR({ mirror_state: 'retrying', mirror_why: 'brand_new' }), { hud: 0, hud_why: 'off' })), ps: MPS() }, expect: R && [/brand_new/], rawOnMap: true,
+            expectRaw: [/^brand_new$/] },
         { state: 'the HUD map lost, restart possible', o: { W: MW(LOST), ps: MPS(), kmh: 0 }, expect: R && [/пропала карта телефона: «Вернуть карту на HUD» или переподключите телефон/, /^Вернуть карту на HUD$/], key: 'restore' },
         { state: 'the cluster map lost', o: { W: MW({ state: 'idle', reason: 'Stream lost: the decoder gave up', hud: 0, hud_why: 'off' }), ps: MPS(), kmh: 0 }, expect: R && [/^Вернуть карту$/], key: 'restore' },
         { state: 'the HUD map lost, woc 0.16.10', o: { W: MW(LOST), ps: MPS({ carplay_restart: undefined }) }, expect: R && [/Обновите «Карты на приборах» или переподключите телефон/], nokey: 'restore' },
@@ -3090,11 +2804,11 @@ async function mapViews(lang) {
         { state: 'the HUD map lost, lever in D', o: { W: MW(LOST), ps: MPS(), kmh: 0, lever: 'D' }, expect: R && [/^рычаг не в P$/], nokey: 'restore' },
         { state: 'the HUD map lost, no speed', o: { W: MW(LOST), ps: MPS() }, expect: R && [/^нет скорости машины$/], nokey: 'restore' },
         { state: 'the HUD map lost, a restart refused (limit)', o: { W: MW(LOST), ps: MPS(), kmh: 0, rs: { phase: 'failed', code: 'limit', reason: 'restarted 40 s ago; possible again in 80 s', possibleAt: 0 } },
-            pre: (w) => { w.woc.rs.possibleAt = Date.now() + 80000; }, expect: R && [/можно снова через 80 с/, /restarted 40 s ago; possible again in 80 s/], nokey: 'restore' },
+            pre: (w) => { w.woc.rs.possibleAt = Date.now() + 80000; }, expect: R && [/можно снова через 80 с/], nokey: 'restore', expectRaw: [/^restarted 40 s ago; possible again in 80 s$/] },
         // O-5: patchd cannot restart CarPlay until iDrive restarts: no button, no button named, one wording in both views
         { state: 'the HUD map lost, the restart not possible', o: { W: MW(LOST), ps: MPS({ carplay_restart: { possible: false, blocked: 'the test says the restart entry is not loaded this boot', state: 'idle', left: 5 } }), kmh: 0 },
             expect: R && [/^пропала карта телефона: переподключите телефон$/, /^Перезапуск CarPlay: до перезапуска iDrive нельзя$/], noexpect: [/^Вернуть карту на HUD$/, /больше нельзя/], nokey: 'restore',
-            expectMore: R && [/^Перезапуск CarPlay: до перезапуска iDrive нельзя$/] },
+            expectMore: R && [/^Перезапуск CarPlay: до перезапуска iDrive нельзя$/], expectRaw: [/the test says the restart entry is not loaded this boot/] },
         // L-4: refused with nothing newer from patchd: the button off under the refusal
         { state: 'the HUD map lost, refused: not armed', o: { W: MW(LOST), ps: MPS(), kmh: 0, rs: { phase: 'failed', code: 'not-armed', reason: 'the next CarPlay start would come without the map (the test\'s words)', at: 0 } },
             pre: (w) => { w.woc.rs.at = w.woc.psAt + 1; }, expect: R && [/^после перезапуска карты не будет: перезапустите iDrive$/], nokey: 'restore' },
@@ -3107,7 +2821,8 @@ async function mapViews(lang) {
         { state: 'the map not back', o: { W: MW(LOST), ps: MPS({ carplay_restart: { possible: true, state: 'done', left: 4, possibleAt: 0 } }), kmh: 0, rs: { phase: 'notBack' } }, expect: R && [/Карта не вернулась: выключите и включите машину/] },
         { state: 'the old app holds the render', o: { W: MW(), ps: MPS(), busy: true }, expect: R && [/Открыты «Карты на приборах»: закройте их, чтобы менять здесь/], nokey: 'set:show' },
         { state: 'own driver settings', o: { W: MW(), ps: MPS({ own_settings: true }) }, expect: R && [/Свои настройки водителей включены в «Картах на приборах»: меняйте там/], nokey: 'set:show' },
-        { state: 'a refused save', o: { W: MW(), ps: MPS(), msg: { kind: 'refused', cmd: 'hud-size', reason: 'HUD width must be 0 or 20-100 %' } }, expect: R && [/«Карты на приборах» не сохранили это/, /HUD width must be 0 or 20-100 %/] },
+        { state: 'a refused save', o: { W: MW(), ps: MPS(), msg: { kind: 'refused', cmd: 'hud-size', reason: 'width out of range: 7 %' } }, expect: R && [/«Карты на приборах» не сохранили это/],
+            expectRaw: [/^width out of range: 7 %$/] },
         { state: 'no patchd', o: { W: MW() }, expect: R && [/нет связи с «Картами на приборах»/] },
         { state: 'not running', o: { W: null }, expect: R && [/^не запущена$/] },
         // L-5: the status line says the same as the card: not installed, not «не запущены»
@@ -3116,7 +2831,7 @@ async function mapViews(lang) {
         { state: 'a change waits, parked', o: { W: MW(), ps: MPS({ state: 'unknown', reason: 'carplay runs the original binary until the next head-unit start', pending: 'apply', carplay: 'deferred' }), kmh: 0 },
             expect: R && [/перезапустите iDrive, чтобы закончить/, /^Перезапустить iDrive$/], key: 'reboot' },
         { state: 'a change waits, possible later', o: { W: MW(), ps: MPS({ pending: 'apply', restart: { state: 'failed', code: 'refused', reason: 'nsm refused', possibleAt: 0 } }), kmh: 0 },
-            pre: (w) => { w.woc.ps.restart.possibleAt = Date.now() + 5 * 60000; }, expect: R && [/можно снова через 5 мин/, /^nsm refused$/], nokey: 'reboot' },
+            pre: (w) => { w.woc.ps.restart.possibleAt = Date.now() + 5 * 60000; }, expect: R && [/можно снова через 5 мин/], nokey: 'reboot', expectRaw: [/^nsm refused$/] },
         { state: 'the marker of this boot, moving', o: { W: MW(), ps: MPS(), M: { action: 'apply', reason: 'x' }, kmh: 40 }, expect: R && [/перезапустите iDrive, чтобы закончить/, /^машина едет$/], nokey: 'reboot' },
         // K-2 / O-4: turning the patch on or off restarts CarPlay where patchd can: a question, parked only
         { state: 'the map off in CarPlay', o: { W: MW({ state: 'idle', hud_why: 'no_phone_stream' }), ps: MPS({ state: 'original', removable: false }), kmh: 0 }, expect: R && [/нужно включить карту/, /^Включить карту$/], key: 'apply',
@@ -3171,11 +2886,8 @@ async function mapViews(lang) {
             checkFrame(s, { view: 'map', state: st.state });
             (st.expect || []).forEach((re) => { if (!s.has(re)) issue('words', where, 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
             (st.noexpect || []).forEach((re) => { if (s.has(re)) issue('words', where, 'a line ' + re + ' (it should not be there)'); });
-            if (st.rawWhole) {
-                const raw = (w.page._mapRaw || []).slice();
-                const whole = raw.join(' ').indexOf(st.rawWhole) >= 0, marked = raw.length > 0 && /…$/.test(raw[raw.length - 1]);
-                if (!whole && !marked) issue('words', where, 'patchd\'s reason cut with no «…»: ' + clip(raw.join(' | '), 200));
-            }
+            // 0.36 (A7): «Карта» says only our words; the reasons as they came are in «Подробнее» (a code we have no word for aside)
+            if (!st.rawOnMap && (w.page._mapRaw || []).length) issue('words', where, 'a reason as it came on «Карта» (0.36: in «Подробнее»): ' + clip(w.page._mapRaw.join(' | '), 200));
             if (st.key && s.keys.indexOf(st.key) < 0) issue('words', where, 'no target ' + st.key + ' (' + s.keys.join(' ') + ')');
             if (st.nokey && s.keys.indexOf(st.nokey) >= 0) issue('words', where, 'a target ' + st.nokey + ' (it should not take a press here)');
             if (s.targets.length > 30) issue('target', where, s.targets.length + ' targets');
@@ -3202,6 +2914,7 @@ async function mapViews(lang) {
             checkFrame(s, { view: 'mapMore', state: st.state });
             (st.expectMore || []).forEach((re) => { if (!s.has(re)) issue('words', where + ' more', 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
             if (st.nokeyMore && s.keys.indexOf(st.nokeyMore) >= 0) issue('words', where + ' more', 'a target ' + st.nokeyMore + ' (it should not take a press here)');
+            if (!(w.page._mapRaw || []).every((x) => /^http:/.test(x))) issue('words', where + ' more', 'a reason as it came on «Карта › Ещё» (0.36: in «Подробнее»): ' + clip(w.page._mapRaw.join(' | '), 200));
             if (st.morePress) {
                 const n = w.mapSent.length;
                 if (s.keys.indexOf(st.morePress) < 0) issue('words', where + ' more', 'no target ' + st.morePress);
@@ -3212,10 +2925,21 @@ async function mapViews(lang) {
                     if (w.mapSent.length !== n) { sentEarly++; issue('words', where + ' more asked', 'sent before the answer: ' + w.mapSent.slice(n).join(' | ')); }
                 }
             }
+            // 0.36 (A7): «Карта › Подробнее»: every reason as it came, whole or cut with «…», never silently
+            if (!st.morePress) {
+                s = await open(w, 'mapRaw');
+                checkFrame(s, { view: 'mapRaw', state: st.state });
+                const raw = (w.page._mapRaw || []).slice();
+                (st.expectRaw || []).forEach((re) => { if (!raw.some((x) => re.test(x))) issue('words', where + ' details', 'no ' + re + ' (' + clip(raw.join(' | '), 300) + ')'); });
+                if (st.rawWhole) {
+                    const whole = raw.join(' ').indexOf(st.rawWhole) >= 0, marked = raw.some((x) => /…$/.test(x));
+                    if (!whole && !marked) issue('words', where + ' details', 'patchd\'s reason cut with no «…»: ' + clip(raw.join(' | '), 200));
+                }
+            }
         } catch (e) { issue('views', lang + ' map ' + st.state, e.message.split('\n')[0]); }
         dispose(w);
     }
-    ok(drawn === S.length, lang + ' 0.32 «Карта» and «Карта › Ещё»: drawn in ' + drawn + ' of ' + S.length + ' states (their checks with the views above)', String(drawn));
+    ok(drawn === S.length, lang + ' 0.32 «Карта», «Карта › Ещё» and (0.36) «Подробнее»: drawn in ' + drawn + ' of ' + S.length + ' states (their checks with the views above)', String(drawn));
     ok(!sentEarly, lang + ' 0.32 «Карта»: a question first, nothing sent before its answer', String(sentEarly));
     ok(found() === before, lang + ' 0.32 «Карта»: every state\'s own words where C.6 puts them, and nothing cut, Latin or out of place', (found() - before) + ' new findings, listed with the checks below');
 }
@@ -3441,171 +3165,6 @@ async function sigDetails() {
  * (main.js gives the kit's store as it is): its values come from the copy, settings.json.torn keeps the torn bytes, and
  * «Общее» says "Settings: restored from settings.json.bak, copy of <UTC>: settings.json torn (N bytes)".
  */
-/* ---------------- 0.35: «Проверки › Подробности › Bluetooth» (the helper's Bluetooth probe) ---------------- */
-
-/** A result of the helper's probe (tools/carplay-mirror/bt_probe.js), as its status carries it: BlueZ on a UART. */
-function btResult(at) {
-    return {
-        v: 1, at, ms: 41, errors: [], trigger: 'start',
-        kernel: { release: '4.14.198-apl', modules: ['bluetooth', 'hci_uart', 'btbcm', 'bcmdhd'], protocols: ['L2CAP', 'HCI'], config: ['BT', 'BT_LE', 'BT_HCIUART_BCM'], procNet: ['hci', 'l2cap'], sockets: { hci: 2, l2cap: 3 } },
-        hci: { present: true, links: 2, debugfs: '/sys/kernel/debug', hosts: [{ name: 'hci0', bus: 'uart', where: 'dw-apb-uart.10/serial0/serial0-0', driver: 'hci_uart_bcm', rfkill: { type: 'bluetooth', name: 'hci0', state: '1', soft: '0', hard: '0' },
-            links: 2, uevent: 'DEVTYPE=host', dbg: { manufacturer: '15', hci_version: '9', hci_revision: '4096', features: '0: 0xbf 0xfe 0xcf 0xfe 0xdb 0xff 0x7b 0x87 LE: 0xff 0x49 0x01 0x00 0x00 0x00 0x00 0x00' } }] },
-        rfkill: [{ type: 'bluetooth', name: 'hci0', state: '1', soft: '0', hard: '0' }, { type: 'wlan', name: 'phy0', state: '1', soft: '0', hard: '0' }],
-        uart: [{ port: 'S2', uart: '16550A', tx: 4423411, rx: 9123441, flags: 'RTS|CTS|DTR|DSR' }], ttyDrivers: ['serial /dev/ttyS'],
-        wifi: [{ name: 'wlan0', driver: 'bcmdhd', bus: 'pci', id: '14e4:4359', oper: 'up' }, { name: 'p2p-wlan0-0', driver: 'bcmdhd', bus: 'pci', id: '14e4:4359', oper: 'up' }],
-        fw: { 'bcm/4359': ['4359b1.clm_blob', 'BCM4359C0.hcd', 'nvram.txt', 'rtecdc.bin'] }, wicome: ['libpal_bt.so', 'libpal_wifi.so'],
-        bluez: { bins: ['/usr/libexec/bluetooth/bluetoothd'], varLib: 1, conf: true, unit: true, activation: true },
-        procScan: { pids: 212, denied: 0, mapsRead: 180, found: 4 },
-        procs: [{ name: 'connhelper', pid: 707, exe: '/usr/bin/connhelper', libs: ['wicome/libpal_bt.so', 'wicome/libpal_wifi.so'], tty: [], dev: [], socks: { l2cap: 1 } },
-            { name: 'bluetoothd', pid: 512, exe: '/usr/libexec/bluetooth/bluetoothd', libs: [], tty: [], dev: ['rfkill'], socks: { hci: 2 } },
-            { name: 'btattach', pid: 800, exe: '/usr/bin/btattach', libs: [], tty: ['ttyS2'], dev: [], socks: {} }],
-        dbus: { socket: '/var/run/dbus/system_bus_socket', err: null, names: 61, wellKnown: ['org.bluez', 'org.freedesktop.DBus', 'org.freedesktop.systemd1'],
-            bt: [{ name: 'org.bluez', pid: 512, comm: 'bluetoothd' }],
-            bluez: { running: true, activatable: true, owner: { pid: 512, comm: 'bluetoothd' }, err: null,
-                adapters: [{ path: 'hci0', powered: true, discoverable: false, pairable: false, discovering: false, roles: ['central', 'peripheral'], uuids: 9, ifaces: ['GattManager1', 'LEAdvertisingManager1', 'Media1'] }],
-                devices: { known: 2, paired: 1, trusted: 1, connected: 1, connectedRandom: 0, connectedPublic: 1, profiles: ['iAP2', 'HFP', 'A2DP'], resolved: 1, gattServices: 0 } } },
-        verdict: { stack: 'bluez', central: 'bluez-dbus', sameChip: 'likely', bluezPid: 512, palBy: ['connhelper 707'], ttyBy: ['btattach ttyS2'], carplayP2p: ['p2p-wlan0-0'] },
-    };
-}
-
-/**
- * 0.35: the third tab of «Подробности для разработчика», «Bluetooth» (page_checks.js btTab, mirror_probe.js btState /
- * btLines), and the helper's line on «Проверки»: the chip, each state's note (read only; running; no result yet; helper
- * 0.2.0; not installed; the helper's error), the probe's lines at 18 px above the bottom, «Проверить снова» (bt:retry)
- * asking the helper {"op":"bt"} on its socket, the tab asking by itself for an old result and not for a fresh one,
- * every result into the app's log once, nothing shaped like an address drawn or logged.
- */
-async function btViews() {
-    const T = '0.35 Bluetooth';
-    const net = require('net');
-    const ST = process.env.MIRROR_STATUS, CTL = process.env.MIRROR_CTL;
-    const asked = [];
-    let answer = true;
-    try { fs.unlinkSync(CTL); } catch (e) { /* not there */ }
-    const srv = net.createServer((c) => {
-        let b = '';
-        c.setEncoding('utf8');
-        c.on('error', () => {});
-        c.on('data', (d) => {
-            b += d;
-            if (b.indexOf('\n') < 0) return;
-            try { asked.push(JSON.parse(b)); } catch (e) { asked.push(b); }
-            if (answer) c.end(JSON.stringify({ type: 'ok', op: 'bt', started: true }) + '\n'); else c.end(JSON.stringify({ type: 'error', op: 'bt', error: 'bt probe did not load: x' }) + '\n');
-        });
-    });
-    await new Promise((res) => srv.listen(CTL, res));
-    const realWait = (ms) => new Promise((res) => REAL.setTimeout(res, ms));
-    const put = (o) => fs.writeFileSync(ST, JSON.stringify(Object.assign({ version: '0.3.0', at: clock.now(), socket: true, grab: null, carplay: {}, bt: null, btBusy: null }, o)));
-    const gone = () => { try { fs.unlinkSync(ST); } catch (e) { /* gone */ } };
-    const addr = /([0-9a-f]{2}[:_-]){5}[0-9a-f]{2}/i;
-    const note = (s) => (s.texts.find((t) => !t.frame && t.size === 20 && t.y > 130 && t.y < 170 && t.x >= 290) || {}).s || '';
-    try {
-        put({ bt: btResult(clock.now() - 30000) });
-        let w = await makeWorld({ name: T + ' ru', lang: 'ru', hud: '480x240', files: { 'panel/checks.json': { onMigrated: 'x', mirrorDone: '2026-12-01T00:00:00Z' } } });
-        await clock.tick(1100);
-        let s = await open(w, 'p10');
-        checkFrame(s, { view: 'p10', state: 'bt line' });
-        ok(s.has(/^BT: BlueZ · hci0 uart links 2 · BLE bluez-dbus · \d+ s ago$/) && s.has(/^Helper 0\.3\.0/), T + ': «Проверки»: the helper\'s second line is the probe\'s verdict',
-            clip(s.all.filter((x) => /^(Helper|BT)/.test(x)).join(' / '), 200));
-        s = await open(w, 'details');
-        const bi = s.keys.indexOf('details:tab:bt');
-        ok(bi === 3 && s.label(bi) === 'Bluetooth' && s.targets[bi].y === 64 && s.keys.indexOf('bt:retry') < 0, T + ': a third chip «Bluetooth» after «Общее» and «Сигналы»; «Общее» first', s.keys.slice(0, 5).join(' '));
-        s = await pressKey(w, s, 'details:tab:bt');
-        await realWait(80);
-        s = await frame(w);
-        checkFrame(s, { view: 'details', state: 'bluetooth', dev: true });
-        ok(!asked.length, T + ': a result 30 s old: opening the tab asks nothing', JSON.stringify(asked));
-        ok(note(s) === 'Только чтение: без сопряжения, поиска и подключения. Сфотографируйте этот экран.' && s.has(/^BT probe \d+ s ago · start, 41 ms · helper 0\.3\.0$/) &&
-            s.has(/^Verdict: stack bluez · BLE central bluez-dbus · same chip as Wi-Fi: likely · CarPlay P2P up: p2p-wlan0-0$/) && s.has(/^BlueZ devices: 2 known, 1 paired, 1 connected/) && s.has(/^hci: hci0 uart /),
-            T + ': the note (read only, the photo), then the probe\'s lines: the time, the verdict, D-Bus, BlueZ, hci', note(s) + ' | ' + clip(linesOf(s).join(' / '), 300));
-        const ri = s.keys.indexOf('bt:retry');
-        ok(ri >= 0 && s.label(ri) === 'Проверить снова' && s.targets[ri].y === 64 && s.targets[ri].h >= 56 && s.targets[ri].x + s.targets[ri].w <= 1584 + 1,
-            T + ': «Проверить снова» (bt:retry) right of the chips', ri >= 0 ? JSON.stringify(s.targets[ri]) : s.keys.join(' '));
-        const t18 = s.texts.filter((t) => !t.frame && t.x >= 290 && t.size === 18);
-        ok(t18.length >= 12 && t18.every((t) => t.y <= s.bottom - 8 && t.y >= 170) && !(s.cuts > 0), T + ': the lines at 18 px, under the note, above the bottom, none cut',
-            t18.length + ' lines, ' + (t18.length ? Math.round(t18[0].y) + '..' + Math.round(t18[t18.length - 1].y) : '-') + ' (bottom ' + s.bottom + '), cuts ' + s.cuts);
-        // «Проверить снова»: the helper asked
-        s = await pressKey(w, s, 'bt:retry');
-        await realWait(120);
-        s = await frame(w);
-        ok(asked.length === 1 && asked[0] && asked[0].op === 'bt', T + ': «Проверить снова» asks the helper {"op":"bt"} on its socket', JSON.stringify(asked));
-        // the log: every line of the result once, nothing shaped like an address
-        const logged = w.logLines.filter((l) => / bt probe: /.test(l));
-        ok(logged.length >= 12 && logged.some((l) => /bt probe: Verdict: stack bluez/.test(l)) && new Set(logged).size === logged.length, T + ': every line of a result into the app\'s log, once',
-            logged.length + ' | ' + clip(logged.slice(0, 2).join(' / '), 200));
-        ok(!s.all.some((x) => addr.test(x)) && !w.logLines.some((x) => addr.test(x)), T + ': nothing shaped like an address drawn or logged');
-        // running: «Проверяю Bluetooth…» on the button, no target
-        put({ bt: btResult(clock.now() - 30000), btBusy: { since: clock.now(), trigger: 'app' } });
-        await clock.tick(1100);
-        s = await frame(w);
-        checkFrame(s, { view: 'details', state: 'bluetooth running', dev: true });
-        ok(s.keys.indexOf('bt:retry') < 0 && s.has('Проверяю Bluetooth…') && s.has(/ · running again…$/), T + ': running: «Проверяю Bluetooth…», the button off', s.keys.join(' '));
-        // an old result (10 min): opening the tab asks by itself
-        put({ bt: btResult(clock.now() - 600000) });
-        await clock.tick(1100);
-        s = await pressKey(w, await frame(w), 'details:tab:gen');
-        s = await pressKey(w, s, 'details:tab:bt');
-        await realWait(120);
-        ok(asked.length === 2 && asked[1].op === 'bt', T + ': a result 10 min old: opening the tab asks the helper by itself', JSON.stringify(asked));
-        // an earlier start's result: asked too
-        put({ bt: Object.assign(btResult(clock.now() - 5000), { old: true }) });
-        await clock.tick(1100);
-        s = await pressKey(w, await frame(w), 'details:tab:gen');
-        s = await pressKey(w, s, 'details:tab:bt');
-        await realWait(120);
-        s = await frame(w);
-        ok(asked.length === 3 && s.has(/^BT probe \d+ s ago \(an earlier start of the helper\)/), T + ': a result of an earlier start of the helper: said, and asked again', asked.length + ' | ' + clip(linesOf(s)[0] || '', 120));
-        // no result yet
-        put({ bt: null });
-        await clock.tick(1100);
-        s = await frame(w);
-        checkFrame(s, { view: 'details', state: 'bluetooth no result', dev: true });
-        ok(note(s) === 'Результата пока нет: помощник проверяет через 2,5 минуты после запуска ГУ' && s.keys.indexOf('bt:retry') >= 0 && !s.texts.some((t) => !t.frame && t.size === 18 && t.x >= 290),
-            T + ': no result yet: said, «Проверить снова» there, no lines', note(s));
-        // the helper refuses (its probe did not load): its words
-        answer = false;
-        s = await pressKey(w, s, 'bt:retry');
-        await realWait(120);
-        s = await frame(w);
-        checkFrame(s, { view: 'details', state: 'bluetooth helper error', dev: true });
-        ok(note(s) === 'Ошибка помощника: bt probe did not load: x', T + ': the helper refuses: «Ошибка помощника: …» with its words', note(s));
-        answer = true;
-        // helper 0.2.0 (no bt in its status)
-        fs.writeFileSync(ST, JSON.stringify({ version: '0.2.0', at: clock.now(), socket: true }));
-        w.page.btMsg = null;
-        await clock.tick(1100);
-        s = await frame(w);
-        checkFrame(s, { view: 'details', state: 'bluetooth helper 0.2.0', dev: true });
-        ok(note(s) === 'Для этой проверки нужен помощник 0.3.0: обновите Cat Clusters в Store' && s.keys.indexOf('bt:retry') < 0, T + ': helper 0.2.0: «нужен помощник 0.3.0», no button', note(s) + ' | ' + s.keys.join(' '));
-        // not installed
-        gone();
-        await clock.tick(1100);
-        s = await frame(w);
-        checkFrame(s, { view: 'details', state: 'bluetooth no helper', dev: true });
-        ok(/^Помощник не установлен/.test(note(s)) && s.keys.indexOf('bt:retry') < 0, T + ': no helper: «Помощник не установлен…», no button', note(s));
-        // the helper's socket gone: the error
-        put({ bt: btResult(clock.now() - 30000) });
-        await new Promise((res) => srv.close(res));
-        await clock.tick(1100);
-        s = await pressKey(w, await frame(w), 'bt:retry');
-        await realWait(120);
-        s = await frame(w);
-        ok(/^Ошибка помощника: (ENOENT|ECONNREFUSED)$/.test(note(s)), T + ': the helper\'s socket gone: «Ошибка помощника: ENOENT»', note(s));
-        // English
-        w = await makeWorld({ name: T + ' en', lang: 'en', hud: '800x480' });
-        await clock.tick(1100);
-        s = await open(w, 'details');
-        s = await pressKey(w, s, 'details:tab:bt');
-        await realWait(80);
-        s = await frame(w);
-        checkFrame(s, { view: 'details', state: 'bluetooth en', dev: true });
-        ok(note(s) === 'Read only: no pairing, scanning or connecting. Photograph this screen.' && s.has(/^Verdict: stack bluez/), T + ' (en): the note and the lines', note(s));
-    } catch (e) { fail(T, e.stack.split('\n').slice(0, 3).join(' | ')); } finally {
-        try { srv.close(); } catch (e) { /* closed */ }
-        gone();
-    }
-}
-
 async function settingsRestored() {
     const T = 'I2 settings restored (the kit\'s store)';
     const dir = fs.mkdtempSync(path.join(TMP, 'data', 'i2'));
@@ -3650,16 +3209,46 @@ function camsHas(s, re) {
     return loose.test(s.joined);
 }
 async function camsViews(lang) {
+    // B3 (0.36): the wall clock pinned to 12:00 at the car's +3 of today (the «вчера» of «проверена вчера» was a flake
+    // from 21:00 to 03:00 UTC: 30 hours back was two days back then)
+    const d0 = new Date(clock.now());
+    clock.setWall(Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), d0.getUTCDate(), 9, 0) - clock.now());
+    try { await camsViews2(lang); } finally { clock.setWall(0); }
+}
+async function camsViews2(lang) {
     const R = lang === 'ru';
     const now = () => Date.now();
     const pos = (o) => (v) => Object.assign(v.pos, o);
     const dl = (o) => (v) => Object.assign(v.dl, o);
+    // B3 (0.36): no accepted key (cams.js data.src 'nokey'): the position not asked, no base
+    const nokey = (state) => (v) => { Object.assign(v.data, { src: 'nokey', set: '', serial: null, built: '', rows: 0, countries: 0, ageDays: null }); Object.assign(v.dl, { state, why: null, canCheck: false }); v.pos.state = 'off'; };
+    // OWN-6 (0.36.0): no server: the heading says so (as the row «Сервер: не задан»), no sentence drawn twice in the view
+    for (const st of ['noserver', 'off']) {
+        const w = await makeWorld({ name: lang + ' cams no key, ' + st, lang, cams: nokey(st) });
+        if (!w.page) continue;
+        await clock.tick(1100);
+        const s = await open(w, 'cams');
+        checkFrame(s, { view: 'cams', state: 'OWN-6 no key, ' + st });
+        const words = s.texts.filter((t) => !t.frame && !t.under).map((t) => t.s.replace(/[:.]?\s*(«Ещё › Сервер»|More › Server)$/, ''));
+        const twice = words.filter((x, i) => x.length > 20 && words.indexOf(x) !== i);
+        const head = st === 'noserver' ? (R ? /^Сервер не задан$/ : /^No server set$/) : (R ? /^Ждут привязки к серверу$/ : /^Waiting for pairing$/);
+        ok(s.has(head) && !s.has(R ? /^Камеры включатся после привязки к серверу$/ : /^The cameras turn on after pairing with the server$/) && s.has(R ? /^Почему камер нет$/ : /^Why there are no cameras$/) && !twice.length,
+            lang + ' «Камеры» (OWN-6) no key, ' + st + ': the heading ' + head + ', the right column «' + (R ? 'Почему камер нет' : 'Why there are no cameras') + '», no sentence twice',
+            clip(J(twice) + ' / ' + s.all.join(' / '), 400));
+        dispose(w);
+    }
+    const upAs = (o) => (w) => { if (w.rec) Object.assign(w.rec.v.up, o); };
+    const PD = require(path.join(SHARED, 'page_dev.js')), devOn0 = PD.devOn;
     const day = (ms) => { const d = new Date(ms + 180 * 60000); return ('0' + d.getUTCDate()).slice(-2) + '.' + ('0' + (d.getUTCMonth() + 1)).slice(-2); };
     // A. the card, each row of the table (the first that applies)
     const CARD = [
         ['no service', null, null, R ? /^не запустились$/ : /^failed to start$/, 'amber'],
         ['the service broken', (v) => { v.broken = true; }, null, R ? /^не запустились$/ : /^failed to start$/, 'amber'],
         ['cameras off', null, { camsOn: false }, R ? /^выключены$/ : /^switched off$/, 'grey'],
+        ['no key: no server', nokey('noserver'), null, R ? /^включатся после привязки к серверу$/ : /^on after pairing with the server$/, 'grey'],
+        ['no key: pairing', nokey('pairing'), null, R ? /^ждут подтверждения на сервере$/ : /^waiting for the server to accept the car$/, 'grey'],
+        ['no key: refused', nokey('refused'), null, R ? /^сервер не принял машину$/ : /^the server did not accept the car$/, 'amber'],
+        ['no key, off', nokey('off'), { camsOn: false }, R ? /^выключены$/ : /^switched off$/, 'grey'],
         ['no base', (v) => { v.data.src = 'none'; }, null, R ? /^нет базы камер$/ : /^no camera base$/, 'amber'],
         ['loading', (v) => { v.data.src = 'loading'; }, null, R ? /^загружаю базу…$/ : /^loading the base…$/, 'grey'],
         ['no position', pos({ state: 'none' }), null, R ? /^нет позиции от машины$/ : /^no position from the car$/, 'amber'],
@@ -3669,10 +3258,10 @@ async function camsViews(lang) {
         ['waiting', pos({ state: 'waiting' }), null, R ? /^ждём позицию от машины$/ : /^waiting for the car's position$/, 'grey'],
         ['quiet, no fix yet', pos({ state: 'quiet', ageS: null }), null, R ? /^ждём позицию от машины$/ : /^waiting for the car's position$/, 'grey'],
         // O-1: fixes came on the move and the car stands now (it may send none standing): not «ждём», the base's line
-        ['quiet, standing', pos({ state: 'quiet', ageS: 40, still: true }), null, R ? new RegExp('^вкл\\. · база от ' + day(now() - 26 * 3600000).replace('.', '\\.') + '$') : /^on · base of \d\d\.\d\d$/, 'green'],
-        ['built-in base', (v) => { v.data.src = 'base'; v.data.built = '2026-12-16T21:21:00Z'; }, null, R ? /^вкл\. · только Сербия и соседи$/ : /^on · only Serbia and neighbours$/, 'green'],
-        ['old base', (v) => { v.data.ageDays = 8; v.data.checked = now() - 8 * 86400000; }, null, R ? new RegExp('^вкл\\. · база не обновлялась с ' + day(now() - 8 * 86400000).replace('.', '\\.') + '$') : /^on · base not updated since \d\d\.\d\d$/, 'amber'],
-        ['the server\'s base', null, null, R ? new RegExp('^вкл\\. · база от ' + day(now() - 26 * 3600000).replace('.', '\\.') + '$') : /^on · base of \d\d\.\d\d$/, 'green'],
+        ['quiet, standing', pos({ state: 'quiet', ageS: 40, still: true }), null, R ? new RegExp('^вкл\\. · база с сервера от ' + day(now() - 26 * 3600000).replace('.', '\\.') + '$') : /^on · base from the server of \d\d\.\d\d$/, 'green'],
+        ['built-in base', (v) => { v.data.src = 'base'; v.data.built = '2026-12-16T21:21:00Z'; }, null, R ? /^вкл\. · встроенная база: Сербия и соседи$/ : /^on · built-in base: Serbia and neighbours$/, 'green'],
+        ['old base', (v) => { v.data.ageDays = 8; v.data.checked = now() - 8 * 86400000; }, null, R ? new RegExp('^вкл\\. · база с сервера не обновлялась с ' + day(now() - 8 * 86400000).replace('.', '\\.') + '$') : /^on · server base not updated since \d\d\.\d\d$/, 'amber'],
+        ['the server\'s base', null, null, R ? new RegExp('^вкл\\. · база с сервера от ' + day(now() - 26 * 3600000).replace('.', '\\.') + '$') : /^on · base from the server of \d\d\.\d\d$/, 'green'],
     ];
     for (const c of CARD) {
         const where = lang + ' main [cams card: ' + c[0] + ']';
@@ -3691,10 +3280,33 @@ async function camsViews(lang) {
     }
     // B-F. the view «Камеры» in its states: [state, set view, must have, must not have, targets, values, set view too, no targets, set world]
     const V = [
-        ['position ok 3 Hz', null, [R ? /^Позиция от машины: есть$/ : /^Position from the car: yes$/, R ? /^из навигации, 3 раза в секунду$/ : /^from navigation, 3 times a second$/]],
-        ['position ok 1.2 Hz', pos({ hz: { nav: 1.2, gnss: 1 } }), [R ? /^из навигации, раз в секунду$/ : /^from navigation, once a second$/]],
-        ['position ok 5 Hz', pos({ hz: { nav: 5, gnss: 1 } }), [R ? /^из навигации, 5 раз в секунду$/ : /^from navigation, 5 times a second$/]],
-        ['position from GPS', pos({ src: 'gnss' }), [R ? /^из GPS, раз в секунду$/ : /^from GPS, once a second$/]],
+        // B3 (0.36): the position's rate only in the developer mode (page_dev.js devOn; the 10th field: on for the case)
+        ['position ok 3 Hz', null, [R ? /^Позиция от машины: есть$/ : /^Position from the car: yes$/], [/из навигации|from navigation|раза? в секунду|times? a second/]],
+        ['position ok 3 Hz, developer mode', null, [R ? /^Позиция от машины: есть$/ : /^Position from the car: yes$/, R ? /^из навигации, 3 раза в секунду$/ : /^from navigation, 3 times a second$/], null, null, null, null, null, null, true],
+        ['position ok 1.2 Hz, developer mode', pos({ hz: { nav: 1.2, gnss: 1 } }), [R ? /^из навигации, раз в секунду$/ : /^from navigation, once a second$/], null, null, null, null, null, null, true],
+        ['position ok 5 Hz, developer mode', pos({ hz: { nav: 5, gnss: 1 } }), [R ? /^из навигации, 5 раз в секунду$/ : /^from navigation, 5 times a second$/], null, null, null, null, null, null, true],
+        ['position from GPS, developer mode', pos({ src: 'gnss' }), [R ? /^из GPS, раз в секунду$/ : /^from GPS, once a second$/], null, null, null, null, null, null, true],
+        ['position from GPS', pos({ src: 'gnss' }), [R ? /^Позиция от машины: есть$/ : /^Position from the car: yes$/], [/из GPS|from GPS/]],
+        // B3 (0.36): no accepted key: the right column says so, with the row «Сервер» (its line: page_server.js)
+        // OWN-6 (0.36.0): «Сервер не задан» (as the row), the right column «Почему камер нет» (not the hint again)
+        ['no key: no server', nokey('noserver'), [R ? /^Сервер не задан$/ : /^No server set$/, R ? /^Камеры включатся после привязки к серверу: «Ещё › Сервер»$/ : /^The cameras turn on after pairing with the server: More › Server$/,
+            R ? /^Почему камер нет$/ : /^Why there are no cameras$/, R ? /^Базу камер даёт только ваш сервер — по ключу этой машины\. Без своего сервера камер нет\.$/ : /^The camera base comes only from your own server/,
+            R ? /^Сервер$/ : /^Server$/, R ? /^не задан$/ : /^not set$/],
+            [/Позиция от машины|Position from the car|^База:|^Base:|^Страны|^Countries|Обновить базу|Update the base|^На HUD|^On the HUD|^Данные:|^Data:/], ['cams:server'], null, null, ['cams:check', 'open:camsCountries'],
+            upAs({ state: 'noserver', host: null, paired: false })],
+        ['no key: pairing', nokey('pairing'), [R ? /^Ждут подтверждения сервера$/ : /^Waiting for the server$/, R ? /^Подтвердите код машины на сервере: «Ещё › Сервер»$/ : /^Accept the car's code on the server: More › Server$/,
+            R ? /^Сервер ещё не принял машину$/ : /^The server has not accepted the car yet$/, R ? /^Подтвердите код на странице «Машины» вашего сервера — база придёт следом\.$/ : /^Accept the code on your server's Cars page/,
+            R ? /^ждёт подтверждения · код 482 193$/ : /^waiting for approval · code 482 193$/],
+            [/Позиция от машины|Position from the car|^База:|^Base:|^Страны|^Countries/], ['cams:server'], null, null, ['cams:check', 'open:camsCountries'],
+            upAs({ state: 'pairing', code: '482193', paired: false })],
+        ['no key: refused', nokey('refused'), [R ? /^Сервер не принял машину$/ : /^The server did not accept the car$/, R ? /^Камеры выключены, база стёрта: «Ещё › Сервер»$/ : /^Cameras off, their base deleted: More › Server$/,
+            R ? /^Сервер не принял ключ машины$/ : /^The server did not accept the car's key$/, R ? /^База с сервера стёрта из машины\. Подключите заново и подтвердите новый код на сервере\.$/ : /^The server's base is deleted from the car/,
+            R ? /^не принял машину$/ : /^did not accept the car$/],
+            [/Позиция от машины|Position from the car|^База:|^Base:|^Страны|^Countries/], ['cams:server'], null, null, ['cams:check', 'open:camsCountries'],
+            upAs({ state: 'refused', http: 401 })],
+        // the refusal kept on the flash, the uploader idle and paired (its own pause over, or an iDrive restart): the row too
+        ['no key: refused, the uploader paired', nokey('refused'), [R ? /^Сервер не принял ключ машины$/ : /^The server did not accept the car's key$/, R ? /^не принял машину$/ : /^did not accept the car$/],
+            [R ? /^привязан$/ : /^paired$/], ['cams:server'], null, null, ['cams:check', 'open:camsCountries'], upAs({ state: 'idle', paired: true })],
         ['position waiting', pos({ state: 'waiting', src: null }), [R ? /^Позиция от машины: ждём$/ : /: waiting$/, R ? /^подключаюсь к машине…$/ : /^connecting to the car…$/]],
         ['position pending', pos({ state: 'pending', src: null }), [R ? /^подключаюсь к машине…$/ : /^connecting to the car…$/]],
         ['position quiet, none yet', pos({ state: 'quiet', ageS: null }), [R ? /^Позиция от машины: ждём$/ : /: waiting$/, R ? /^машина ещё не прислала координаты; появятся в пути$/ : /^the car has sent no coordinates yet/]],
@@ -3712,8 +3324,8 @@ async function camsViews(lang) {
             (w) => { ['cluster', 'hud'].forEach((id) => { const e = eng(w, id); if (e && e.camsDemo) e.camsDemo.parkedWhy = () => 'moving'; if (e && e.alertsDemo) e.alertsDemo.parkedWhy = () => 'moving'; }); }],
         ['position off', null, [R ? /^Позиция от машины: не спрашиваю$/ : /: not asked$/, R ? /^камеры выключены$/ : /^cameras are off$/], null, null, { camsOn: false }, (v) => { v.pos.state = 'off'; v.dl.state = 'off'; }],
         // the update's tail of R2b
-        ['update: no server', dl({ state: 'noserver' }), [R ? / · сервер не задан: «Ещё › Самописец › Сервер»$/ : / · no server: More › Recorder › Server$/], null, null, null, null, ['cams:check']],
-        ['update: pairing', dl({ state: 'pairing' }), [R ? / · сервер ещё не принял машину: «Ещё › Самописец»$/ : /not accepted the car yet/], null, null, null, null, ['cams:check']],
+        ['update: no server', dl({ state: 'noserver' }), [R ? / · сервер не задан: «Ещё › Сервер»$/ : / · no server: More › Server$/], null, null, null, null, ['cams:check']],
+        ['update: pairing', dl({ state: 'pairing' }), [R ? / · сервер ещё не принял машину: «Ещё › Сервер»$/ : /not accepted the car yet: More › Server$/], null, null, null, null, ['cams:check']],
         ['update: busy', dl({ state: 'busy', canCheck: false }), [R ? / · загружаю новую базу…$/ : / · downloading a new base…$/, R ? /^загружаю…$/ : /^downloading…$/], null, null, null, null, ['cams:check']],
         ['update: none_yet', dl({ state: 'wait', why: 'none_yet' }), [R ? / · на сервере базы ещё нет, проверю через час$/ : /no base on the server yet/]],
         ['update: server_off', dl({ state: 'wait', why: 'server_off' }), [R ? / · на сервере камеры выключены$/ : /cameras are off on the server/]],
@@ -3736,10 +3348,15 @@ async function camsViews(lang) {
         ['update: wait a minute', dl({ canCheck: false }), [R ? /^только что проверял — через минуту$/ : /^checked a moment ago: in a minute$/], null, null, null, null, ['cams:check']],
         // the base's line
         ['the built-in base', (v) => { Object.assign(v.data, { src: 'base', set: '', serial: null, built: '2026-12-16T21:21:00Z', rows: 3372, countries: 9, ageDays: 2 }); },
-            [R ? /^База: встроенная, OpenStreetMap на 16\.12\.2026$/ : /^Base: built in, OpenStreetMap of 16\.12\.2026$/, R ? /^3 372 камеры в 9 странах · Сербия и соседи; остальная Европа — с вашего сервера\.$/ : /^3,372 cameras · 9 countries · Serbia and neighbours/]],
+            [R ? /^База: встроенная, OpenStreetMap на 16\.12\.2026$/ : /^Base: built in, OpenStreetMap of 16\.12\.2026$/, R ? /^3 372 камеры в 9 странах · проверена сегодня в \d\d:\d\d$/ : /^3,372 cameras · 9 countries · checked today at \d\d:\d\d$/], [/Сербия и соседи;|Serbia and neighbours;/]],
+        ['the built-in base, the server has none yet', (v) => { Object.assign(v.data, { src: 'base', set: '', serial: null, built: '2026-12-16T21:21:00Z', rows: 3372, countries: 9, ageDays: 2 }); Object.assign(v.dl, { state: 'wait', why: 'none_yet' }); },
+            [R ? /^3 372 камеры в 9 странах · на сервере базы ещё нет, проверю через час$/ : /^3,372 cameras · 9 countries · no base on the server yet, checking in an hour$/]],
+        ['the built-in base, downloading', (v) => { Object.assign(v.data, { src: 'base', set: '', serial: null, built: '2026-12-16T21:21:00Z', rows: 3372, countries: 9, ageDays: 2 }); Object.assign(v.dl, { state: 'busy', canCheck: false }); },
+            [R ? /^3 372 камеры в 9 странах · загружаю новую базу…$/ : /^3,372 cameras · 9 countries · downloading a new base…$/]],
         ['the built-in base, old', (v) => { Object.assign(v.data, { src: 'base', built: '2026-09-01T00:00:00Z', ageDays: 108 }); }, [R ? /^, старая$/ : /^, old$/]],
         ['the server\'s base, old', (v) => { v.data.ageDays = 9; v.data.checked = now() - 9 * 86400000; }, [R ? /^, старая$/ : /^, old$/]],
-        ['no base', (v) => { Object.assign(v.data, { src: 'none', rows: 0, countries: 0 }); v.dl.state = 'noserver'; }, [R ? /^Базы нет$/ : /^No base$/, R ? /^Нет базы камер$/ : /^No camera base$/, R ? /^Подключите сервер: «Ещё › Самописец › Сервер»\.$/ : /^Pair the server/]],
+        // paired, no base (the built-in one did not load, no pack yet: cams.js data.src 'none')
+        ['no base', (v) => { Object.assign(v.data, { src: 'none', rows: 0, countries: 0 }); Object.assign(v.dl, { state: 'due', why: null }); }, [R ? /^Базы нет$/ : /^No base$/, R ? /^Нет базы камер$/ : /^No camera base$/, R ? /^База придёт с вашего сервера при следующей проверке\.$/ : /^The base comes from your server at the next check\.$/]],
         ['no base, none yet', (v) => { Object.assign(v.data, { src: 'none', rows: 0, countries: 0 }); Object.assign(v.dl, { state: 'wait', why: 'none_yet' }); }, [R ? /^Сервер ещё не прислал базу\.$/ : /^The server has not sent a base yet\.$/]],
         ['loading', (v) => { v.data.src = 'loading'; }, [R ? /^Загружаю базу…$/ : /^Loading the base…$/, R ? /^База: загружаю…$/ : /^Base: loading…$/]],
         // the left column's state
@@ -3754,16 +3371,11 @@ async function camsViews(lang) {
         ['HUD: directions off', null, [R ? /^На HUD: включите «Подсказки поворотов» в «Ещё › Вид HUD»$/ : /Turn directions/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'none', why: 'navOff' }); }],
         ['HUD: the folder taken', null, [R ? /^На HUD: папка занята другим приложением$/ : /belongs to another app/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'none', why: 'foreign' }); }],
         ['HUD: the file not written', null, [R ? /^На HUD: не могу записать файл для «Карт на приборах»$/ : /^On the HUD: cannot write the file for Maps on cluster$/], null, null, null, null, null, (w) => { w.cams.show.route = () => ({ r: 'none', why: 'write', file: 'ENOSPC' }); }],
-        // the show's button: why not, stopped by itself
-        ['show: cameras off', null, [R ? /^камеры выключены$/ : /^cameras are off$/], null, null, { camsOn: false }],
-        ['show: only the HUD', null, [R ? /^на приборке не показываю: «Показывать на» — HUD$/ : /^not on the cluster: Show on is HUD$/], null, null, { camsWhere: 'hud' }],
-        ['show: moving', null, [R ? /^Остановитесь, чтобы показать демо$/ : /^Stop the car to play the demo$/], null, null, null, null, null, (w) => { eng(w, 'cluster').camsDemoBlocked = () => 'moving'; }],
-        ['show: a real BMW message', null, [R ? /^Сейчас на приборах настоящее сообщение BMW$/ : /real BMW message/], null, null, null, null, null, (w) => { eng(w, 'cluster').camsDemoBlocked = () => 'real'; }],
-        ['show: stopped, cameras off', null, [R ? /^Показ остановлен: камеры выключены$/ : /^Stopped: the cameras went off$/], null, null, null, null, null, (w) => { eng(w, 'cluster').camsDemoEnded = () => ({ why: 'x', key: 'camsOff', at: Date.now(), ago: 1000 }); }],
     ];
     for (const st of V) {
         const where = lang + ' cams [' + st[0] + ']';
         try {
+            if (st[9]) PD.devOn = () => true;
             const w = await makeWorld({ name: where, lang, values: st[5] || undefined, cams: (v, svc, x) => { if (st[1]) st[1](v, svc, x); if (st[6]) st[6](v, svc, x); } });
             if (!w.page) continue;
             if (st[8]) st[8](w);
@@ -3794,6 +3406,15 @@ async function camsViews(lang) {
                 if (!s2.has(R ? /^подключаюсь к машине…$/ : /^connecting to the car…$/) || s2.keys.indexOf('cams:retry') >= 0) issue('cams', where, 'after «Проверить снова»: not «подключаюсь к машине…» without the button');
                 checkFrame(s2, { view: 'cams', state: st[0] + ', pressed' });
             }
+            if (/^no key/.test(st[0])) {
+                // the row «Сервер» opens «Сервер» (page_server.js); Back comes back here
+                const s2 = await pressKey(w, s, 'cams:server');
+                if (!s2.has(R ? /^АДРЕС$/ : /^ADDRESS$/)) issue('cams', where, 'the row «Сервер» did not open «Сервер»: ' + clip(s2.all.join(' / '), 160));
+                const r = await back(w);
+                if (!r.s.keys.some((k) => k === 'cams:server')) issue('cams', where, 'Back from «Сервер» did not come back to «Камеры»');
+                const t1 = textOf(s, R ? /^Сервер не принял ключ машины$/ : /^The server did not accept the car's key$/);
+                if (/refused/.test(st[0]) && !(t1 && String(t1.color).toLowerCase() === CAMS_TONE.amber)) issue('cams', where, 'the refusal\'s line not amber');
+            }
             if (st[0] === 'position ok 3 Hz') {
                 // «Обновить базу сейчас»: checkNow(); the answer 'wait' leaves it off with its note
                 w.cams.svc.checkAnswer = 'wait';
@@ -3801,19 +3422,43 @@ async function camsViews(lang) {
                 if (w.cams.svc.calls.indexOf('checkNow') < 0) issue('cams', where, '«Обновить базу сейчас» did not call checkNow()');
                 if (s2.keys.indexOf('cams:check') >= 0 || !s2.has(R ? /^только что проверял — через минуту$/ : /^checked a moment ago: in a minute$/)) issue('cams', where, 'after checkNow() said wait: the button still on, or no «только что проверял»');
             }
+        } catch (e) { issue('cams', where, e.message.split('\n')[0]); } finally { PD.devOn = devOn0; }
+    }
+    // B3 (0.36): the cameras' show is «Демо»'s: why it can't start or why it stopped, under its button there
+    const SHOW = [
+        ['cameras off', null, [R ? /^камеры выключены$/ : /^cameras are off$/], { camsOn: false }],
+        ['only the HUD', null, [R ? /^на приборке не показываю: «Показывать на» — HUD$/ : /^not on the cluster: Show on is HUD$/], { camsWhere: 'hud' }],
+        ['moving', (w) => { eng(w, 'cluster').camsDemoBlocked = () => 'moving'; }, [R ? /^Остановитесь, чтобы показать демо$/ : /^Stop the car to play the demo$/]],
+        ['a real BMW message', (w) => { eng(w, 'cluster').camsDemoBlocked = () => 'real'; }, [R ? /^Сейчас на приборах настоящее сообщение BMW$/ : /real BMW message/]],
+        ['stopped, cameras off', (w) => { eng(w, 'cluster').camsDemoEnded = () => ({ why: 'x', key: 'camsOff', at: Date.now(), ago: 1000 }); }, [R ? /^Показ остановлен: камеры выключены$/ : /^Stopped: the cameras went off$/]],
+    ];
+    for (const st of SHOW) {
+        const where = lang + ' p9 [cams show: ' + st[0] + ']';
+        try {
+            const w = await makeWorld({ name: where, lang, values: st[3] || undefined });
+            if (!w.page) continue;
+            if (st[1]) st[1](w);
+            await clock.tick(1100);
+            const s = await open(w, 'p9');
+            checkFrame(s, { view: 'p9', state: 'cams show ' + st[0] });
+            st[2].forEach((re) => { if (!camsHas(s, re)) issue('cams', where, 'no ' + re); });
+            if (/^stopped/.test(st[0]) ? s.keys.indexOf('camsDemo') < 0 : s.keys.indexOf('camsDemo') >= 0) issue('cams', where, 'camsDemo ' + (/^stopped/.test(st[0]) ? 'not pressable' : 'pressable'));
         } catch (e) { issue('cams', where, e.message.split('\n')[0]); }
     }
-    // «Показать на приборке» on the real cluster engine: it starts, says its step, stops
+    // «Показать на приборке» («Демо», B3 0.36) on the real cluster engine: it starts, says its step, stops; it stops the others
     try {
         const w = await makeWorld({ name: lang + ' cams show', lang });
         await clock.tick(1100);
-        let s = await open(w, 'cams');
+        let s = await open(w, 'p9');
         const c = eng(w, 'cluster');
         const why = c.camsDemoBlocked();
+        s = await pressKey(w, s, 'demo:alerts');
+        const alerts = c.alertsDemoPlaying();
         s = await pressKey(w, s, 'camsDemo');
         await clock.tick(5900);
         s = await frame(w);
-        checkFrame(s, { view: 'cams', state: 'show playing' });
+        checkFrame(s, { view: 'p9', state: 'show playing' });
+        ok(alerts && !c.alertsDemoPlaying(), lang + ': «Показать на приборке» in «Демо» stops BMW\'s warnings first (one show at a time)');
         ok(why === null && c.camsDemoPlaying() && s.has(R ? /^Остановить показ$/ : /^Stop the show$/) && s.has(R ? /^Шаг 2 из 5: быстрее лимита$/ : /^Step 2 of 5: over the limit$/),
             lang + ': «Показать на приборке» starts the cameras\' show on the cluster: «Остановить показ», «Шаг 2 из 5: быстрее лимита» at 6 s', String(why) + ' ' + c.camsDemoPlaying());
         s = await pressKey(w, s, 'camsDemo');
@@ -3884,8 +3529,9 @@ function gBallNote(s) { return s.texts.filter((t) => !t.frame && Math.abs(t.x - 
 function storeDiff(a, b) { return Object.keys(Object.assign({}, a, b)).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])); }
 /** The chip with key k lit (its text white on blue) or not; null when there is no such chip. */
 function chipLit(s, k) { const i = s.keys.indexOf(k); if (i < 0) return null; const t = s.inTarget[i][0]; return !!t && String(t.color).toLowerCase() === '#ffffff'; }
-// the eight notes (CONTRACT-034 §G.6, first match), the demo's SPORT that must not count as the car's (nor hide the car's
-// own mode, said while the demo plays), and ECO PRO
+// the notes (CONTRACT-034 §G.6, first match), the demo's SPORT that must not count as the car's (nor hide the car's
+// own mode, said while the demo plays), and ECO PRO; 0.36.0: «SPORT и SPORT+» (the default) in SPORT INDIVIDUAL (no ball),
+// SPORT PLUS (the ball), SPORT (the ball); «любой SPORT» in SPORT INDIVIDUAL (the ball) and in COMFORT
 const GBALL_NOTES = [
     ['never', { c_gBall: 'never' }, null, 'Track как раньше: музыка или поездка.', 'Track as before: music or the trip.'],
     ['always, GT3 now', { c_gBall: 'always', c_byMode: false, c_hudLayout: 'gt3' }, null, 'Шар есть только в теме Track. Сейчас: GT3.', 'The ball is only in the Track theme. Now: GT3.'],
@@ -3897,46 +3543,82 @@ const GBALL_NOTES = [
     ['no mode yet, the demo in SPORT', {}, (c) => { c._demoHooks().drive('sport'); }, 'Машина пока не сообщила режим езды. Если в SPORT шара нет, выберите «всегда».',
         'The car has not said its drive mode yet. If there is no ball in SPORT, pick "always".'],
     ['SPORT', {}, (c) => { c._driveMode('sport', null, 1); }, 'Сейчас SPORT: шар в Track вместо музыки и поездки.', 'SPORT now: the ball is in Track instead of music and the trip.'],
-    ['COMFORT', {}, (c) => { c._driveMode('comfort', null, 0); }, 'Сейчас COMFORT. Шар появится в Track в SPORT; если нет — выберите «всегда».',
+    ['SPORT PLUS', {}, (c) => { c._driveMode('sport', 'plus', 2); }, 'Сейчас SPORT PLUS: шар в Track вместо музыки и поездки.', 'SPORT PLUS now: the ball is in Track instead of music and the trip.'],
+    ['SPORT INDIVIDUAL', {}, (c) => { c._driveMode('sport', 'individual', 'SPORT_INDIVIDUAL'); },
+        'Сейчас SPORT INDIVIDUAL: шара нет, в Track музыка или поездка. Чтобы шар был и здесь, выберите «любой SPORT».',
+        'SPORT INDIVIDUAL now: no ball, Track shows music or the trip. For the ball here too, pick "any SPORT".'],
+    ['SPORT INDIVIDUAL from the car, the demo in SPORT', {}, (c) => { c._demoHooks().drive('sport'); c._driveMode('sport', 'individual', 3); },
+        'Сейчас SPORT INDIVIDUAL: шара нет, в Track музыка или поездка. Чтобы шар был и здесь, выберите «любой SPORT».',
+        'SPORT INDIVIDUAL now: no ball, Track shows music or the trip. For the ball here too, pick "any SPORT".'],
+    ['SPORT INDIVIDUAL, any SPORT', { c_gBall: 'sport' }, (c) => { c._driveMode('sport', 'individual', 3); },
+        'Сейчас SPORT INDIVIDUAL: шар в Track вместо музыки и поездки.', 'SPORT INDIVIDUAL now: the ball is in Track instead of music and the trip.'],
+    ['COMFORT', {}, (c) => { c._driveMode('comfort', null, 0); }, 'Сейчас COMFORT. Шар появится в Track в SPORT и SPORT+; если нет — выберите «всегда».',
+        'COMFORT now. The ball shows in Track in SPORT and SPORT+; if not, pick "always".'],
+    ['COMFORT, any SPORT', { c_gBall: 'sport' }, (c) => { c._driveMode('comfort', null, 0); }, 'Сейчас COMFORT. Шар появится в Track в SPORT; если нет — выберите «всегда».',
         'COMFORT now. The ball shows in Track in SPORT; if not, pick "always".'],
     ['COMFORT from the car, the demo in SPORT', {}, (c) => { c._demoHooks().drive('sport'); c._driveMode('comfort', null, 0); },
-        'Сейчас COMFORT. Шар появится в Track в SPORT; если нет — выберите «всегда».', 'COMFORT now. The ball shows in Track in SPORT; if not, pick "always".'],
-    ['ECO PRO', {}, (c) => { c._driveMode('eco', null, 2); }, 'Сейчас ECO PRO. Шар появится в Track в SPORT; если нет — выберите «всегда».',
-        'ECO PRO now. The ball shows in Track in SPORT; if not, pick "always".'],
+        'Сейчас COMFORT. Шар появится в Track в SPORT и SPORT+; если нет — выберите «всегда».', 'COMFORT now. The ball shows in Track in SPORT and SPORT+; if not, pick "always".'],
+    ['ECO PRO', {}, (c) => { c._driveMode('eco', null, 2); }, 'Сейчас ECO PRO. Шар появится в Track в SPORT и SPORT+; если нет — выберите «всегда».',
+        'ECO PRO now. The ball shows in Track in SPORT and SPORT+; if not, pick "always".'],
+    // 0.36.0 (R-B2-1): SPORT INDIVIDUAL's own theme (c_inSportInd) decides there: Cruise (no ball whatever c_gBall says, the
+    // car's mode also while the demo plays SPORT); Track in SPORT INDIVIDUAL, M in SPORT (the ball under «любой SPORT»);
+    // SPORT itself still SPORT's Track
+    ['SPORT INDIVIDUAL in Cruise', { c_byMode: true, c_inSport: 'track', c_inSportInd: 'cruise' }, (c) => { c._driveMode('sport', 'individual', 3); },
+        'В SPORT INDIVIDUAL у вас тема Cruise: шар есть только в Track.', 'In SPORT INDIVIDUAL your theme is Cruise: the ball is only in Track.'],
+    ['SPORT INDIVIDUAL in Cruise, any SPORT', { c_byMode: true, c_inSport: 'track', c_inSportInd: 'cruise', c_gBall: 'sport' }, (c) => { c._driveMode('sport', 'individual', 3); },
+        'В SPORT INDIVIDUAL у вас тема Cruise: шар есть только в Track.', 'In SPORT INDIVIDUAL your theme is Cruise: the ball is only in Track.'],
+    ['SPORT INDIVIDUAL in Cruise from the car, the demo in SPORT', { c_byMode: true, c_inSport: 'track', c_inSportInd: 'cruise' },
+        (c) => { c._driveMode('sport', 'individual', 3); c._demoHooks().drive('sport'); },
+        'В SPORT INDIVIDUAL у вас тема Cruise: шар есть только в Track.', 'In SPORT INDIVIDUAL your theme is Cruise: the ball is only in Track.'],
+    ['SPORT, SPORT INDIVIDUAL in Cruise', { c_byMode: true, c_inSport: 'track', c_inSportInd: 'cruise' }, (c) => { c._driveMode('sport', null, 1); },
+        'Сейчас SPORT: шар в Track вместо музыки и поездки.', 'SPORT now: the ball is in Track instead of music and the trip.'],
+    ['SPORT INDIVIDUAL in Track, M in SPORT, any SPORT', { c_byMode: true, c_inSport: 'm', c_inSportInd: 'track', c_gBall: 'sport' }, (c) => { c._driveMode('sport', 'individual', 3); },
+        'Сейчас SPORT INDIVIDUAL: шар в Track вместо музыки и поездки.', 'SPORT INDIVIDUAL now: the ball is in Track instead of music and the trip.'],
+    ['SPORT INDIVIDUAL in Track, M in SPORT', { c_byMode: true, c_inSport: 'm', c_inSportInd: 'track' }, (c) => { c._driveMode('sport', 'individual', 3); },
+        'Сейчас SPORT INDIVIDUAL: шара нет, в Track музыка или поездка. Чтобы шар был и здесь, выберите «любой SPORT».',
+        'SPORT INDIVIDUAL now: no ball, Track shows music or the trip. For the ball here too, pick "any SPORT".'],
+    ['SPORT PLUS, M in SPORT, Track in SPORT INDIVIDUAL', { c_byMode: true, c_inSport: 'm', c_inSportInd: 'track' }, (c) => { c._driveMode('sport', 'plus', 2); },
+        'В SPORT PLUS у вас тема M: шар есть только в Track.', 'In SPORT PLUS your theme is M: the ball is only in Track.'],
 ];
 async function gBallViews() {
     const T = '0.34.0 G-ball';
     // G-P7 app.json, main.js and the kit's catalog
     const set = APP_JSON.settings, at = set.findIndex((x) => x.key === 'c_gBall');
-    ok(at > 0 && JSON.stringify(set[at]) === JSON.stringify({ key: 'c_gBall', label: 'Cluster: G-ball in Track', type: 'choice', default: 'sport', options: [['sport', 'In SPORT'], ['always', 'Always'], ['never', 'Never']] }) &&
-        set[at - 1].key === 'c_badgeBMW' && set[at + 1].key === 'h_on', T + ' G-P7: app.json c_gBall (in SPORT by default, always, never), right after c_badgeBMW', JSON.stringify(set[at]));
+    ok(at > 0 && JSON.stringify(set[at]) === JSON.stringify({ key: 'c_gBall', label: 'Cluster: G-ball in Track', type: 'choice', default: 'sportplus', reset: 1,
+        options: [['sportplus', 'In SPORT and SPORT+'], ['sport', 'In any SPORT'], ['always', 'Always'], ['never', 'Never']] }) &&
+        set[at - 1].key === 'c_badgeBMW' && set[at + 1].key === 'h_on', T + ' G-P7: app.json c_gBall (0.36.0: in SPORT and SPORT+ by default, "reset": 1; in any SPORT, always, never), right after c_badgeBMW',
+        JSON.stringify(set[at]));
     ok(ENGINES.cluster.own.indexOf('gBall') >= 0 && ENGINES.hud.own.indexOf('gBall') < 0 && SHARED_KEYS.indexOf('gBall') < 0, T + ' G-P7: main.js: "gBall" the cluster\'s own, not the HUD\'s, not shared');
     i18n.forceLanguage('ru');
-    const cat = [['Cluster: G-ball in Track', 'Приборы: шар перегрузок в Track'], ['In SPORT', 'В SPORT'], ['Always', 'Всегда'], ['Never', 'Никогда']].filter((x) => i18n.t(x[0]) !== x[1]);
+    const cat = [['Cluster: G-ball in Track', 'Приборы: шар перегрузок в Track'], ['In SPORT and SPORT+', 'В SPORT и SPORT+'], ['In any SPORT', 'В любом SPORT'], ['Always', 'Всегда'],
+        ['Never', 'Никогда']].filter((x) => i18n.t(x[0]) !== x[1]);
     const camWords = [];
     set.filter((x) => /^cams/.test(x.key) && !x.hidden).forEach((x) => { camWords.push(x.label); (x.options || []).forEach((o) => camWords.push(String(o[1]))); });
     const camList = Array.from(new Set(camWords)), camBad = camList.filter((x) => latinLeft(i18n.t(x)) || (i18n.t(x) === x && x !== 'HUD'));
     i18n.forceLanguage('en');
-    ok(!cat.length && camList.length === 19 && !camBad.length, T + ' G-P7: the kit\'s catalog (All settings): «Приборы: шар перегрузок в Track», «В SPORT», «Всегда», «Никогда»; the 19 cameras\' labels still Russian',
+    ok(!cat.length && camList.length === 19 && !camBad.length, T + ' G-P7: the kit\'s catalog (All settings): «Приборы: шар перегрузок в Track», «В SPORT и SPORT+», «В любом SPORT», «Всегда», «Никогда»; the 19 cameras\' labels still Russian',
         JSON.stringify([cat, camList.length, camBad]));
-    // G-P1 the row: «Шар перегрузок», three chips, the one set lit; a press writes c_gBall alone
+    // G-P1 the row: «Шар перегрузок», four chips, the one set lit; a press writes c_gBall alone
     let w = await makeWorld({ name: T + ' row', lang: 'ru' });
     await clock.tick(1100);
     let s = await open(w, 'p7');
     checkFrame(s, { view: 'p7', state: 'G-ball' });
     const row = s.texts.find((t) => !t.frame && t.s === 'Шар перегрузок');
-    const chips = ['sport', 'always', 'never'].map((v) => 'opt:gBall:' + v), labels = chips.map((k) => s.keys.indexOf(k) >= 0 ? s.label(s.keys.indexOf(k)) : null);
-    ok(!!row && row.y === 98 && JSON.stringify(s.keys.slice(1, 4)) === JSON.stringify(chips) && JSON.stringify(labels) === JSON.stringify(['в SPORT', 'всегда', 'никогда']) &&
-        chipLit(s, chips[0]) === true && chipLit(s, chips[1]) === false && chipLit(s, chips[2]) === false,
-        T + ' G-P1: «Ещё › G-метр» starts with «Шар перегрузок» and «в SPORT» (lit), «всегда», «никогда»', JSON.stringify([row && row.y, s.keys.slice(0, 5), labels]));
+    const chips = ['sportplus', 'sport', 'always', 'never'].map((v) => 'opt:gBall:' + v), labels = chips.map((k) => s.keys.indexOf(k) >= 0 ? s.label(s.keys.indexOf(k)) : null);
+    const lastChip = s.targets[s.keys.indexOf(chips[3])];
+    ok(!!row && row.y === 98 && JSON.stringify(s.keys.slice(1, 5)) === JSON.stringify(chips) && JSON.stringify(labels) === JSON.stringify(['SPORT и SPORT+', 'любой SPORT', 'всегда', 'никогда']) &&
+        chipLit(s, chips[0]) === true && chipLit(s, chips[1]) === false && chipLit(s, chips[2]) === false && chipLit(s, chips[3]) === false &&
+        !!lastChip && lastChip.x + lastChip.w <= 292 + 820,
+        T + ' G-P1: «Ещё › G-метр» starts with «Шар перегрузок» and «SPORT и SPORT+» (lit), «любой SPORT», «всегда», «никогда», all in the card\'s 820 px',
+        JSON.stringify([row && row.y, s.keys.slice(0, 6), labels, lastChip && lastChip.x + lastChip.w]));
     const pressed = [];
-    for (const v of ['always', 'never', 'sport']) {
+    for (const v of ['sport', 'always', 'never', 'sportplus']) {
         const before = Object.assign({}, w.store.values);
         s = await pressKey(w, s, 'opt:gBall:' + v);
         const diff = storeDiff(before, w.store.values);
         pressed.push([v, diff.join(','), w.store.get('c_gBall'), chips.map((k) => chipLit(s, k))]);
     }
-    ok(pressed.every((p, i) => p[1] === 'c_gBall' && p[2] === p[0] && JSON.stringify(p[3]) === JSON.stringify([2, 0, 1].map((j) => j === i))),
+    ok(pressed.length === 4 && pressed.every((p, i) => p[1] === 'c_gBall' && p[2] === p[0] && JSON.stringify(p[3]) === JSON.stringify([3, 0, 1, 2].map((j) => j === i))),
         T + ' G-P1: each chip writes c_gBall alone and lights itself', JSON.stringify(pressed));
     // G-P3 the scale and the trail: two lists side by side, «1,2 g» and «2 с»; a pick writes its own key alone
     const ri = s.keys.indexOf('set:gRange'), ti = s.keys.indexOf('set:gTrail');
@@ -3971,11 +3653,13 @@ async function gBallViews() {
             if (got.length > 2 || got.join(' ') !== want) notes.push(lang + ' ' + n[0] + ': ' + JSON.stringify(got));
             const bottom = Math.max.apply(null, s.texts.filter((t) => !t.frame && t.x < 292 + 820).map((t) => { const b = box(t); return b.y + b.h; }));
             const tb = Math.max.apply(null, s.targets.filter((g) => g.x < 292 + 820).map((g) => g.y + g.h));
+            const chip4 = s.targets[s.keys.indexOf('opt:gBall:never')];   // 0.36.0: the four chips inside the card in either language
+            if (!chip4 || chip4.x + chip4.w > 292 + 820) low.push(lang + ' ' + n[0] + ' chips end at ' + (chip4 && Math.round(chip4.x + chip4.w)));
             if (bottom > 512 || tb > 512) low.push(lang + ' ' + n[0] + ' ' + Math.round(bottom) + '/' + Math.round(tb));
             dispose(w);
         }
     }
-    ok(!notes.length, T + ' G-P2: the eleven states\' notes (never; always out of Track; always; another theme in SPORT; a mode not known; no mode yet, also with the demo in SPORT; SPORT; COMFORT, also from the car while the demo plays SPORT; ECO PRO) in Russian and English, whole in two lines at most',
+    ok(!notes.length && GBALL_NOTES.length === 23, T + ' G-P2: the 23 states\' notes (never; always out of Track; always; another theme in SPORT; a mode not known; no mode yet, also with the demo in SPORT; SPORT; SPORT PLUS; SPORT INDIVIDUAL under «SPORT и SPORT+» (also from the car while the demo plays SPORT) and «любой SPORT»; COMFORT under both, also from the car while the demo plays SPORT; ECO PRO; 0.36.0 SPORT INDIVIDUAL\'s own theme: Cruise there under both (also from the car while the demo plays SPORT), SPORT still Track; Track there with M in SPORT under both, SPORT PLUS then M) in Russian and English, whole in two lines at most',
         notes.slice(0, 6).join(' | '));
     // every note above is one line at 820 px (the longest, «Машина присылает…», 819 px): a note of two lines, made up here
     // (note 6 twice over), moves the rest 28 px down; the card still ends above 512 px
@@ -3990,7 +3674,7 @@ async function gBallViews() {
         if (two.length !== 2 || b2 > 512 || !card || card.y !== 336 + 10) low.push('two lines: ' + two.length + ' lines, bottom ' + Math.round(b2) + ', Reset at ' + (card && card.y));
         dispose(w);
     } finally { PAGE_TEXT.RU[K6] = ru6; }
-    ok(!low.length, T + ' G-P6: the view\'s left column ends above 512 px (the software path\'s bottom) with a note of one line and of two (the card at 336)', low.join(' | '));
+    ok(!low.length, T + ' G-P6: the view\'s left column ends above 512 px (the software path\'s bottom) with a note of one line and of two (the card at 336); 0.36.0: the four chips end inside the 820 px card (ru, en)', low.join(' | '));
     // G-P4 no cluster engine: no G-ball row; the scale and the trail first
     w = await makeWorld({ name: T + ' no cluster', lang: 'ru', noCluster: true });
     await clock.tick(1100);
@@ -4007,9 +3691,10 @@ async function gBallViews() {
         dispose(x);
         return t;
     };
-    const tiles = [await tile({}), await tile({ values: { c_gBall: 'always' } }), await tile({ values: { c_gBall: 'never' } }), await tile({ noCluster: true })];
-    ok(/шар в SPORT · шкала 1,2 g$/.test(tiles[0]) && /шар всегда · шкала 1,2 g$/.test(tiles[1]) && /без шара · шкала 1,2 g$/.test(tiles[2]) && /шкала 1,2 g · след 2 с$/.test(tiles[3]),
-        T + ' G-P5: the «G-метр» tile: «шар в SPORT · шкала 1,2 g», «шар всегда · …», «без шара · …»; without the cluster engine «шкала 1,2 g · след 2 с»', JSON.stringify(tiles));
+    const tiles = [await tile({}), await tile({ values: { c_gBall: 'sport' } }), await tile({ values: { c_gBall: 'always' } }), await tile({ values: { c_gBall: 'never' } }), await tile({ noCluster: true })];
+    ok(/шар в SPORT и SPORT\+ · шкала 1,2 g$/.test(tiles[0]) && /шар в любом SPORT · шкала 1,2 g$/.test(tiles[1]) && /шар всегда · шкала 1,2 g$/.test(tiles[2]) && /без шара · шкала 1,2 g$/.test(tiles[3]) &&
+        /шкала 1,2 g · след 2 с$/.test(tiles[4]),
+        T + ' G-P5: the «G-метр» tile: «шар в SPORT и SPORT+ · шкала 1,2 g», «шар в любом SPORT · …», «шар всегда · …», «без шара · …»; without the cluster engine «шкала 1,2 g · след 2 с»', JSON.stringify(tiles));
     dispose(w);
 }
 
@@ -4253,14 +3938,14 @@ async function newsChecks() {
         i18n.forceLanguage(lang);
         try { return NW.NEWS.map((n) => ({ v: n.v, head: n.head(), items: n.items(), todo: n.todo() })); } finally { i18n.forceLanguage('en'); }
     };
-    // N9a the notes: newest first, the newest is app.json's version, KEEP 4 (0.35, 0.34, 0.33, 0.32), each 1-5 lines and at most 2 to do
-    await sub('the notes newest first, the newest of app.json\'s version, KEEP 4 (0.35, 0.34, 0.33, 0.32; no 0.31), 1-5 lines and 0-2 to do each, in en and ru', (name) => {
+    // N9a the notes: newest first, the newest is app.json's version, KEEP 3 (0.36, 0.35, 0.34), each 1-5 lines and at most 2 to do
+    await sub('the notes newest first, the newest of app.json\'s version, KEEP 3 (0.36, 0.35, 0.34; no 0.33), 1-5 lines and 0-2 to do each, in en and ru', (name) => {
         const bad = [];
         NW.NEWS.forEach((n, i) => { if (i && NW.cmp(NW.NEWS[i - 1].v, n.v) <= 0) bad.push('order ' + NW.NEWS[i - 1].v + ' ' + n.v); });
         const mm = (v) => String(v).split('.').slice(0, 2).join('.');
         if (mm(latest) !== mm(APP_JSON.version)) bad.push('newest ' + latest + ' for app.json ' + APP_JSON.version);
-        if (NW.KEEP !== 4 || NW.NEWS.length > NW.KEEP) bad.push(NW.NEWS.length + ' versions, KEEP ' + NW.KEEP + ' (4: this one and the 3 before it)');
-        if (J(NW.NEWS.map((n) => n.v)) !== J(['0.35', '0.34', '0.33', '0.32'])) bad.push('the versions ' + NW.NEWS.map((n) => n.v).join(' ') + ' (0.35 0.34 0.33 0.32)');
+        if (NW.KEEP !== 3 || NW.NEWS.length > NW.KEEP) bad.push(NW.NEWS.length + ' versions, KEEP ' + NW.KEEP + ' (3: this one and the 2 before it)');
+        if (J(NW.NEWS.map((n) => n.v)) !== J(['0.36', '0.35', '0.34'])) bad.push('the versions ' + NW.NEWS.map((n) => n.v).join(' ') + ' (0.36 0.35 0.34)');
         ['ru', 'en'].forEach((lang) => {
             notesIn(lang).forEach((n) => {
                 if (!(n.items.length >= 1 && n.items.length <= 5)) bad.push(lang + ' ' + n.v + ' ' + n.items.length + ' lines');
@@ -4283,41 +3968,39 @@ async function newsChecks() {
         const lost = Array.from(new Set(keys)).filter((k) => !Object.prototype.hasOwnProperty.call(RU, k) || !lits.has(k));
         ok(keys.length >= 10 && !lost.length, name + ' (' + new Set(keys).size + ' keys)', lost.join(', '));
     });
-    // N9c the words of the review (18.12): 0.34's line 3 names the layout «Авто»; no «огни» anywhere; no «макет» in 0.33's
-    await sub('the Russian notes: 0.34\'s line 3 begins «Новая раскладка HUD «Авто»:», no «огни» in any line, no «макет» in 0.33\'s', (name) => {
+    // N9c the words of the review (18.12): 0.34's line 3 names the layout «Авто»; no «огни» anywhere
+    await sub('the Russian notes: 0.34\'s line 3 begins «Новая раскладка HUD «Авто»:», no «огни» in any line', (name) => {
         const ru = notesIn('ru'), bad = [];
-        const n34 = ru.find((n) => n.v === '0.34'), n33 = ru.find((n) => n.v === '0.33');
+        const n34 = ru.find((n) => n.v === '0.34');
         if (!n34 || !n34.items[2] || n34.items[2][0].indexOf('Новая раскладка HUD «Авто»:') !== 0) bad.push('0.34 line 3: ' + (n34 && n34.items[2] ? n34.items[2][0] : 'none'));
         const all = (n) => [n.head].concat(...n.items, n.todo);
         ru.forEach((n) => all(n).forEach((t) => { if (/огни/i.test(t)) bad.push(n.v + ' «огни»: ' + t); }));
-        if (!n33) bad.push('no 0.33');
-        else all(n33).forEach((t) => { if (/макет/i.test(t)) bad.push('0.33 «макет»: ' + t); });
         ok(!bad.length, name, bad.join(' | '));
     });
-    // N9d the cameras' notes (0.33): the red's default is app.json's, the woc version the plate's, the countries as the page has them
-    await sub('the cameras\' notes (0.33): «Порог красного (по умолчанию N км/ч):» with camsTol\'s default, Maps on cluster 0.18, Bosnia and North Macedonia off, the border, «Общее» (0.34 «Сигналы»)', (name) => {
-        const bad = [], tol = (APP_JSON.settings.find((x) => x.key === 'camsTol') || {}).default;
-        if (NW.RED_KMH !== tol) bad.push('RED_KMH ' + NW.RED_KMH + ', camsTol ' + tol);
-        if (NW.WOC_CAMS !== '0.18') bad.push('WOC_CAMS ' + NW.WOC_CAMS);
+    // N9d (0.36) the notes for the driver: no menu path into a developer's view (they are behind the hidden mode), in any
+    // version's notes, «ЧТО ДЕЛАТЬ» included; 0.36's cameras at «Ещё › Сервер» (only after pairing: no built-in base, no
+    // «вся Европа»), its G-ball to-do at «Ещё › G-метр › Шар перегрузок»
+    await sub('the notes for the driver: no «Проверки», «Подробности для разработчика», «Разработчик», «Общее», «Сигналы», «Калибровка» or «Bluetooth» in any version\'s notes; 0.36: cameras and their to-do at «Ещё › Сервер», the G-ball\'s at «Ещё › G-метр › Шар перегрузок»', (name) => {
+        const bad = [], src = fs.readFileSync(path.join(SHARED, 'page_news.js'), 'utf8');
+        const DEV = ['Checks', 'Developer details', 'Developer', 'General', 'Signals', 'Calibration', 'Bluetooth'];
+        (src.match(/\bmenu\(([^)]*)\)/g) || []).forEach((m) => DEV.forEach((k) => { if (m.indexOf("'" + k + "'") >= 0) bad.push('menu ' + k + ': ' + m); }));
         i18n.forceLanguage('ru');
-        let mCountries = '', mWarn = '', mGeneral = '', mSignals = '';
+        let mServer = '', mBall = '';
         try {
             const q = (k) => '«' + PAGE_TEXT.L(k) + '»';
-            mCountries = q('Cameras') + ' › ' + q('Countries'); mWarn = q('Cameras') + ' › ' + q('Warn of speed cameras'); mGeneral = '› ' + q('General'); mSignals = '› ' + q('Signals');
+            mServer = q('More') + ' › ' + q('Server'); mBall = q('More') + ' › ' + q('G-meter') + ' › ' + q('G-ball');
         } finally { i18n.forceLanguage('en'); }
-        const ru = notesIn('ru'), n = ru.find((x) => x.v === '0.33'), n34 = ru.find((x) => x.v === '0.34');
-        if (!n || n.items.length !== 5 || n.todo.length !== 2) bad.push('0.33: ' + (n ? n.items.length + ' lines, ' + n.todo.length + ' to do' : 'none'));
+        const ru = notesIn('ru'), all = (n) => [n.head].concat(...n.items, n.todo);
+        ru.forEach((n) => all(n).forEach((t) => { if (/«(Проверки|Подробности для разработчика|Разработчик|Общее|Сигналы|Калибровка)»|сфотографируйте/.test(t)) bad.push(n.v + ': ' + t); }));
+        const n = ru.find((x) => x.v === '0.36');
+        if (!n || n.items.length !== 5 || n.todo.length !== 2) bad.push('0.36: ' + (n ? n.items.length + ' lines, ' + n.todo.length + ' to do' : 'none'));
         else {
-            const it = n.items;
-            if (it[1][1].indexOf('Порог красного (по умолчанию ' + tol + ' км/ч):') !== 0) bad.push('line 2 where: ' + it[1][1]);
-            if (!/нужны «Карты на приборах» 0\.18$/.test(it[2][1])) bad.push('line 3 where: ' + it[2][1]);
-            if (/вся Европа/.test(it[3][0])) bad.push('line 4: ' + it[3][0]);
-            if (it[3][1].indexOf('Босния и Северная Македония выключены') < 0 || it[3][1].slice(-mCountries.length) !== mCountries) bad.push('line 4 where: ' + it[3][1]);
-            if (!['Германия', 'Швейцария', 'Лихтенштейн', 'Турция'].every((c) => it[4][0].indexOf(c) >= 0) || !/Лихтенштейн — считаем так же/.test(it[4][0])) bad.push('line 5: ' + it[4][0]);
-            if (it[4][1].indexOf('Едете туда — выключите до границы:') !== 0 || it[4][1].slice(-mWarn.length) !== mWarn) bad.push('line 5 where: ' + it[4][1]);
-            if (n.todo[1].slice(-mGeneral.length) !== mGeneral) bad.push('to do 2: ' + n.todo[1]);
+            const cams = n.items.find((it) => /^Камеры скорости/.test(it[0]));
+            if (!cams || cams[1].indexOf(mServer) < 0 || /встроенн|вся Европа|Сербия/.test(cams.join(' '))) bad.push('cameras: ' + (cams ? cams.join(' / ') : 'none'));
+            if (n.todo[0].indexOf(mServer) < 0 || n.todo[0].indexOf('«привязан»') < 0) bad.push('to do 1: ' + n.todo[0]);
+            if (n.todo[1].slice(-mBall.length) !== mBall) bad.push('to do 2: ' + n.todo[1]);
+            if (!/^Track: шар перегрузок только в SPORT и SPORT\+/.test(n.items[0][0])) bad.push('line 1: ' + n.items[0][0]);
         }
-        if (!n34 || !n34.todo[1] || n34.todo[1].slice(-mSignals.length) !== mSignals) bad.push('0.34 to do 2: ' + (n34 && n34.todo[1]));
         ok(!bad.length, name, bad.join(' | '));
     });
     // N10 never on the cluster or the HUD: only page.js loads page_news.js; the engines' files name none of it
@@ -4482,13 +4165,13 @@ async function newsChecks() {
         await sub('versions compared as numbers', (name) => ok(NW.cmp('0.10', '0.9') > 0 && NW.cmp('0.34.1', '0.34') > 0 && NW.cmp('0.34', '0.34.0') === 0 && NW.cmp('1.0', '0.99') > 0, name));
     }
     // N8 every version's notes fit the view: en and ru, both HUD sizes, nothing cut, nothing under the bottom
-    await sub('every version\'s notes drawn whole in the view (en, ru; 800x480, 480x240): 4 chips newest first, nothing cut or under the bottom', async (name) => {
+    await sub('every version\'s notes drawn whole in the view (en, ru; 800x480, 480x240): ' + NW.KEEP + ' chips newest first, nothing cut or under the bottom', async (name) => {
         const bad = [];
         for (const lang of ['ru', 'en']) for (const hud of ['800x480', '480x240']) {
             const w = await makeWorld({ name: T + ' view ' + lang + ' ' + hud, lang, hud });
             let s = await open(w, 'news');
             const chips = s.keys.filter((k) => /^news:v:/.test(k)).map((k) => k.slice(7));
-            if (J(chips) !== J(NW.NEWS.slice(0, 4).map((n) => n.v)) || s.keys.length !== 1 + chips.length) bad.push(lang + ' ' + hud + ' chips ' + J(chips) + ' / ' + s.keys.join(' '));
+            if (J(chips) !== J(NW.NEWS.slice(0, NW.KEEP).map((n) => n.v)) || s.keys.length !== 1 + chips.length) bad.push(lang + ' ' + hud + ' chips ' + J(chips) + ' / ' + s.keys.join(' '));
             for (const v of chips) {
                 s = await pressKey(w, s, 'news:v:' + v);
                 checkFrame(s, { view: 'news', state: 'v' + v });
@@ -4533,11 +4216,12 @@ async function newsChecks() {
         ok(/HUD не запустился/.test(statusOf(s)), name, statusOf(s));
     });
     await sub('the line before a task; the task after it', async (name) => {
-        const w = await armed({ name: T + ' task', files: { 'hud/hud_size.json': { seen: ['800x480', '480x240'], last: '480x240', reset: '2026-12-13T10:00:00.000Z' } } });
+        // 0.36 (B1): the task is the F40 question (the HUD put back in the centre is no task any more)
+        const w = await armed({ name: T + ' task', values: {}, files: { 'panel/checks.json': { onMigrated: '2026-12-01T00:00:00.000Z' } } });
         let s = await frame(w);
         const first = statusOf(s), was = lineOf(s) && s.keys[0] === 'news';
         if (was) { s = await pressKey(w, s, 'news'); s = await goMain(w); }
-        ok(was && /Проверьте, где HUD на стекле/.test(statusOf(s)), name, first + ' | ' + statusOf(s));
+        ok(was && /Это BMW M135i \(F40\)\?/.test(statusOf(s)), name, first + ' | ' + statusOf(s));
     });
     // N15 page_news.js that does not load: no line, More and the main screen as in 0.33, the page goes on, one error
     await sub('page_news.js that does not load: no line, More with its 13 places, the main screen 11, one error logged', async (name) => {
@@ -4564,9 +4248,637 @@ async function newsChecks() {
     });
 }
 
+/* ---------------- 0.36 B1: «О приложении», the developer mode, «Калибровка» only parked, the checks gone ---------------- */
+
+const B1_AMBER = '#f0a830';
+/** The first text of a frame (not the chrome's) that matches re, or null. */
+function textAt(s, re) { return s.texts.find((t) => !t.frame && (typeof re === 'string' ? t.s === re : re.test(t.s))) || null; }
+function checksJson(w) { try { return JSON.parse(fs.readFileSync(path.join(w.dir, 'panel', 'checks.json'), 'utf8')); } catch (e) { return {}; } }
+
+/**
+ * «О приложении» (page_about.js) in its states, en and ru: each display and Cluster renderer in plain words, a fault in
+ * amber with its reason in a few words (page-side: hud.js problem is an exception's message), the car's data stuck, where
+ * the log goes (paired, a server not yet accepting, none, no recorder); the version row is the second place (the door).
+ */
+async function aboutViews(lang) {
+    const R = lang === 'ru', T = '0.36 «О приложении» ' + lang;
+    const W = (ru, en) => (R ? ru : en);
+    const cases = [
+        { name: 'default', o: {}, lines: [[W(/^Приборы: работают · Track$/, /^Cluster: works · Track$/), false], [W(/^HUD: работает · Daily$/, /^HUD: works · Daily$/), false],
+            [W(/^Cluster renderer: на связи$/, /^Cluster renderer: connected$/), false],
+            [W(/^Журнал приложения уходит на ваш сервер/, /^The app's log goes to your server/), false, W('Журнал приложения уходит на ваш сервер после поездки (не чаще раза в 6 ч)', 'The app\'s log goes to your server after a trip (at most every 6 h)')]] },
+        { name: 'a damaged theme file on the HUD', set: (w) => { const h = eng(w, 'hud'); h.problem = 'layouts/daily.json is not valid JSON (Unexpected token)'; },
+            lines: [[W(/^HUD: ошибка — файл темы повреждён$/, /^HUD: error, the theme's file is damaged$/), true]], not: /Unexpected token|not valid JSON/ },
+        { name: 'a calibration without this size', o: { hud: '480x240' }, set: (w) => { const h = eng(w, 'hud'); h.problem = 'calibration layout "wincal" has no version for 480x240'; },
+            lines: [[W(/^HUD: ошибка — у этой калибровки нет версии для этого HUD$/, /^HUD: error, this calibration has no version for this HUD$/), true]] },
+        { name: 'an unknown error', set: (w) => { const c = eng(w, 'cluster'); c.problem = 'something odd 0x1f'; },
+            lines: [[W(/^Приборы: ошибка — тема не загрузилась$/, /^Cluster: error, the theme did not load$/), true]], not: /something odd/ },
+        { name: 'no cluster engine', o: { noCluster: true }, lines: [[W(/^Приборы: не запустились$/, /^Cluster: did not start$/), true]] },
+        { name: 'HUD off', o: { values: { h_on: false } }, lines: [[W(/^HUD: выключен, показывается штатный BMW$/, /^HUD: off, BMW's own shows$/), false]] },
+        { name: 'connecting', o: { noRender: true }, lines: [[W(/^Cluster renderer: подключаюсь…$/, /^Cluster renderer: connecting…$/), false]] },
+        { name: 'no cluster-render', o: { noRender: true }, pre: () => { try { fs.unlinkSync(process.env.HUD_CLUSTER_SOCKET); } catch (e) { /* gone */ } },
+            after: () => fs.writeFileSync(process.env.HUD_CLUSTER_SOCKET, ''), lines: [[W(/^Cluster renderer: не найден/, /^Cluster renderer: not found/), true, W('Cluster renderer: не найден — поставьте его в Store', 'Cluster renderer: not found, install it from the Store')]] },
+        { name: 'quarantined', set: (w) => { w.engines.forEach((e) => { if (e.hud) e.hud.client.quarantined = 'too many layers'; }); },
+            lines: [[W(/^Cluster renderer: отключил приложение/, /^Cluster renderer: shut the app out/), true, W('Cluster renderer: отключил приложение до своего перезапуска', 'Cluster renderer: shut the app out until it restarts')]] },
+        { name: 'car data stuck', o: { sig: fakeSigProbe({ ns: { Light: 'ok', VSM: 'hung' } }).sig },
+            lines: [[W(/^Часть данных машины зависла/, /^Part of the car's data is stuck/), true, W('Часть данных машины зависла — вернётся после перезапуска iDrive', 'Part of the car\'s data is stuck: it comes back after an iDrive restart')]] },
+        { name: 'a server, not accepted yet', o: { rec: (v) => { Object.assign(v.up, { state: 'pairing', paired: false, code: '482193' }); } },
+            lines: [[W(/^Журнал уйдёт на ваш сервер/, /^The log goes to your server/), false, W('Журнал уйдёт на ваш сервер, когда он примет машину', 'The log goes to your server once it has accepted the car')]], not: /482|rec\.example/ },
+        { name: 'no server', o: { rec: (v) => { Object.assign(v.up, { state: 'noserver', host: null, paired: false }); } },
+            lines: [[W(/^Сервер не задан — журнал остаётся в машине$/, /^No server set: the log stays in the car$/), false]] },
+        { name: 'no recorder', o: { recorder: null }, lines: [[W(/^Самописец не запустился/, /^The recorder did not start/), true, W('Самописец не запустился — журнал остаётся в машине', 'The recorder did not start: the log stays in the car')]] },
+    ];
+    for (const c of cases) {
+        let w;
+        try {
+            if (c.pre) c.pre();
+            w = await makeWorld(Object.assign({ name: T + ' ' + c.name, lang }, c.o));
+            if (!w.page) { fail(T + ' (' + c.name + ')', 'no page'); continue; }
+            if (c.set) c.set(w);
+            await clock.tick(1100);
+            const s = await open(w, 'about');
+            checkFrame(s, { view: 'about', state: c.name });
+            // a line may wrap in its column: its start is one text (its colour), the whole of it in the frame's joined words
+            const bad = c.lines.filter((l) => { const t = textAt(s, l[0]); return !t || (String(t.color).toLowerCase() === B1_AMBER) !== l[1] || (l[2] && !s.has(l[2])); });
+            ok(!bad.length && (!c.not || !s.has(c.not)) && s.keys[0] === 'back' && s.keys[1] === 'about:version',
+                T + ' (' + c.name + '): ' + c.lines.map((l) => l[0].source.replace(/^\^|\$$/g, '').replace(/\\/g, '') + (l[1] ? ' (amber)' : '')).join(' / ') + (c.not ? '; never the raw text' : ''),
+                bad.map((l) => l[0] + ' ' + JSON.stringify(textAt(s, l[0]) && textAt(s, l[0]).color)).join(', ') + ' | ' + clip(s.all.join(' / '), 400));
+        } catch (e) { fail(T + ' (' + c.name + ')', e.message); }
+        if (c.after) c.after();
+    }
+}
+
+/**
+ * The developer mode's door (page_dev.js): five presses of «О приложении»'s version row within 4 s ask, four do not,
+ * presses 1.2 s apart never do; «Включить» writes checks.json "dev" of this version, «Разработчик ›» and «Выключить
+ * режим разработчика» show and the developer view opens; the door asks to turn it off while on; the button turns it off;
+ * a "dev" of another version is off. The «подогнано» tag (a layout fitted to the F40's HUD) only in the mode.
+ */
+async function devDoor() {
+    const T = '0.36 developer mode';
+    const V = APP_JSON.version;
+    let w = await makeWorld({ name: T, lang: 'ru', hud: '480x240' });
+    try {
+        let s = await open(w, 'about');
+        const press = async (n, gap) => { for (let i = 0; i < n; i++) { s = await pressKey(w, s, 'about:version'); await clock.tick(gap); s = await frame(w); } };
+        await press(4, 300);
+        ok(!w.page.confirm && !checksJson(w).dev, T + ': four presses of the version row ask nothing', JSON.stringify(w.page.confirm && w.page.confirm.title));
+        await press(1, 0);
+        checkFrame(s, { view: 'about', state: 'the door asks' });
+        ok(!!w.page.confirm && s.has(/^Режим разработчика$/) && s.has(/появится раздел «Разработчик»/) && s.keys.indexOf('confirm:yes') >= 0 && s.label(s.keys.indexOf('confirm:yes')) === 'Включить',
+            T + ': the fifth press within 4 s asks «Режим разработчика … Включить?»', clip(s.all.join(' / '), 300));
+        s = await pressKey(w, s, 'confirm:yes');
+        const d = checksJson(w).dev;
+        checkFrame(s, { view: 'about', state: 'developer mode on' });
+        ok(d && d.v === V && typeof d.at === 'string' && s.keys.indexOf('about:dev') >= 0 && s.keys.indexOf('about:devoff') >= 0 && s.has(/^режим разработчика$/) &&
+            w.logLines.some((x) => /page: developer mode on/.test(x)), T + ': «Включить»: checks.json "dev" { v: ' + V + ', at }, «Разработчик ›», «Выключить режим разработчика», one log line',
+            JSON.stringify(d) + ' | ' + s.keys.join(' '));
+        let s2 = await pressKey(w, s, 'about:dev');
+        ok(s2.keys.indexOf('details:tab:gen') === 1 && s2.has(/^Cat Clusters \d+\.\d+\.\d+ · developer mode/), T + ': «Разработчик ›» opens the developer view («Общее» first)', s2.keys.join(' '));
+        // the «подогнано» tag: only in the mode (a layout without a version of its own for the F40's HUD)
+        const h = eng(w, 'hud');
+        if (h && h.layouts) h.layouts.sizedFile = () => false;
+        s2 = await goMain(w);
+        s2 = await pressKey(w, s2, 'gallery:hud');
+        const fittedOn = s2.all.filter((x) => x === 'подогнано').length;
+        w.page.devPage.setDev(w.page, false);
+        s2 = await frame(w);
+        const fittedOff = s2.all.filter((x) => x === 'подогнано').length;
+        ok(fittedOn >= 10 && fittedOff === 0, T + ': «подогнано» on the F40\'s gallery only in the developer mode', fittedOn + ' on, ' + fittedOff + ' off');
+        w.page.devPage.setDev(w.page, true);
+        // the door while on asks to turn it off
+        s = await open(w, 'about');
+        await press(5, 200);
+        ok(!!w.page.confirm && s.has('Выключить режим разработчика? Раздел «Разработчик» и его строки пропадут.'), T + ': five presses while on ask to turn it off', clip(s.all.join(' / '), 300));
+        s = await pressKey(w, s, 'confirm:yes');
+        ok(!checksJson(w).dev && s.keys.indexOf('about:dev') < 0 && !s.has(/^режим разработчика$/), T + ': yes: "dev" gone, no «Разработчик ›»', JSON.stringify(checksJson(w)) + ' | ' + s.keys.join(' '));
+        // presses 1.2 s apart: five of them span 4.8 s, never a question
+        await clock.tick(5000);
+        await press(6, 1200);
+        ok(!w.page.confirm && !checksJson(w).dev, T + ': six presses 1.2 s apart ask nothing (five within 4 s, not any five)', JSON.stringify(w.page.confirm && w.page.confirm.title));
+        // «Выключить режим разработчика»
+        w.page.devPage.setDev(w.page, true);
+        s = await frame(w);
+        s = await pressKey(w, s, 'about:devoff');
+        ok(!checksJson(w).dev && s.keys.indexOf('about:devoff') < 0, T + ': «Выключить режим разработчика» turns it off at once', JSON.stringify(checksJson(w)));
+    } catch (e) { fail(T, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    // a mode of another version (an update): off; this version's: on
+    for (const c of [['0.0.1', false], [V, true]]) {
+        try {
+            w = await makeWorld({ name: T + ' ' + c[0], lang: 'ru', files: { 'panel/checks.json': { onMigrated: 'x', f40Asked: 'x', f40EngineAsked: 'x', dev: { v: c[0], at: '2026-12-01T00:00:00.000Z' } } } });
+            const s = await open(w, 'about');
+            ok((s.keys.indexOf('about:dev') >= 0) === c[1], T + ': checks.json "dev" of ' + (c[1] ? 'this version: on' : 'version ' + c[0] + ': off (a new version starts with it off)'), s.keys.join(' '));
+        } catch (e) { fail(T + ' ' + c[0], e.message); }
+    }
+}
+
+/**
+ * «Калибровка» only parked (page_dev.js): with the lever in D no calibration can be pressed and a line says why
+ * («Убрать калибровку» stays); in P the chips work; a chip drawn while parked and pressed after the lever went to D
+ * changes nothing (looked at again at the press); with no engine to ask (HUD only: only the cluster's engine has the
+ * demo objects) and with an engine whose parkedWhy throws, it counts as not parked even in P.
+ */
+async function calParked() {
+    const T = '0.36 calibration only parked';
+    const tab = async (w) => { const s = await open(w, 'details'); return pressKey(w, s, 'details:tab:cal'); };
+    try {
+        let w = await makeWorld({ name: T + ' D', lang: 'ru', hud: '480x240', lever: 'D' });
+        let s = await tab(w);
+        checkFrame(s, { view: 'details', state: 'calibration, the lever in D' });
+        const calKeys = s.keys.filter((k) => /^cal:(cluster|hud):/.test(k));
+        ok(!calKeys.length && s.has(/^Только на стоянке: поставьте рычаг в P и остановитесь$/) && s.has(/^Убрать калибровку$/) && w.store.get('c_hudLayout') !== 'grid',
+            T + ': lever in D: no calibration to press, «Только на стоянке: поставьте рычаг в P и остановитесь», «Убрать калибровку» there', calKeys.join(' ') + ' | ' + s.keys.join(' '));
+        w = await makeWorld({ name: T + ' P', lang: 'ru', hud: '480x240' });
+        s = await tab(w);
+        ok(s.keys.indexOf('cal:cluster:grid') >= 0 && !s.has(/Только на стоянке/), T + ': lever in P: the calibrations can be pressed', s.keys.join(' '));
+        s = await pressKey(w, s, 'cal:cluster:grid');
+        ok(w.store.get('c_hudLayout') === 'grid' && w.store.get('c_on') === true, T + ': in P «Сетка на приборах» turns the grid on', w.store.get('c_hudLayout'));
+        s = await pressKey(w, s, 'cal:off');
+        // drawn parked, pressed after the lever went to D
+        s = await frame(w);
+        const i = s.keys.indexOf('cal:hud:grid');
+        w.engines.forEach((e) => { if (e.hud && e.hud.demo && e.hud.demo.real) e.hud.demo.real.live.stage = 'D'; });
+        const before = w.store.get('h_hudLayout');
+        if (i >= 0) s = await pressAt(w, s, i);
+        ok(i >= 0 && w.store.get('h_hudLayout') === before && !w.page.status.get('calPrev'), T + ': a chip drawn in P and pressed after the lever went to D changes nothing', before + ' -> ' + w.store.get('h_hudLayout'));
+        // no engine to ask (only the cluster's engine has the warnings' demo, hud.js): the HUD's chips drawn, none to
+        // press, the amber line; and the same when the engine's own answer throws
+        const notParked = (s2, w2, what) => {
+            const keys = s2.keys.filter((k) => /^cal:(cluster|hud):/.test(k));
+            ok(s2.has(/^Сетка на HUD$/) && !keys.length && s2.has(/^Только на стоянке: поставьте рычаг в P и остановитесь$/) && w2.store.get('h_hudLayout') !== 'grid',
+                T + ': ' + what + ': «Сетка на HUD» drawn, nothing to press, «Только на стоянке…»', keys.join(' ') + ' | ' + s2.keys.join(' '));
+        };
+        w = await makeWorld({ name: T + ' HUD only', lang: 'ru', hud: '480x240', noCluster: true });
+        s = await tab(w);
+        notParked(s, w, 'HUD only (no engine with a demo), lever in P');
+        w = await makeWorld({ name: T + ' throws', lang: 'ru', hud: '480x240' });
+        w.engines.forEach((e) => ['camsDemo', 'alertsDemo'].forEach((k) => {
+            if (e.hud && e.hud[k]) e.hud[k].parkedWhy = () => { throw new Error('no car data'); };
+        }));
+        s = await tab(w);
+        notParked(s, w, 'the engine\'s parkedWhy throws, lever in P');
+    } catch (e) { fail(T, e.stack.split('\n').slice(0, 3).join(' | ')); }
+}
+
+/**
+ * «Записать в журнал» (page_dev.js): every line of «Общее» and «Сигналы» into the app's log once as "dev dump: …",
+ * the count on the view; a second press within 5 s writes nothing; never the recorder's key, its host or a position.
+ */
+async function devDump() {
+    const T = '0.36 «Записать в журнал»';
+    try {
+        const { sig } = fakeSigProbe({ last: { mode: 'SPORT_INDIVIDUAL' } });
+        const w = await makeWorld({ name: T, lang: 'ru', hud: '480x240', sig });
+        let s = await open(w, 'details');
+        const n0 = w.logLines.length;
+        s = await pressKey(w, s, 'dev:dump');
+        const dumped = w.logLines.slice(n0).filter((x) => /dev dump: /.test(x));
+        const head = /dev dump: (\d+) lines/.exec(dumped[0] || '');
+        checkFrame(s, { view: 'details', state: 'written to the log', dev: true });
+        ok(!!head && +head[1] === dumped.length - 1 && dumped.some((x) => /dev dump: Cat Clusters \d+\.\d+\.\d+/.test(x)) && dumped.some((x) => /dev dump: sig mode n \d+ SPORT_INDIVIDUAL$/.test(x)) &&
+            dumped.some((x) => /dev dump: Recorder: /.test(x)) && s.has(new RegExp('^Записано в журнал строк: ' + (head ? head[1] : 'x') + '$')),
+            T + ': one header and every line of «Общее» and «Сигналы» ("sig mode n 10 SPORT_INDIVIDUAL"), the count on the view', clip(dumped.slice(0, 4).join(' / '), 300));
+        const all = dumped.join('\n');
+        ok(all.indexOf(REC_KEY) < 0 && all.indexOf(String(REC_LAT)) < 0 && all.indexOf(String(REC_LON)) < 0 && all.indexOf(REC_HOST) < 0,
+            T + ': never the recorder\'s key, its server or a position');
+        const n1 = w.logLines.length;
+        await clock.tick(2000);
+        s = await frame(w);
+        s = await pressKey(w, s, 'dev:dump');
+        const again = w.logLines.slice(n1).filter((x) => /dev dump: /.test(x)).length;
+        await clock.tick(4000);
+        s = await frame(w);
+        s = await pressKey(w, s, 'dev:dump');
+        const later = w.logLines.slice(n1).filter((x) => /dev dump: /.test(x)).length;
+        ok(again === 0 && later === dumped.length, T + ': a second press within 5 s writes nothing; after it, all again', again + ', ' + later);
+    } catch (e) { fail(T, e.stack.split('\n').slice(0, 3).join(' | ')); }
+}
+
+/**
+ * The developer's checks gone (0.36): More's tiles 11 and 12 are «Сервер» and «О приложении» (no «Проверки», no «Все
+ * настройки списком» tile), «О приложении» opens with Back first, «Сервер» opens a view with Back first; no amber dot
+ * (the page has no pending tasks), nothing of the mirror helper or the HUD probe read or sent.
+ */
+/**
+ * 0.36 INT: More's «Сервер» tile says the server's state in its colour (page_server.js tileWarn): amber when the server
+ * did not accept the car (the uploader's refusal, or the cameras' kept on the flash), grey when paired.
+ */
+async function serverTileTone() {
+    const T = '0.36 More › «Сервер» tile';
+    const amber = String(require(path.join(SHARED, 'page_style.js')).C.amber).toLowerCase();
+    const cases = [
+        ['paired', {}, /^привязан$/, false],
+        ['refused', { rec: (v) => { v.up.state = 'refused'; v.up.http = 401; } }, /^не принял машину$/, true],
+        ['refused by the cameras, the uploader paired', { rec: (v) => { Object.assign(v.up, { state: 'idle', paired: true }); },
+            cams: (cv) => { cv.data.src = 'nokey'; Object.assign(cv.dl, { state: 'refused', why: 'refused', canCheck: false }); cv.pos.state = 'off'; } }, /^не принял машину$/, true],
+    ];
+    const bad = [];
+    for (const c of cases) {
+        const w = await makeWorld(Object.assign({ name: T + ' ' + c[0], lang: 'ru', values: { recOn: true } }, c[1]));
+        const s = await open(w, 'more'), k = s.keys.indexOf('tile:server');
+        const t = k < 0 ? null : s.inTarget[k].find((x) => c[2].test(x.s));
+        if (!t || (String(t.color).toLowerCase() === amber) !== c[3]) bad.push(c[0] + ': ' + (t ? t.s + ' ' + t.color : 'no ' + c[2] + ' on the tile (' + (k < 0 ? 'no tile' : s.inTarget[k].map((x) => x.s).join(' / ')) + ')'));
+        dispose(w);
+    }
+    ok(!bad.length, T + ': «привязан» grey; «не принял машину» amber for the uploader\'s refusal and for the cameras\' kept one', bad.join(' | '));
+}
+
+/**
+ * 0.36 INT: no words on the page send the driver to «Проверки» any more: the cameras that did not start and «Демо»
+ * without the cluster's engine name «Ещё» › «О приложении»; no page file draws an English key naming More › Checks
+ * (page_news.js's line on what replaced it aside).
+ */
+async function checksWords() {
+    const T = '0.36 the words that pointed to «Проверки»';
+    const bad = [];
+    fs.readdirSync(SHARED).filter((f) => /^page.*\.js$/.test(f)).forEach((f) => {
+        const t = fs.readFileSync(path.join(SHARED, f), 'utf8'), re = /\bL\(\s*'((?:\\.|[^'\\])*)'/g;
+        let m; while ((m = re.exec(t))) if (/More › Checks|Checks > |Developer details/.test(m[1])) bad.push(f + ': ' + m[1]);
+    });
+    const w = await makeWorld({ name: T, lang: 'ru', cams: null });
+    await clock.tick(1100);
+    const s = await open(w, 'cams');
+    if (!s.has(/^Подробности: «Ещё» › «О приложении»$/) || s.has(/Проверки/)) bad.push('«Камеры» without the cameras: ' + clip(s.all.join(' / '), 200));
+    dispose(w);
+    ok(!bad.length, T + ': «Камеры» that did not start say «Подробности: «Ещё» › «О приложении»», no page file names More › Checks', bad.join(' | '));
+}
+
+async function checksGone() {
+    const T = '0.36 checks gone';
+    try {
+        const w = await makeWorld({ name: T, lang: 'ru', hud: '480x240', probe: 1 });
+        let s = await open(w, 'more');
+        const tiles = s.keys.filter((k) => /^tile:/.test(k));
+        ok(tiles.length === 12 && tiles[10] === 'tile:server' && tiles[11] === 'tile:about' && s.label(s.keys.indexOf('tile:server')).indexOf('Сервер') === 0 &&
+            s.label(s.keys.indexOf('tile:about')).indexOf('О приложении') === 0 && !s.has(/^Проверки$/) && !s.has(/^Все настройки списком$/),
+            T + ': More\'s tiles 11 and 12: «Сервер», «О приложении»; no «Проверки», no «Все настройки списком» tile', tiles.join(' '));
+        let v = await pressKey(w, s, 'tile:server');
+        ok(v.keys[0] === 'back' && w.page.stack.length === 3, T + ': «Сервер» opens a view (Back first)', v.keys.slice(0, 4).join(' '));
+        s = await open(w, 'more');
+        v = await pressKey(w, s, 'tile:about');
+        ok(v.keys[0] === 'back' && v.keys[1] === 'about:version' && w.page.top().v === 'about', T + ': «О приложении» opens «about»', v.keys.join(' '));
+        ok(typeof w.page.status.pending !== 'function' && typeof w.page.status.mirror !== 'function' && w.page.status.tasks().every((t) => t.id === 'T4'),
+            T + ': no pending() (no dot on «Ещё»), no mirror(), only the F40 question as a task', JSON.stringify(w.page.status.tasks().map((t) => t.id)));
+        ok(!w.sent.some((x) => /hud_probe/.test(x.m.op)), T + ': nothing asks cluster-render for a HUD probe', w.sent.map((x) => x.m.op).filter((o) => /probe/.test(o)).join(' '));
+    } catch (e) { fail(T, e.stack.split('\n').slice(0, 3).join(' | ')); }
+}
+
+/* ---------------- 0.36 (B4): «Карта»: the Store's update of Maps on cluster, its logs, the turn card, «Подробнее» ---------------- */
+
+/** The Store's updater link's state as its socket would have brought it (no socket here: what is sent goes to w.storeSent). */
+function storeState(w, o) {
+    const sl = w.upd;
+    if (!sl) return;
+    const SL = require(path.join(SHARED, 'store_link.js'));
+    sl._apply = () => {};
+    w.storeSent = w.storeSent || [];
+    if (o.st === null) { sl.sock = null; sl.up = false; sl.err = 'noUpdater'; sl.r = null; sl.state = null; }
+    else if (o.st) {
+        sl.sock = { write: (d) => { String(d).split('\n').filter(Boolean).forEach((l) => w.storeSent.push(l)); return true; }, end() {}, destroy() {} };
+        sl.up = true; sl.err = null;
+        sl.state = { busy: o.st.busy || null, rebooting: !!o.st.rebooting, at: Date.now() };
+        sl.r = SL.rowOf(o.st);
+    }
+    if (o.job !== undefined) sl.job = o.job ? Object.assign({ at: Date.now(), from: '0.19.0', to: '0.20.0', code: null, raw: '', busy: null, reboot: false }, o.job) : null;
+}
+/** Maps on cluster's row in the updater's state, and the state around it. */
+const WOCROW = (o) => Object.assign({ id: 'waze-on-cluster', kind: 'tool', title: 'Maps on cluster', version: '0.20.0', installed: '0.19.0', status: 'update', blocked: null, queued: false,
+    pendingReboot: false, problem: null, error: null }, o || {});
+const UST = (row, o) => Object.assign({ type: 'state', busy: null, rebooting: false, components: row ? [WOCROW({ id: 'cluster-render', installed: '0.9.5', version: '0.9.5', status: 'installed' }), row] : [] }, o || {});
+/** The logs service's last state in a world's woc_ctl.js (no socket: held says whether the view still holds one). */
+function logsState(w, o) {
+    if (!w.woc) return;
+    w.woc.lg.st = o.st ? Object.assign({ url: null, saving: false, error: null, saved: null, n: 0, size: null, at: Date.now() }, o.st) : null;
+    w.woc.lg.err = o.err || null;
+    const t = process.hrtime();
+    w.woc.lg.at = o.pressedAgo === undefined ? -Infinity : t[0] * 1000 + t[1] / 1e6 - o.pressedAgo;
+}
+/** The developer mode on or off for fn (page_dev.js devOn(), as page_map.js asks it). */
+async function withDev(on, fn) {
+    const D = require(path.join(SHARED, 'page_dev.js'));
+    const was = D.devOn;
+    D.devOn = () => on;
+    try { return await fn(); } finally { D.devOn = was; }
+}
+
+async function mapB4(lang) {
+    const R = lang === 'ru';
+    const URL = 'http://192.0.2.1:8475/0123456789abcdef0123456789abcdef/';
+    const S = [
+        // the update through the Store (A1): the version line, the button parked only, the question, one line on «Да»
+        { state: 'store: no updater', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: null }, more: R && [/^«Карты на приборах»: нет связи со Store$/], nokeyMore: 'storeUpdate' },
+        { state: 'store: up to date', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW({ installed: '0.20.0', status: 'installed' })) }, more: R && [/^«Карты на приборах» 0\.20\.0: последняя версия$/], nokeyMore: 'storeUpdate' },
+        { state: 'store: not installed', o: { W: null, installed: false }, store: { st: UST(WOCROW({ installed: null, status: 'available' })) }, more: R && [/^«Карты на приборах» не установлены: поставьте их в Store$/], nokeyMore: 'storeUpdate' },
+        // OWN-4 (0.36.0): not installed, parked: no «Сохранить журналы карты» (a press asked a service that is not there and
+        // said «обновите их»), no «Android Auto… в «Картах на приборах»»; the right column says why
+        { state: 'store: not installed, parked', o: { W: null, installed: false, kmh: 0 }, store: { st: UST(WOCROW({ installed: null, status: 'available' })) },
+            more: R && [/^«Карты на приборах» не установлены: поставьте их в Store$/], moreNot: [/^Сохранить журналы карты$/, /^Save the map's logs$/, /Android Auto/, /не умеют сохранять журналы|cannot save its logs/], nokeyMore: 'logsSave' },
+        { state: 'store: not in any source', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(null) }, more: R && [/^«Карт на приборах» нет в источниках Store$/], nokeyMore: 'storeUpdate' },
+        { state: 'store: an update, parked', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW()) }, more: R && [/^«Карты на приборах» 0\.19\.0, в Store есть 0\.20\.0$/, /^Обновить «Карты на приборах» до 0\.20\.0$/],
+            keyMore: 'storeUpdate', press: 'storeUpdate', asked: R && [/^Обновить «Карты на приборах»\?$/, /Store поставит 0\.20\.0\. Карта на приборах и HUD на миг пропадёт, пока они перезапускаются\./,
+                /Если карта телефона не вернётся, нажмите «Вернуть карту на HUD»\./, /Только на стоянке, рычаг в P\./, /^Обновить$/, /^Отмена$/],
+            yes: true, sentYes: ['{"op":"install","id":"waze-on-cluster","rid":1}'], afterYes: R && [/^Спрашиваю Store…$/], nokeyAfter: 'storeUpdate' },
+        { state: 'store: an update, moving', o: { W: MW(), ps: MPS(), kmh: 30 }, store: { st: UST(WOCROW()) }, more: R && [/^Обновить «Карты на приборах» до 0\.20\.0$/, /^машина едет$/], nokeyMore: 'storeUpdate' },
+        { state: 'store: an update, the demo', o: { W: MW(), ps: MPS(), kmh: 0 }, pre: (w) => { w.woc.motion = Object.assign({}, w.woc.motion, { demo: () => true }); }, store: { st: UST(WOCROW()) },
+            more: R && [/^идёт демо$/], nokeyMore: 'storeUpdate' },
+        { state: 'store: an update, lever in D', o: { W: MW(), ps: MPS(), kmh: 0, lever: 'D' }, store: { st: UST(WOCROW()) }, more: R && [/^рычаг не в P$/], nokeyMore: 'storeUpdate' },
+        // the row blocked by the Store, or the head unit restarting: the button off, why in our words; the Store's own words behind «Подробнее»
+        { state: 'store: an update, the row blocked', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW({ blocked: 'held back by the test' })) },
+            more: R && [/^Store не даёт обновить: см\. «Подробнее»$/], nokeyMore: 'storeUpdate', raw: [/^held back by the test$/], rawView: R && [/^STORE$/, /^Почему Store не даёт обновить$/], rawNot: [/^Store$/] },
+        { state: 'store: an update, iDrive restarting', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW(), { rebooting: true }) }, more: R && [/^iDrive перезапускается$/], nokeyMore: 'storeUpdate' },
+        // the map on the cluster alone: the question names the button «Карта» would show then («Вернуть карту»)
+        { state: 'store: an update, the map on the cluster alone', o: { W: MW({ hud: 0, hud_why: 'off' }), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW()) }, keyMore: 'storeUpdate',
+            press: 'storeUpdate', asked: R && [/Если карта телефона не вернётся, нажмите «Вернуть карту»\./], askedNot: R && [/«Вернуть карту на HUD»/] },
+        { state: 'store: an update, the Store busy', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW(), { busy: { id: 'cluster-render', phase: 'download', progress: 1, total: 2 } }) },
+            more: R && [/^Store сейчас ставит другое$/], nokeyMore: 'storeUpdate' },
+        { state: 'store: queued', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW({ queued: true })), job: { phase: 'queued' } }, more: R && [/^Ждёт очереди в Store…$/], nokeyMore: 'storeUpdate' },
+        { state: 'store: downloading', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW(), { busy: { id: 'waze-on-cluster', phase: 'download', progress: 2000000, total: 5000000 } }),
+            job: { phase: 'running', busy: { phase: 'download', progress: 2000000, total: 5000000 } } }, more: R && [/^Загружаю… 40 %$/], nokeyMore: 'storeUpdate' },
+        { state: 'store: done, a restart to come', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW({ installed: '0.20.0', status: 'installed', pendingReboot: true })), job: { phase: 'done', reboot: true } },
+            more: R && [/^Обновлено до 0\.20\.0: заработает после перезапуска iDrive$/], nokeyMore: 'restore' },
+        // after the update the render restarted while the phone streamed: the map lost, «Вернуть карту на HUD» right there
+        { state: 'store: done, the map lost', o: { W: MW(LOST), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW({ installed: '0.20.0', status: 'installed' })), job: { phase: 'done' } },
+            map: R && [/^Вернуть карту на HUD$/], more: R && [/^Обновлено до 0\.20\.0$/, /^Вернуть карту на HUD$/], keyMore: 'restore' },
+        // the cluster's map lost (the HUD shows none): «Вернуть карту», in «Карта › Ещё» as in «Карта»
+        { state: 'store: done, the cluster map lost', o: { W: MW({ state: 'idle', reason: 'Stream lost: the decoder gave up', hud: 0, hud_why: 'off' }), ps: MPS(), kmh: 0 },
+            store: { st: UST(WOCROW({ installed: '0.20.0', status: 'installed' })), job: { phase: 'done' } }, map: R && [/^Вернуть карту$/], mapNot: R && [/^Вернуть карту на HUD$/],
+            more: R && [/^Обновлено до 0\.20\.0$/, /^Вернуть карту$/], moreNot: R && [/^Вернуть карту на HUD$/], keyMore: 'restore' },
+        { state: 'store: refused', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW()), job: { phase: 'failed', code: 'notListed', raw: 'waze-on-cluster is not in any source' } },
+            more: R && [/^«Карт на приборах» нет в источниках Store$/], raw: [/^waze-on-cluster is not in any source$/] },
+        { state: 'store: no answer', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW()), job: { phase: 'noAnswer', code: 'noAnswer' } }, more: R && [/^Store не ответил: посмотрите в Store$/] },
+        { state: 'store: failed, the row\'s error', o: { W: MW(), ps: MPS(), kmh: 0 }, store: { st: UST(WOCROW({ error: 'download: the test\'s source answered 404' })), job: { phase: 'failed', code: 'failed', raw: 'download: the test\'s source answered 404' } },
+            more: R && [/^не обновилось: см\. «Подробнее»$/], raw: [/^download: the test's source answered 404$/], rawView: R && [/^Ошибка Store$/], rawNot: [/^Store$/] },
+        // the logs (A2): the button parked only, what the service said, the address for a phone (Latin: an address)
+        { state: 'logs: parked', o: { W: MW(), ps: MPS(), kmh: 0 }, more: R && [/^Сохранить журналы карты$/, /Android Auto и свои настройки водителей — в «Картах на приборах»\./], keyMore: 'logsSave' },
+        { state: 'logs: moving', o: { W: MW(), ps: MPS(), kmh: 30 }, more: R && [/^Сохранить журналы карты$/, /^машина едет$/], nokeyMore: 'logsSave' },
+        { state: 'logs: saving', o: { W: MW(), ps: MPS(), kmh: 0 }, logs: { st: { saving: true, url: URL }, pressedAgo: 2000 }, more: R && [/^Сохраняю журналы…$/], nokeyMore: 'logsSave' },
+        { state: 'logs: saved, the address', o: { W: MW(), ps: MPS(), kmh: 0 }, logs: { st: { saved: 'woc-logs-20261219T120000Z.tar.gz', url: URL, n: 1, size: 812000 }, pressedAgo: 60000 },
+            more: [R ? /^Сохранено\. На телефоне в точке доступа машины откройте:$/ : /^Saved\. Open on a phone joined to the car's hotspot:$/, new RegExp('^' + URL.replace(/[.]/g, '\\.') + '$')], keyMore: 'logsSave' },
+        { state: 'logs: saved, no address', o: { W: MW(), ps: MPS(), kmh: 0 }, logs: { st: { saved: 'woc-logs-20261219T120000Z.tar.gz', url: null, n: 1 }, pressedAgo: 60000 },
+            more: R && [/Сохранено\. Адреса нет: включите точку доступа Wi-Fi машины и подключите к ней телефон/] },
+        { state: 'logs: no room', o: { W: MW(), ps: MPS(), kmh: 0 }, logs: { st: { error: 'no-space', url: URL }, pressedAgo: 30000 }, more: R && [/^Не сохранено: мало места$/], raw: [/^no-space$/] },
+        { state: 'logs: an older Maps on cluster', o: { W: MW(), ps: MPS(), kmh: 0 }, logs: { err: 'noLogs', pressedAgo: 30000 }, more: R && [/^Эти «Карты на приборах» не умеют сохранять журналы: обновите их$/] },
+        // the turn card on BMW's own view (A4): only while no theme holds the map, its three places, the car's view off
+        { state: 'turn card: in the theme', o: { W: MW({ turn_card: 'top' }), ps: MPS() }, nokeyMap: 'set:turnCard' },
+        { state: 'turn card: BMW\'s view', o: { W: MW({ hosted: 0, hud: 0, hud_why: 'off', turn_card: 'top' }), ps: MPS() }, map: R && [/^Карточка поворота$/, /^Вверху карты$/], keyMap: 'set:turnCard',
+            pick: 'set:turnCard', picked: 'pick:bottom', sentPick: ['ctl {"cmd":"turn_card","mode":"bottom"}'] },
+        { state: 'turn card: BMW\'s view, the car gives no turns', o: { W: MW({ hosted: 0, hud: 0, hud_why: 'off', turn_card: 'bottom', turn_card_blocked: 'off' }), ps: MPS() },
+            map: R && [/^Внизу карты$/, /^Карточка будет пустой: на приборах не выбран вид с навигацией$/] },
+        // OWN-5 (0.36.0): an older render (no turn_card) where the card would be: the row dim, «после обновления», no press
+        { state: 'turn card: an older render', o: { W: MW({ hosted: 0, hud: 0, hud_why: 'off' }), ps: MPS() }, map: R ? [/^Карточка поворота$/, /^после обновления$/] : [/^Turn card$/, /^after the update$/],
+            nokeyMap: 'set:turnCard', dimMap: R ? 'после обновления' : 'after the update' },
+        { state: 'turn card: an older render, in the theme', o: { W: MW({ hud: 0, hud_why: 'off' }), ps: MPS() }, mapNot: [/^Карточка поворота$/, /^Turn card$/], nokeyMap: 'set:turnCard' },
+        // «Подробнее» with nothing to say
+        { state: 'details: nothing', o: { W: MW(), ps: MPS() }, store: { st: UST(WOCROW({ installed: '0.20.0', status: 'installed' })) }, rawView: R && [/^ничего не сообщают$/], rawNone: true },
+    ];
+    const FAILING = ['views', 'size', 'glyph', 'latin', 'cut', 'target', 'main', 'back', 'cyrillic', 'chips', 'literal', 'words'];
+    const found = () => Array.from(issues.values()).filter((x) => FAILING.indexOf(x.check) >= 0).length;
+    const before = found();
+    let drawn = 0, sentEarly = 0;
+    for (const st of S) {
+        const w = await makeWorld({ name: lang + ' map B4 ' + st.state, lang, values: { c_mapInTheme: true, c_hudLayout: 'track', c_byMode: false } });
+        const where = lang + ' map B4 [' + st.state + ']';
+        const want = (s, list, at) => (list || []).forEach((re) => { if (!s.has(re)) issue('words', where + at, 'no ' + re + ' (' + clip(s.all.join(' / '), 300) + ')'); });
+        const none = (s, list, at) => (list || []).forEach((re) => { if (s.has(re)) issue('words', where + at, re + ' should not be there (' + clip(s.all.join(' / '), 300) + ')'); });
+        try {
+            mapState(w, st.o);
+            if (st.pre) st.pre(w);
+            if (st.store) storeState(w, st.store);
+            if (st.logs) logsState(w, st.logs);
+            await clock.tick(200);
+            let s = await open(w, 'map');
+            drawn++;
+            checkFrame(s, { view: 'map', state: 'B4 ' + st.state });
+            want(s, st.map, '');
+            none(s, st.mapNot, '');
+            if (st.keyMap && s.keys.indexOf(st.keyMap) < 0) issue('words', where, 'no target ' + st.keyMap + ' (' + s.keys.join(' ') + ')');
+            if (st.nokeyMap && s.keys.indexOf(st.nokeyMap) >= 0) issue('words', where, 'a target ' + st.nokeyMap + ' (it should not be there)');
+            if (st.dimMap) { const t = textOf(s, st.dimMap); if (!t || String(t.color).toLowerCase() !== String(require(path.join(SHARED, 'page_style.js')).C.dim).toLowerCase()) issue('words', where, '«' + st.dimMap + '» not dim (' + (t ? t.color : 'not drawn') + ')'); }
+            if (st.pick) {
+                const n = w.mapSent.length;
+                s = await pressKey(w, s, st.pick);
+                checkFrame(s, { view: 'map', state: 'B4 ' + st.state + ' (list)' });
+                if (w.mapSent.length !== n) { sentEarly++; issue('words', where, 'sent on opening the list: ' + w.mapSent.slice(n).join(' | ')); }
+                s = await pressKey(w, s, st.picked);
+                const got = w.mapSent.slice(n);
+                if (JSON.stringify(got) !== JSON.stringify(st.sentPick)) issue('words', where, 'sent ' + JSON.stringify(got) + ', not ' + JSON.stringify(st.sentPick));
+            }
+            s = await open(w, 'mapMore');
+            checkFrame(s, { view: 'mapMore', state: 'B4 ' + st.state });
+            want(s, st.more, ' more');
+            none(s, st.moreNot, ' more');
+            if (st.keyMore && s.keys.indexOf(st.keyMore) < 0) issue('words', where + ' more', 'no target ' + st.keyMore + ' (' + s.keys.join(' ') + ')');
+            if (st.nokeyMore && s.keys.indexOf(st.nokeyMore) >= 0) issue('words', where + ' more', 'a target ' + st.nokeyMore + ' (it should not take a press here)');
+            if (s.targets.length > 30) issue('target', where + ' more', s.targets.length + ' targets');
+            if (st.press) {
+                const n = (w.storeSent || []).length;
+                s = await pressKey(w, s, st.press);
+                checkFrame(s, { view: 'mapMore', state: 'B4 ' + st.state + ' (asked)' });
+                want(s, st.asked, ' asked');
+                none(s, st.askedNot, ' asked');
+                if ((w.storeSent || []).length !== n) { sentEarly++; issue('words', where + ' asked', 'sent before the answer: ' + w.storeSent.slice(n).join(' | ')); }
+                if (st.yes) {
+                    s = await pressKey(w, s, 'confirm:yes');
+                    checkFrame(s, { view: 'mapMore', state: 'B4 ' + st.state + ' (yes)' });
+                    const got = (w.storeSent || []).slice(n);
+                    if (JSON.stringify(got) !== JSON.stringify(st.sentYes)) issue('words', where + ' yes', 'sent ' + JSON.stringify(got) + ', not ' + JSON.stringify(st.sentYes));
+                    want(s, st.afterYes, ' yes');
+                    if (st.nokeyAfter && s.keys.indexOf(st.nokeyAfter) >= 0) issue('words', where + ' yes', 'a target ' + st.nokeyAfter + ' right after «Да» (one press, one line)');
+                }
+            }
+            if (!st.press) {
+                s = await open(w, 'mapRaw');
+                checkFrame(s, { view: 'mapRaw', state: 'B4 ' + st.state });
+                const raw = (w.page._mapRaw || []).slice();
+                (st.raw || []).forEach((re) => { if (!raw.some((x) => re.test(x))) issue('words', where + ' details', 'no ' + re + ' (' + clip(raw.join(' | '), 300) + ')'); });
+                want(s, st.rawView, ' details');
+                none(s, st.rawNot, ' details');
+                if (st.rawNone && raw.length) issue('words', where + ' details', 'reasons where none came: ' + clip(raw.join(' | '), 200));
+            }
+        } catch (e) { issue('views', where, e.message.split('\n')[0]); }
+        dispose(w);
+    }
+    ok(drawn === S.length, lang + ' 0.36 B4 «Карта»: the update, the logs, the turn card and «Подробнее» drawn in ' + drawn + ' of ' + S.length + ' states', String(drawn));
+    ok(!sentEarly, lang + ' 0.36 B4 «Карта»: nothing sent before «Да» or before a choice in the list', String(sentEarly));
+    ok(found() === before, lang + ' 0.36 B4 «Карта»: every state\'s words where they belong, nothing cut, Latin or out of place', (found() - before) + ' new findings, listed with the checks below');
+    if (lang !== 'ru') return;
+    // the developer's rows (page_dev.js devOn()): CarPlay's Wi-Fi, «Обновить состояние», the copy's frames a second
+    const devCase = async (on) => {
+        const w = await makeWorld({ name: 'map B4 dev ' + on, lang, values: { c_mapInTheme: true, c_hudLayout: 'track', c_byMode: false } });
+        try {
+            mapState(w, { W: MW(MIRROR()), ps: MPS(), kmh: 0 });
+            await clock.tick(200);
+            let s = await open(w, 'map');
+            s = await pressKey(w, s, 'tab:copy');
+            const fps = s.keys.filter((k) => /^fps:/.test(k)).length;
+            s = await open(w, 'mapMore');
+            checkFrame(s, { view: 'mapMore', state: 'B4 developer ' + on });
+            return { fps, status: s.keys.indexOf('status') >= 0, wifi: s.has(/^Wi-Fi CarPlay: 5 ГГц$/), refresh: s.has(/^Обновить состояние$/) };
+        } finally { dispose(w); }
+    };
+    // a page_map.js that did not load: the main screen's card says what the map does, with no switch of its own (0.36:
+    // «Карта в теме» is «Карта»'s alone) and no place to press
+    {
+        const k = require.resolve(path.join(SHARED, 'page_map.js'));
+        const was = require.cache[k] && require.cache[k].exports;
+        if (require.cache[k]) require.cache[k].exports = {};
+        let s = null, w = null;
+        try {
+            w = await makeWorld({ name: 'map B4 no page_map', lang, values: { c_mapInTheme: true } });
+            s = await frame(w);
+        } finally { if (require.cache[k]) require.cache[k].exports = was; }
+        const texts = s ? s.all : [];
+        ok(!!s && !w.page.mapPage && texts.indexOf('Карта') >= 0 && texts.indexOf('Карта в теме') < 0 && s.keys.indexOf('map') < 0,
+            '0.36 B4: page_map.js that did not load: the main screen\'s card «Карта» with the map\'s line, no switch, no place to press', s ? clip(s.keys.join(' ') + ' | ' + texts.join(' / '), 300) : 'no frame');
+        if (w) dispose(w);
+    }
+    const off = await devCase(false), on = await withDev(true, () => devCase(true));
+    ok(!off.fps && !off.status && !off.wifi && !off.refresh && on.fps === 3 && on.status && on.wifi && on.refresh,
+        '0.36 B4 «Карта»: the copy\'s frames a second, CarPlay\'s Wi-Fi and «Обновить состояние» only in the developer mode', JSON.stringify({ off, on }));
+    // D8: «Карта»'s live values in one colour: the list rows page_map.js draws (Show on, the theme's window, the turn card,
+    // the HUD map, the crop) and the HUD size as the row that names no colour («Карта ночью»). Then the rows again with
+    // a value colour of the page's own put into page.js pickRow (as B5's C.value): they follow it, none keeps a colour of
+    // page_map.js's. The HUD size names stepRow's colour itself (page_style.js has none for values yet): the first run
+    // keeps it in line with the rest
+    const Sty = require(path.join(SHARED, 'page_style.js'));
+    const values = (s) => s.texts.filter((t) => !t.frame && t.font === 'bold' && (t.align === 'right' || (t.align === 'center' && /%/.test(t.s))))
+        .map((t) => [t.s, String(t.color).toLowerCase(), t.align === 'right' ? 'row' : 'size']);
+    const valueCase = async (o, tab, own) => {
+        // own: page.js pickRow's value colour when it is given none (B5's C.value): page_style.js's C and the page's pickRow
+        const w = await makeWorld({ name: 'map B4 values ' + (own || 'plain'), lang, values: { c_mapInTheme: true, c_hudLayout: 'track', c_byMode: false, c_mapNight: 80 } });
+        const was = Sty.C.value, pr = w.page.pickRow;
+        try {
+            if (own) {
+                Sty.C.value = own;
+                w.page.pickRow = function (cv, x, y, wd, text, value, run, key, h, op) { return pr.call(this, cv, x, y, wd, text, value, run, key, h, Object.assign({}, op, { color: (op && op.color) || Sty.C.value })); };
+            }
+            mapState(w, o);
+            await clock.tick(200);
+            let s = await open(w, 'map');
+            if (tab) s = await pressKey(w, s, tab);
+            checkFrame(s, { view: 'map', state: 'B4 values' + (tab ? ' ' + tab : '') });
+            return values(s);
+        } finally { if (was === undefined) delete Sty.C.value; else Sty.C.value = was; w.page.pickRow = pr; dispose(w); }
+    };
+    const VALUES = [
+        [{ W: MW({ hosted: 0, hud_map_when: 'always', turn_card: 'top' }), ps: MPS(), kmh: 0 }, null, [/^Вверху карты$/, /^80 %$/, /^Всегда$/, /^стандартный \(57 %\)$/]],
+        [{ W: MW(MIRROR()), ps: MPS(), kmh: 0 }, 'tab:copy', [/^Копия CarPlay$/, /^Только карта \(авто\)$/]],
+    ];
+    for (const own of [null, '#fefefe']) {
+        const got = [];
+        for (const c of VALUES) got.push.apply(got, await valueCase(c[0], c[1], own));
+        const miss = VALUES.reduce((m, c) => m.concat(c[2].filter((re) => !got.some((g) => re.test(g[0])))), []).map(String);
+        const cols = Array.from(new Set(got.filter((g) => !own || g[2] === 'row').map((g) => g[1])));
+        ok(!miss.length && cols.length === 1 && (!own || cols[0] === own),
+            '0.36 B4 «Карта» (D8): ' + (own ? 'the list rows\' values in the colour page.js pickRow gives (' + own + ' put in): Show on, the turn card, the HUD map, the theme\'s window, the crop as «Карта ночью»'
+                : 'the live values in one colour: Show on, the turn card, the HUD map and its size, the theme\'s window, the crop as «Карта ночью»'), JSON.stringify({ miss, got }));
+    }
+    // and grey while the row takes no press (the render's socket not ours): Show on, the turn card, the HUD map, the HUD size
+    {
+        const got = await valueCase({ W: MW({ hosted: 0, hud_map_when: 'always', turn_card: 'top' }), ps: MPS(), kmh: 0, owner: false }, null, null);
+        const OFF = [/^Приборке и HUD$/, /^Вверху карты$/, /^Всегда$/, /^стандартный \(57 %\)$/];
+        const bad = OFF.filter((re) => { const g = got.find((x) => re.test(x[0])); return !g || g[1] !== String(Sty.C.dim).toLowerCase(); }).map(String);
+        ok(!bad.length, '0.36 B4 «Карта» (D8): the values of rows that take no press (the render\'s socket not ours) in grey: Show on, the turn card, the HUD map and its size', JSON.stringify({ bad, got }));
+    }
+}
+
+/* ---------------- 0.36 look (B5: shared/page_style.js, the kit's focus ring) ---------------- */
+/** A frame's flat fills, outlines and gradient cards at exactly rect g (x, y, w, h), read off its recording. */
+function opsAt(s, g) {
+    const u = s.words, f = new Float32Array(u.buffer, u.byteOffset, u.length), out = [];
+    const at = (j) => f[j + 1] === Math.fround(g.x) && f[j + 2] === Math.fround(g.y) && f[j + 3] === Math.fround(g.w) && f[j + 4] === Math.fround(g.h);
+    for (let j = 0; j + 8 <= u.length; j++) {
+        if (u[j] === rec.OP.RRECT && at(j)) out.push({ op: 'fill', r: f[j + 5], col: u[j + 6] });
+        else if (u[j] === rec.OP.RSTROKE && at(j)) out.push({ op: 'stroke', r: f[j + 5], width: f[j + 6], col: u[j + 7] });
+        else if (u[j] === rec.OP.CARD && at(j)) out.push({ op: 'card' });
+    }
+    return out;
+}
+/** Where a frame draws a gradient card (the kit canvas's card(): the old glass): [x, y, w, h] each, its ops walked in order. */
+function gradientCards(words) {
+    const out = [];
+    const spy = new Proxy({ card: (x, y, w, h) => { out.push([x, y, w, h].map(Math.round)); } }, { get: (o, k) => o[k] || (() => 0) });
+    rec.play(words, spy);
+    return out;
+}
+async function lookChecks() {
+    const T = 'LK 0.36 look';
+    const S = require(path.join(SHARED, 'page_style.js'));
+    const J = JSON.stringify, C = S.C, P = (c) => rec.pack(c);
+    const sub = async (name, fn) => { try { await fn(T + ': ' + name); } catch (e) { fail(T + ': ' + name, String(e && e.message || e).split('\n')[0]); } };
+    // LK1 More's tiles: flat cards with a hairline, no gradient (the website's matte look), both languages
+    for (const lang of ['ru', 'en']) {
+        await sub(lang + ': More\'s 12 tiles are flat cards (C.card) with a 1 px hairline (C.border), no gradient card', async (name) => {
+            const w = await makeWorld({ name: T + ' more ' + lang, lang, hud: '480x240' });
+            const s = await open(w, 'more');
+            const tiles = s.targets.filter((g) => /^tile:/.test(g.key));
+            const bad = tiles.filter((g) => {
+                const o = opsAt(s, g);
+                return !o.some((x) => x.op === 'fill' && x.r === 16 && x.col === P(C.card)) || !o.some((x) => x.op === 'stroke' && x.width === 1 && x.col === P(C.border)) || o.some((x) => x.op === 'card');
+            });
+            ok(tiles.length === 12 && !bad.length, name, tiles.length + ' tiles; not flat: ' + bad.map((g) => g.key + ' ' + J(opsAt(s, g))).join('; '));
+        });
+    }
+    // LK2 «Стереть всё»: page_style.danger(), a red outline and red words; with nothing to erase grey and no place
+    await sub('«Стереть всё» in «Самописец»: a 2 px red outline over a faint red, its words red; nothing to erase: grey words, no red, no place', async (name) => {
+        const mk = (n, set) => makeWorld({ name: T + ' ' + n, lang: 'ru', values: { recOn: true }, rec: set });
+        const s = await open(await mk('wipe'), 'p11'), i = s.keys.indexOf('rec:wipe'), g = s.targets[i];
+        const o = g ? opsAt(s, g) : [], words = i >= 0 ? s.inTarget[i] : [];
+        const red = !!g && o.some((x) => x.op === 'stroke' && x.width === 2 && x.col === P(C.red)) && o.some((x) => x.op === 'fill' && x.col === P(S.alpha(C.red, 0.08))) && !o.some((x) => x.col === P(C.blue));
+        const said = words.length === 1 && words[0].s === 'Стереть всё' && words[0].color === C.red && words[0].font === 'bold';
+        const s2 = await open(await mk('wipe empty', (v) => { Object.assign(v.store, { bytes: 0, trips: 0, segs: 0, unsentSegs: 0, unsentBytes: 0 }); }), 'p11');
+        const t2 = s2.texts.find((t) => t.s === 'Стереть всё');
+        const u = s2.words, f = new Float32Array(u.buffer, u.byteOffset, u.length);
+        let redStroke = 0;
+        for (let j = 0; j + 8 <= u.length; j++) if (u[j] === rec.OP.RSTROKE && u[j + 7] === P(C.red) && f[j + 6] === 2) redStroke++;
+        const grey = s2.keys.indexOf('rec:wipe') < 0 && !!t2 && t2.color === '#ffffff40' && redStroke === 0;
+        ok(red && said && grey, name, J({ red, said, words: words.map((t) => [t.s, t.color, t.font]), ops: o, grey, empty: t2 && t2.color, redStroke }));
+    });
+    // LK3 the segmented control on the real page (its tx() measures and counts what it cuts): what B2 puts in for the
+    // display chips of «Датчики в темах»; both languages, as engChips() names the displays
+    for (const lang of ['ru', 'en']) {
+        await sub(lang + ': page_style.seg() on the page: a 52 px place per display, side by side in one track, the words inside their part, the chosen one white, nothing cut', async (name) => {
+            const w = await makeWorld({ name: T + ' seg ' + lang, lang, hud: '480x240' });
+            await frame(w);
+            const page = w.page, L = PAGE_TEXT.L, cv = page.ctx.canvas(1600, 520);
+            const run = () => {};
+            const items = [{ text: L('Cluster'), on: false, run, key: 'eng:cluster' }, { text: L('HUD'), on: true, run, key: 'eng:hud' }];
+            page.cuts = 0; page.cutList = [];
+            const end = S.seg(page, cv, S.X, 56, items);
+            const s = snapshot(w, cv), tg = s.targets;
+            const inside = s.texts.filter((t) => !t.frame).every((t) => { const b = box(t), g = tg[t.target]; return !!g && b.x >= g.x && b.x + b.w <= g.x + g.w; });
+            const lit = (k) => { const i = s.keys.indexOf(k); return i >= 0 && s.inTarget[i].length === 1 ? s.inTarget[i][0].color : null; };
+            const fine = tg.length === 2 && tg.every((g) => g.h === 52 && g.y === 56 && g.r === 26) && tg[0].x === S.X && tg[1].x === tg[0].x + tg[0].w &&
+                end === tg[1].x + tg[1].w + 10 && inside && lit('eng:hud') === '#ffffff' && lit('eng:cluster') === C.off && page.cuts === 0 &&
+                s.all.join('|') === items.map((x) => x.text).join('|');
+            ok(fine, name, J({ targets: tg.map((g) => [g.key, g.x, g.y, g.w, g.h, g.r]), end, inside, cuts: page.cuts, words: s.texts.map((t) => [t.s, t.color]) }));
+        });
+    }
+    // LK4 the kit's chrome: the page gives it the white focus ring (kit/runtime/display.js draws t.focus)
+    await sub('the kit\'s chrome theme (M Tricolour, after page.js) has the white focus ring and keeps the page\'s blue for a chosen tab', async (name) => {
+        await makeWorld({ name: T + ' theme', lang: 'ru', hud: '480x240' });
+        const t = themes.theme('m_tricolour');
+        ok(t.focus === '#ffffff' && t.sel === C.blue && t.bg === C.bg, name, J({ focus: t.focus, sel: t.sel, bg: t.bg }));
+    });
+    // LK5 the matte look in every view: no gradient card left (the readouts' sensor panel, the badge's picture, the HUD
+    // position's frame and its move pad were the last), on both HUDs; since INT also the lists and questions over a view
+    // (page.js drawPicker / drawConfirm: page_style.panel)
+    for (const hud of ['480x240', '800x480']) {
+        await sub('ru ' + hud + ': no view, list or question draws a gradient card (the old glass), every card is page_style\'s flat one', async (name) => {
+            const w = await makeWorld({ name: T + ' flat ' + hud, lang: 'ru', hud });
+            const views = VIEWS.filter((v) => !v.dev), bad = [];
+            for (const v of views) {
+                const g = gradientCards((await open(w, v.name)).words);
+                if (g.length) bad.push(v.name + ' ' + J(g));
+            }
+            ok(views.length >= 20 && !bad.length, name, views.length + ' views; gradient cards in ' + (bad.join('; ') || 'none'));
+        });
+    }
+}
+
 async function main() {
     const t0 = REAL.hrtime();
-    const files = ['page.js', 'page_text.js', 'page_views.js', 'page_checks.js', 'page_status.js', 'pick_sheet.js', 'hud_probe.js', 'page_recorder.js'];
+    const files = ['page.js', 'page_text.js', 'page_views.js', 'page_status.js', 'pick_sheet.js', 'page_recorder.js', 'page_about.js', 'page_dev.js'];
     info('shared/', files.map((f) => f + (fs.existsSync(path.join(SHARED, f)) ? '' : ' (missing)')).join(', '));
     if (!ENGINES || !SHARED_KEYS) { fail('apps/cat_clusters/main.js', 'ENGINES / SHARED not readable'); return finish(t0); }
     const PT = PAGE_TEXT = optional('page_text.js');
@@ -4589,12 +4901,6 @@ async function main() {
     try { await migration(); } catch (e) { fail('check 11', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await calibrationKeys(); } catch (e) { fail('calibration', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await languageSwitch(); } catch (e) { fail('the page language', e.stack.split('\n').slice(0, 3).join(' | ')); }
-    try { await probePanel(); } catch (e) { fail('probe panel', e.stack.split('\n').slice(0, 3).join(' | ')); }
-    try { await probeScenes(); } catch (e) { fail('probe run to the end', e.stack.split('\n').slice(0, 3).join(' | ')); }
-    try { await probeHeld(); } catch (e) { fail('probe step not shown', e.stack.split('\n').slice(0, 3).join(' | ')); }
-    try { probePicture(); } catch (e) { fail('probe picture', e.stack.split('\n').slice(0, 3).join(' | ')); }
-    try { await mirrorButton(); } catch (e) { fail('mirror test', e.stack.split('\n').slice(0, 3).join(' | ')); }
-    try { await noRemind(); } catch (e) { fail('Не напоминать', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await demoButtons(); } catch (e) { fail('Демо', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await recorderPage(); } catch (e) { fail('Самописец', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await recorderDocs(); } catch (e) { fail('Самописец docs', e.stack.split('\n').slice(0, 3).join(' | ')); }
@@ -4603,17 +4909,32 @@ async function main() {
     for (const lang of ['ru', 'en']) {
         try { await mapViews(lang); } catch (e) { fail('0.32 «Карта» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
     }
+    for (const lang of ['ru', 'en']) {
+        try { await mapB4(lang); } catch (e) { fail('0.36 B4 «Карта» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    }
     try { await sigDetails(); } catch (e) { fail('0.31.0 developer details', e.stack.split('\n').slice(0, 3).join(' | ')); }
-    try { await btViews(); } catch (e) { fail('0.35 Bluetooth', e.stack.split('\n').slice(0, 3).join(' | ')); }
     for (const lang of ['ru', 'en']) {
         try { await camsViews(lang); } catch (e) { fail('0.33.0 «Камеры» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
     }
     try { await gBallViews(); } catch (e) { fail('0.34.0 G-ball', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await sportIndViews(); } catch (e) { fail('0.36.0 SPORT INDIVIDUAL', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await packageLists(); } catch (e) { fail('0.36.0 the package\'s lists', e.stack.split('\n').slice(0, 3).join(' | ')); }
     for (const lang of ['ru', 'en']) {
         try { await smartHudViews(lang); } catch (e) { fail('0.34.0 «Карта на HUD» and Auto ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
     }
     try { await settingsRestored(); } catch (e) { fail('I2 settings restored', e.stack.split('\n').slice(0, 3).join(' | ')); }
     try { await newsChecks(); } catch (e) { fail('0.34 «Что нового»', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    // 0.36 B1
+    for (const lang of ['ru', 'en']) {
+        try { await aboutViews(lang); } catch (e) { fail('0.36 «О приложении» ' + lang, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    }
+    try { await devDoor(); } catch (e) { fail('0.36 developer mode', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await calParked(); } catch (e) { fail('0.36 calibration only parked', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await devDump(); } catch (e) { fail('0.36 «Записать в журнал»', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await checksGone(); } catch (e) { fail('0.36 checks gone', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await checksWords(); } catch (e) { fail('0.36 the words that pointed to «Проверки»', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await serverTileTone(); } catch (e) { fail('0.36 More › «Сервер» tile', e.stack.split('\n').slice(0, 3).join(' | ')); }
+    try { await lookChecks(); } catch (e) { fail('0.36 look', e.stack.split('\n').slice(0, 3).join(' | ')); }
     return finish(t0);
 }
 
@@ -4627,7 +4948,7 @@ function finish(t0) {
     }
     const n = seenViews.size;
     report('views', 'every view opens (by the spec\'s Russian words; the English run by the same keys)', n + ' views and states');
-    report('size', 'check 1: no text under 20 px (18 on the developer details and the mirror lines)', counts.texts + ' texts');
+    report('size', 'check 1: no text under 20 px (18 on «Разработчик»)', counts.texts + ' texts');
     report('glyph', 'check 2: every character is in its atlas (no "?")');
     report('latin', 'check 3: Russian page: no Latin but the allowed names');
     report('cut', 'check 4: nothing cut or past its button');
@@ -4657,11 +4978,256 @@ function finish(t0) {
         });
         info('pictures', names.size + ' in ' + PNG_DIR);
     }
+    // PK5 (PKG-4): the release's CHANGELOG entry gives this suite's count as it is (this check counted, and the checks
+    // only python3 runs: Node 8's skips); when the newest Cat Clusters entry is this version, a whole run, nothing failed
+    if (SHARED_ARG < 0 && !failed) {
+        let cl = '';
+        try { cl = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8'); } catch (e) { cl = ''; }
+        const at = cl.search(/^- \*\*Cat Clusters \d+\.\d+\.\d+:/m), head = at >= 0 ? cl.slice(at, at + 60).match(/Cat Clusters (\d+\.\d+\.\d+):/) : null;
+        if (head && head[1] === APP_JSON.version) {
+            const next = cl.slice(at + 2).search(/^- \*\*/m), entry = cl.slice(at, next >= 0 ? at + 2 + next : cl.length), m = entry.match(/page_check (\d+)/);
+            const want = passed + skipped + 1;
+            ok(!!m && Number(m[1]) === want, 'PK5 (PKG-4): CHANGELOG.md\'s ' + head[1] + ' entry says page_check ' + want + ' (this run\'s count, Node 8\'s skips included)', m ? m[0] : 'no page_check count');
+        } else info('PK5 CHANGELOG count', 'the newest Cat Clusters entry is not ' + APP_JSON.version + ': not looked at');
+    }
     const dt = REAL.hrtime(t0);
     console.log('\n' + passed + ' ok, ' + failed + ' failed, ' + skipped + ' skipped (' + (dt[0] + dt[1] / 1e9).toFixed(1) + ' s)');
     process.exit(failed ? 1 : 0);
 }
 
+/* ---------------- 0.36.0: «Темы по режимам» › SPORT INDIVIDUAL (the cluster's c_inSportInd); c_gBall's "reset" ---------------- */
+
+/** «Темы по режимам»'s mode cells, in order (the setting each one picks). */
+function modeCells(s) { return s.keys.filter((k) => /^mode:/.test(k)).map((k) => k.slice(5)); }
+/** The cell «сейчас» is drawn in (its setting), or null. */
+function nowCell(s) {
+    const t = s.texts.find((x) => !x.frame && /^(сейчас|now)$/.test(x.s));
+    if (!t) return null;
+    const b = box(t), i = s.targets.findIndex((g, j) => /^mode:/.test(s.keys[j]) && b.x >= g.x && b.x + b.w <= g.x + g.w && b.y >= g.y && b.y + b.h <= g.y + g.h);
+    return i >= 0 ? s.keys[i].slice(5) : null;
+}
+async function sportIndViews() {
+    const T = '0.36.0 SPORT INDIVIDUAL';
+    // SI1 app.json, main.js, the kit's catalog
+    const set = APP_JSON.settings, at = set.findIndex((x) => x.key === 'c_inSportInd');
+    // its options only «Как в SPORT»: the themes are SPORT's (page.js looks()); every option is a string in each of the 33
+    // RHMI locale files, and past 30 720 bytes a file the package's gzip no longer finds the copy before it (+290 KiB)
+    const want = { key: 'c_inSportInd', label: 'Cluster: In Sport Individual', type: 'choice', default: 'same', hidden: true, options: [['same', 'Same as SPORT']] };
+    i18n.forceLanguage('ru');
+    const cat = [['Cluster: In Sport Individual', 'Приборы: в режиме SPORT INDIVIDUAL'], ['Same as SPORT', 'Как в SPORT']].filter((x) => i18n.t(x[0]) !== x[1]);
+    i18n.forceLanguage('en');
+    ok(at > 0 && JSON.stringify(set[at]) === JSON.stringify(want) && set[at - 1].key === 'c_inElectric' && ENGINES.cluster.own.indexOf('inSportInd') >= 0 &&
+        ENGINES.hud.own.indexOf('inSportInd') < 0 && SHARED_KEYS.indexOf('inSportInd') < 0 && !cat.length,
+        T + ' SI1: app.json c_inSportInd (hidden, «Как в SPORT» by default and its only option: the themes are SPORT\'s) after c_inElectric; the cluster\'s own in main.js; the kit\'s catalog in Russian',
+        JSON.stringify([at, set[at], cat]));
+    // SI2 the car says SPORT INDIVIDUAL: the cell after SPORT, «Как в SPORT», «сейчас» on it (OWN-2: not on SPORT, whose
+    // theme it shows: the arrows give it a theme of its own); it stays
+    let w = await makeWorld({ name: T + ' said', lang: 'ru' });
+    await clock.tick(1100);
+    let s = await open(w, 'p1');
+    const before = modeCells(s);
+    const c = eng(w, 'cluster');
+    c._driveMode('sport', 'individual', 'SPORT_INDIVIDUAL');
+    s = await frame(w);
+    checkFrame(s, { view: 'p1', state: 'SPORT INDIVIDUAL said' });
+    const said = modeCells(s), lab = s.keys.indexOf('mode:inSportInd') >= 0 ? s.label(s.keys.indexOf('mode:inSportInd')) : '', now2 = nowCell(s);
+    c._driveMode('comfort', null, 'COMFORT');
+    s = await frame(w);
+    const after = modeCells(s), now2b = nowCell(s);
+    ok(JSON.stringify(before) === JSON.stringify(['inComfort', 'inSport', 'inEco']) && JSON.stringify(said) === JSON.stringify(['inComfort', 'inSport', 'inSportInd', 'inEco']) &&
+        /SPORT INDIVIDUAL/.test(lab) && /Как в SPORT/.test(lab) && now2 === 'inSportInd' && JSON.stringify(after) === JSON.stringify(said) && now2b === 'inComfort',
+        T + ' SI2: no SPORT INDIVIDUAL cell before the car says it; then after SPORT, «Как в SPORT», «сейчас» on it (OWN-2); COMFORT later: the cell stays',
+        JSON.stringify([before, said, lab, now2, after, now2b]));
+    // SI3 its gallery: «Как в SPORT», «Штатный BMW», then the themes; a pick writes c_inSportInd alone; the engine shows it
+    // in SPORT INDIVIDUAL at once, SPORT keeps Track; «Как в SPORT» back: Track again
+    c._driveMode('sport', 'individual', 'SPORT_INDIVIDUAL');
+    s = await frame(w);
+    s = await pressKey(w, s, 'mode:inSportInd');
+    checkFrame(s, { view: 'gallery_mode', state: 'SPORT INDIVIDUAL' });
+    const looks = s.keys.filter((k) => /^look:/.test(k)), sameLab = s.keys.indexOf('look:same') >= 0 ? s.label(s.keys.indexOf('look:same')) : '', title = s.has(/ТЕМА ПРИБОРОВ — ДЛЯ РЕЖИМА SPORT INDIVIDUAL/);
+    let vals = Object.assign({}, w.store.values);
+    s = await pressKey(w, s, 'look:cruise');
+    await flush();
+    const diff = storeDiff(vals, w.store.values), shownInd = c.activeName, chosenSport = c._chosenName({ mode: 'sport', variant: null, phev: null });
+    s = await open(w, 'p1');
+    const now3 = nowCell(s), lab3 = s.label(s.keys.indexOf('mode:inSportInd'));
+    const m = await goMain(w), mainLine = m.has(/для режима SPORT INDIVIDUAL/);
+    ok(looks[0] === 'look:same' && looks[1] === 'look:off' && looks.length === 15 && /Как в SPORT/.test(sameLab) && title && diff.join() === 'c_inSportInd' &&
+        w.store.get('c_inSportInd') === 'cruise' && shownInd === 'cruise' && chosenSport === 'track' && now3 === 'inSportInd' && /Cruise/.test(lab3) && mainLine,
+        T + ' SI3: its gallery «Как в SPORT», «Штатный BMW», the themes; Cruise writes c_inSportInd alone, shows at once in SPORT INDIVIDUAL (SPORT keeps Track), «сейчас» on its cell, the main card «для режима SPORT INDIVIDUAL»',
+        JSON.stringify([looks.slice(0, 3), sameLab, title, diff, shownInd, chosenSport, now3, lab3, mainLine]));
+    c._driveMode('sport', 'plus', 'SPORT_EXPERT');
+    await flush();
+    const plusShows = c.activeName;
+    w.store.set('c_inSportInd', 'same');
+    c._driveMode('sport', 'individual', 'SPORT_INDIVIDUAL');
+    await flush();
+    ok(plusShows === 'track' && c.activeName === 'track', T + ' SI3: SPORT PLUS shows SPORT\'s Track; SPORT INDIVIDUAL back to «Как в SPORT»: Track', JSON.stringify([plusShows, c.activeName]));
+    dispose(w);
+    // SI4 a theme of its own before the car has said it (a setting kept from an earlier start): the cell shows, «сейчас» stays
+    // where the mode is; never on the HUD (no such setting there), whatever the HUD engine hears
+    w = await makeWorld({ name: T + ' kept', lang: 'en', values: { c_inSportInd: 'm', h_byMode: true } });
+    await clock.tick(1100);
+    s = await open(w, 'p1');
+    const kept = modeCells(s), keptLab = s.label(s.keys.indexOf('mode:inSportInd'));
+    eng(w, 'hud')._driveMode('sport', 'individual', 3);
+    s = await pressKey(w, s, 'eng:hud');
+    const hudCells = modeCells(s);
+    ok(JSON.stringify(kept) === JSON.stringify(['inComfort', 'inSport', 'inSportInd', 'inEco']) && /SPORT INDIVIDUAL/.test(keptLab) && /M\b/.test(keptLab) &&
+        JSON.stringify(hudCells) === JSON.stringify(['inComfort', 'inSport', 'inEco']),
+        T + ' SI4: its own theme kept from before: the cell shows before the car says the mode; the HUD never has it', JSON.stringify([kept, keptLab, hudCells]));
+    dispose(w);
+    // SI6 (OWN-2) in SPORT INDIVIDUAL with «Как в SPORT» (Track in SPORT): the main card says «для режима SPORT INDIVIDUAL»
+    // before any change; its › writes c_inSportInd alone, the theme after SPORT's, shown at once; SPORT and SPORT+ keep
+    // Track (and the ball); «сейчас» on SPORT INDIVIDUAL's cell; the gallery from the main screen is for SPORT INDIVIDUAL
+    w = await makeWorld({ name: T + ' arrows', lang: 'ru', values: { c_byMode: true, c_inSport: 'track' } });
+    await clock.tick(1100);
+    const c6 = eng(w, 'cluster');
+    c6._driveMode('sport', 'individual', 'SPORT_INDIVIDUAL');
+    await flush();
+    let m6 = await goMain(w);
+    const line6 = m6.has(/для режима SPORT INDIVIDUAL/);
+    const order6 = APP_JSON.settings.find((x) => x.key === 'c_inSport').options.map((o) => o[0]).filter((x) => x !== 'off'), next6 = order6[(order6.indexOf('track') + 1) % order6.length];
+    vals = Object.assign({}, w.store.values);
+    m6 = await pressKey(w, m6, 'next:cluster');
+    await flush();
+    const diff6 = storeDiff(vals, w.store.values), shown6 = c6.activeName;
+    const plus6 = c6._chosenName({ mode: 'sport', variant: 'plus', phev: null }), sport6 = c6._chosenName({ mode: 'sport', variant: null, phev: null });
+    const line6b = (await goMain(w)).has(/для режима SPORT INDIVIDUAL/);
+    s = await pressKey(w, await frame(w), 'gallery:cluster');
+    const title6 = s.has(/ТЕМА ПРИБОРОВ — ДЛЯ РЕЖИМА SPORT INDIVIDUAL/);
+    s = await open(w, 'p1');
+    const now6 = nowCell(s);
+    ok(line6 && diff6.join() === 'c_inSportInd' && w.store.get('c_inSportInd') === next6 && w.store.get('c_inSport') === 'track' && shown6 === next6 &&
+        plus6 === 'track' && sport6 === 'track' && line6b && title6 && now6 === 'inSportInd',
+        T + ' SI6 (OWN-2): in SPORT INDIVIDUAL «Как в SPORT» the main card «для режима SPORT INDIVIDUAL»; › writes c_inSportInd alone (Track › ' + next6 + '), SPORT and SPORT+ keep Track; «сейчас» on its cell; the gallery for it',
+        JSON.stringify([line6, diff6, w.store.get('c_inSportInd'), w.store.get('c_inSport'), shown6, plus6, sport6, line6b, title6, now6]));
+    dispose(w);
+    // SI7 (OWN-1) the cell before the car has said the mode: «Темы по режимам» says it comes once the car reports it, as
+    // «Что нового» does; once said, panel/modes_seen.json keeps it (never the HUD's folder), so after an iDrive restart
+    // (the same data folder, the car in COMFORT) the cell is there before the car says SPORT INDIVIDUAL again
+    w = await makeWorld({ name: T + ' kept on the flash', lang: 'ru' });
+    await clock.tick(1100);
+    s = await open(w, 'p1');
+    const cells7a = modeCells(s), hint7 = s.has(/Ячейка SPORT INDIVIDUAL появится, когда машина сообщит этот режим\./);
+    eng(w, 'cluster')._driveMode('sport', 'individual', 'SPORT_INDIVIDUAL');
+    eng(w, 'hud')._driveMode('sport', 'individual', 'SPORT_INDIVIDUAL');
+    s = await frame(w);
+    const hint7b = s.has(/Ячейка SPORT INDIVIDUAL появится/), dir7 = w.dir;
+    let file7 = null;
+    try { file7 = JSON.parse(fs.readFileSync(path.join(dir7, 'panel', 'modes_seen.json'), 'utf8')); } catch (e) { file7 = e.code || String(e); }
+    const hud7 = fs.existsSync(path.join(dir7, 'hud', 'modes_seen.json'));
+    dispose(w);
+    w = await makeWorld({ name: T + ' kept, iDrive restarted', lang: 'ru', dir: dir7 });
+    await clock.tick(1100);
+    eng(w, 'cluster')._driveMode('comfort', null, 'COMFORT');
+    s = await open(w, 'p1');
+    const cells7 = modeCells(s), now7 = nowCell(s), hint7c = s.has(/Ячейка SPORT INDIVIDUAL появится/);
+    dispose(w);
+    const NW7 = newsMod();
+    i18n.forceLanguage('ru');
+    const news7 = !!NW7 && NW7.NEWS[0].items().some((it) => it.some((x) => /Своя тема для SPORT INDIVIDUAL: .*\(ячейка появится, когда машина сообщит этот режим\)$/.test(x)));
+    i18n.forceLanguage('en');
+    const four = ['inComfort', 'inSport', 'inSportInd', 'inEco'];
+    ok(JSON.stringify(cells7a) === JSON.stringify(['inComfort', 'inSport', 'inEco']) && hint7 && !hint7b && file7 && file7.ind === true && !hud7 &&
+        JSON.stringify(cells7) === JSON.stringify(four) && now7 === 'inComfort' && !hint7c && news7,
+        T + ' SI7 (OWN-1): before the car says it, «Ячейка SPORT INDIVIDUAL появится, когда машина сообщит этот режим.» (and in «Что нового»); said once, panel/modes_seen.json (not the HUD\'s); after an iDrive restart the cell is there in COMFORT',
+        JSON.stringify([cells7a, hint7, hint7b, file7, hud7, cells7, now7, hint7c, news7]));
+    // SI5 c_gBall's "reset": a saved «всегда» is «SPORT и SPORT+» once after the update (the mark written back); set again it
+    // stays; a new data folder has the default
+    const dir = fs.mkdtempSync(path.join(TMP, 'data', 'kit'));
+    let seen = null, err = null;
+    try {
+        fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ c_gBall: 'always', units: 'metric' }));
+        const Settings = kitSettings(dir);
+        const a = new Settings(APP_JSON.settings), first = a.get('c_gBall'), file1 = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+        a.set('c_gBall', 'always');
+        const b = new Settings(APP_JSON.settings);
+        const fresh = new (kitSettings(fs.mkdtempSync(path.join(TMP, 'data', 'kit'))))(APP_JSON.settings);
+        seen = [first, file1.c_gBall, file1._reset_c_gBall, b.get('c_gBall'), fresh.get('c_gBall')].join(' ');
+    } catch (e) { err = e.message; }
+    ok(!err && seen === 'sportplus sportplus 1 always sportplus', T + ' SI5: c_gBall "reset": 1: a saved «всегда» is «SPORT и SPORT+» after the update (once, written back); set again it stays; a new folder: the default',
+        err || seen);
+}
+
+/* ---------------- 0.36.0: what the lists and the Store show (PKG-1, PKG-2, PKG-3, PKG-5) ---------------- */
+async function packageLists() {
+    const T = '0.36.0 package';
+    const set = (k) => APP_JSON.settings.find((x) => x.key === k) || {};
+    const CALS = ['grid', 'mapcal', 'wincal'];
+    // PK1 (PKG-1) the calibration pictures: no option of c_hudLayout / h_hudLayout (so in no list: the kit's sheet, BMW's
+    // drop-down), yet the engine takes them from «Калибровка» (each display its two), named on the page; another
+    // display's picture is no value there
+    const inOpts = ['c_hudLayout', 'h_hudLayout'].filter((k) => (set(k).options || []).some((o) => CALS.indexOf(o[0]) >= 0));
+    const sheet = require(path.join(KIT, 'sheet.js'));
+    const w = await makeWorld({ name: T + ' calibrations', lang: 'ru', values: { c_hudLayout: 'mapcal', h_hudLayout: 'wincal', c_byMode: false, h_byMode: false } });
+    await clock.tick(1100);
+    const c = eng(w, 'cluster'), h = eng(w, 'hud');
+    const took = [c.setting('hudLayout'), h.setting('hudLayout')];
+    w.store.set('c_hudLayout', 'wincal'); w.store.set('h_hudLayout', 'grid');
+    const took2 = [c.setting('hudLayout'), h.setting('hudLayout')];
+    w.store.set('c_hudLayout', 'grid');
+    const m = await goMain(w), named = m.has(/^Калибровочная сетка$/);
+    const fakeSettings = { schema: APP_JSON.settings, get: (k) => w.store.get(k), display: (k) => String(w.store.get(k)) };
+    let listed = [];
+    try {
+        const sh = sheet.listSheet(fakeSettings, 'Settings', {});
+        listed = APP_JSON.settings.filter((x) => !x.hidden && x.type === 'choice').map((x) => { sh.open = x; return sh.rows(); }).reduce((a, r) => a.concat(r.map((q) => q.label)), []).filter((l) => /calibration/i.test(String(l)));
+    } catch (e) { listed = ['sheet: ' + e.message]; }
+    dispose(w);
+    ok(!inOpts.length && took.join() === 'mapcal,wincal' && took2[0] === set('c_hudLayout').default && took2[1] === 'grid' && named && !listed.length,
+        T + ' PK1 (PKG-1): no calibration in hudLayout\'s options (no row in the kit\'s list or BMW\'s); the engine takes its own two (mapcal on the cluster, wincal / grid on the HUD), not the other display\'s; «Калибровочная сетка» on the main card',
+        JSON.stringify([inOpts, took, took2, named, listed]));
+    // PK2 (PKG-2) the Store's Russian text (mgu-store reads app.json "texts": title, description of 1000 at most): the
+    // English one's news too (the cameras after pairing, the route), Cyrillic, no Latin sentence
+    const ru = APP_JSON.texts && APP_JSON.texts.ru;
+    const d = ru && typeof ru.description === 'string' ? ru.description : '';
+    ok(!!ru && ru.title === APP_JSON.title && d.length > 300 && d.length <= 1000 && /после привязки машины/.test(d) && /с маршрутом/.test(d) && /«Карты на приборах»/.test(d) &&
+        (d.match(/[а-яё]/gi) || []).length > d.length / 3 && !/\b(the|and|with)\b/.test(d) && Object.keys(APP_JSON.texts).join() === 'ru',
+        T + ' PK2 (PKG-2): app.json texts.ru (the Store on a Russian iDrive): the title, a Russian description of ' + d.length + ' chars (1000 at most) with the pairing and the route',
+        JSON.stringify(ru || null).slice(0, 200));
+    // PK3 (PKG-3) the package's notes (build.py copies "_optional" into meta.json): no «Проверки» (gone in 0.36)
+    const stale = Object.keys(APP_JSON.signals || {}).filter((k) => /\bChecks\b|Developer details/.test(String((APP_JSON.signals[k] || {})._optional || '')));
+    const probe = ['de.bmw.body.Light', 'de.bmw.chassis.VehicleStabilizationManagement'].map((k) => String(((APP_JSON.signals || {})[k] || {})._optional || ''));
+    ok(!stale.length && probe.every((x) => /About > Developer > Signals/.test(x)), T + ' PK3 (PKG-3): the signals\' notes name «About > Developer > Signals», never Checks', JSON.stringify([stale, probe]));
+    // PK4 (PKG-5) a hidden setting is in neither list: the kit binds no RHMI component for it (mgu.js wireSettings, run
+    // here on a stand-in ui) and build.py makes none (python3; not in node:8.16.2's image)
+    const src = fs.readFileSync(path.join(KIT, 'mgu.js'), 'utf8'), at = src.indexOf('function wireSettings(ctx) {');
+    let asked = [], werr = null;
+    try {
+        let depth = 0, k = src.indexOf('{', at), str = null;
+        for (; k < src.length; k++) {
+            const ch = src[k];
+            if (str) { if (ch === '\\') k++; else if (ch === str) str = null; continue; }
+            if (ch === '"' || ch === "'" || ch === '`') { str = ch; continue; }
+            if (ch === '/' && src[k + 1] === '/') { k = src.indexOf('\n', k); continue; }
+            if (ch === '/' && src[k + 1] === '*') { k = src.indexOf('*/', k) + 1; continue; }
+            if (ch === '{') depth++;
+            else if (ch === '}' && --depth === 0) break;
+        }
+        const ui = { comp: (n) => { asked.push(n); return {}; }, text: () => Promise.resolve(), checked: () => Promise.resolve(), selected: () => Promise.resolve(), cells: () => Promise.resolve(), onClick: (n) => { asked.push(n); }, open: () => Promise.resolve() };
+        const wire = vm.runInNewContext(src.slice(at, k + 1) + '\nwireSettings', { listSheet: () => ({}), SPEC: {}, Promise, Object, Math });
+        wire({ ui, settings: { schema: APP_JSON.settings, get: () => null, display: () => '', onChange: () => {}, cycle: () => {} }, display: {} });
+    } catch (e) { werr = e.message; }
+    const hiddenKeys = APP_JSON.settings.filter((x) => x.hidden).map((x) => 'SET_' + x.key.toUpperCase());
+    const boundHidden = asked.filter((n) => hiddenKeys.indexOf(n) >= 0);
+    ok(!werr && hiddenKeys.indexOf('SET_C_INSPORTIND') >= 0 && !boundHidden.length && asked.indexOf('SET_C_HUDLAYOUT') >= 0,
+        T + ' PK4 (PKG-5): kit mgu.js binds no RHMI component of a hidden setting (' + hiddenKeys.length + ': c_inSportInd, c_inHybrid…), the others as before', werr || JSON.stringify(boundHidden));
+    const py = childProcess.spawnSync('python3', ['--version'], { encoding: 'utf8' });
+    if (py.error || py.status !== 0) { skip(T + ' PK4 (PKG-5): build.py makes no drop-down of a hidden setting', 'no python3'); return; }
+    const script = ['import json, sys, os', 'sys.path.insert(0, os.path.join(sys.argv[1], "kit", "tools"))', 'import build',
+        'spec = json.load(open(os.path.join(sys.argv[1], "apps", "cat_clusters", "app.json")))',
+        'xml, ui, strings, ids = build.build_ui(spec)',
+        'names = [c.get("name") for cont in ui["containers"].values() for c in cont.get("components", {}).values()]',
+        'print(json.dumps([n for n in names if n and n.startswith("SET_")]))'].join('\n');
+    const r = childProcess.spawnSync('python3', ['-c', script, ROOT], { encoding: 'utf8' });
+    let names = null;
+    try { names = JSON.parse(String(r.stdout).trim().split('\n').pop()); } catch (e) { names = null; }
+    const shownKeys = APP_JSON.settings.filter((x) => !x.hidden).map((x) => 'SET_' + x.key.toUpperCase());
+    ok(!!names && !names.some((n) => hiddenKeys.indexOf(n) >= 0) && shownKeys.every((n) => names.indexOf(n) >= 0),
+        T + ' PK4 (PKG-5): build.py\'s RHMI settings: every shown setting, no hidden one (SET_C_INSPORTIND, SET_C_INHYBRID…)', names ? JSON.stringify(names.filter((n) => hiddenKeys.indexOf(n) >= 0)) : clip(String(r.stderr), 300));
+}
+
 if (require.main === module) main().catch((e) => { console.error(e && e.stack || e); process.exit(2); });
 // (for a test of this checker itself: node -e "require('./tools/page_check.js')._")
-else module.exports = { _: { makeWorld, frame, press, pressAt, pressKey, open, find, back, clock, toClient, setDrive, waitOp, stepEv, shown, endBack, flush } };
+else module.exports = { _: { makeWorld, frame, press, pressAt, pressKey, open, find, back, clock, toClient, flush } };

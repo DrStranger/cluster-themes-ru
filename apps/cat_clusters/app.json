@@ -1,11 +1,17 @@
 {
   "id": "cat_clusters",
   "title": "Cat Clusters",
-  "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track (a G-ball in SPORT), Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Auto, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Speed cameras on the cluster and the HUD from a database of camera places, off where the law bans them: the Balkans built in (not Bosnia or North Macedonia), Europe from your own server. Maps on cluster's map set from here: where it shows, the HUD map (or only with a route), a lost map brought back. After each update the page says in plain words what changed and what to do. Replaces Cluster Themes RU and HUD Widgets RU",
-  "version": "0.35.0",
+  "description": "Cluster themes and HUD layouts in one app. The instrument cluster in GT3, M, M view, Vector (with a music panel), Sport, Minimal, Track (a G-ball in SPORT and SPORT+), Drag, Rally, Retro 80s, Cruise, Dyno or Ribbon; the windshield HUD in Daily, Auto, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view or Vector, with directions. Shift lights, boost, temps, tyres, a G-meter, 0-100 and 80-120 timed on every drive. Speed cameras on the cluster and the HUD from a database of camera places that only your own server gives, once it has accepted the car, off where the law bans them; with a route, not on the road you turn off. Maps on cluster set and updated from here: where it shows, the HUD map (or only with a route), its turn card, its logs, a lost map brought back. After each update the page says in plain words what changed and what to do. Replaces Cluster Themes RU and HUD Widgets RU",
+  "texts": {
+    "ru": {
+      "title": "Cat Clusters",
+      "description": "Темы приборной панели и раскладки HUD в одном приложении. Приборы: GT3, M, M view, Vector (с панелью музыки), Sport, Minimal, Track (шар перегрузок в SPORT и SPORT+), Drag, Rally, Retro 80s, Cruise, Dyno или Ribbon; HUD: Daily, Auto, Sport, Redline, Minimal, Shift only, Boost, Warm-up, Track, Cruise, Retro, M view или Vector, с подсказками поворотов. Лампы переключения, наддув, температуры, шины, G-метр, замеры 0-100 и 80-120 в каждой поездке. Камеры на приборах и HUD по базе мест камер, которую даёт только ваш собственный сервер и только после привязки машины; где закон их запрещает, они выключены; с маршрутом — не на дороге, с которой вы сворачиваете. «Карты на приборах» настраиваются и обновляются отсюда: где показывать, карта на HUD (или только с маршрутом), карточка поворота, журналы, возврат пропавшей карты. После каждого обновления страница простыми словами говорит, что изменилось и что сделать. Заменяет Cluster Themes RU и HUD Widgets RU"
+    }
+  },
+  "version": "0.36.0",
   "requires": {
     "cluster-render": "0.8.2",
-    "cat-clusters-mirror": "0.3.0"
+    "cat-clusters-mirror": "0.4.0"
   },
   "vendor": "custom",
   "loggingId": "OACC",
@@ -31,10 +37,8 @@
     "page.js",
     "page_text.js",
     "page_views.js",
-    "page_checks.js",
     "page_status.js",
     "pick_sheet.js",
-    "hud_probe.js",
     "waze.js",
     "previews.js",
     "sensors.js",
@@ -51,7 +55,6 @@
     "garland.js",
     "bmw_alerts.js",
     "alerts_demo.js",
-    "mirror_probe.js",
     "nav.js",
     "hud_nav.js",
     "settings_view.js",
@@ -80,7 +83,12 @@
     "page_cams.js",
     "g_ball.js",
     "hud_auto.js",
-    "page_news.js"
+    "page_news.js",
+    "page_style.js",
+    "page_dev.js",
+    "page_about.js",
+    "page_server.js",
+    "store_link.js"
   ],
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
@@ -215,13 +223,13 @@
       "GPSPositionExtendedCAN": "rs"
     },
     "de.bmw.body.Light": {
-      "_optional": "the turn signals for the signal probe (Checks, Developer details, Signals), watched lazily",
+      "_optional": "the turn signals for the signal probe (About > Developer > Signals), watched lazily",
       "StatusFunctionsIndicators": "s",
       "StatusFunctionsIndicators2": "s",
       "IndicatorSteeringColumn": "s"
     },
     "de.bmw.chassis.VehicleStabilizationManagement": {
-      "_optional": "Auto Hold for the signal probe (Checks, Developer details, Signals), watched lazily",
+      "_optional": "Auto Hold for the signal probe (About > Developer > Signals), watched lazily",
       "StandStillFunction": "s"
     }
   },
@@ -306,14 +314,6 @@
         [
           "ribbon",
           "Ribbon"
-        ],
-        [
-          "grid",
-          "Calibration grid"
-        ],
-        [
-          "mapcal",
-          "Map calibration"
         ]
       ]
     },
@@ -654,6 +654,19 @@
       ]
     },
     {
+      "key": "c_inSportInd",
+      "label": "Cluster: In Sport Individual",
+      "type": "choice",
+      "default": "same",
+      "hidden": true,
+      "options": [
+        [
+          "same",
+          "Same as SPORT"
+        ]
+      ]
+    },
+    {
       "key": "c_showBoost",
       "label": "Cluster: Show boost",
       "type": "bool",
@@ -974,11 +987,16 @@
       "key": "c_gBall",
       "label": "Cluster: G-ball in Track",
       "type": "choice",
-      "default": "sport",
+      "default": "sportplus",
+      "reset": 1,
       "options": [
         [
+          "sportplus",
+          "In SPORT and SPORT+"
+        ],
+        [
           "sport",
-          "In SPORT"
+          "In any SPORT"
         ],
         [
           "always",
@@ -1057,14 +1075,6 @@
         [
           "vector",
           "Vector"
-        ],
-        [
-          "grid",
-          "Calibration grid"
-        ],
-        [
-          "wincal",
-          "Window calibration"
         ]
       ]
     },

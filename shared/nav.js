@@ -646,6 +646,102 @@ function fromWoc(st, now, at) {
 }
 
 /*
+ * The route's next turn for the speed cameras' route gate (shared/cams_match.js setRoute) and the trip recorder's turn
+ * columns (Cat Clusters 0.36). Maps on cluster 0.20 adds to the five fields above (turn format 2, "turn_v": 2):
+ * "turn_kind" (the kind, a roundabout also where traffic keeps left, which "turn" calls other), "turn_m" (metres to
+ * the turn as received, -1 none), "turn_m_exact" (1: the phone's own metres, 0: worked out from the shown text),
+ * "turn_m_age_ms" (ms since that value came), "turn_angle" (the exit road's angle, degrees clockwise from straight
+ * on, null none), "turn_side" (the side traffic keeps to there: right, left, ''), "route_state" (guiding, rerouting,
+ * ''), "turn2" and "turn2_gap_m" (the turn after it and the metres between them). An older one has none of them.
+ */
+const WOC_FRAC = { '½': 0.5, '¼': 0.25, '¾': 0.75 };
+// Maps on cluster's own metres (turn_m, turn_m_exact, turn_m_age_ms): taken only while this is true. Off in 0.36: in
+// the route sim they gave the city turn 75 false warnings of 493 where the gate allows 73 (the shown text's: 73), so
+// the gate keeps the text's metres it was measured with. The recorder's turn_m is the gate's (the text's); its
+// turn_m_sent columns keep Maps on cluster's own as sent, for the server's replay to measure them on real drives.
+const WOC_OWN_M = false;
+/**
+ * The shown distance ("200 m", "1,5 km", "0.3 mi", "½ mi", "300 yd", "250 ft") as { m, step } or null: m in
+ * metres, step the display's likely rounding step there in metres (m: 1 when the value is no multiple of 5, under
+ * 100 m 10, a multiple of 50 50, else 10; km: 100 with a decimal, under 10 km 500, else 1000; mi: a fraction 0.25 mi,
+ * a decimal 0.1 mi, else 0.5 mi; yd: 50 or 10 yd; ft: 100 or 50 ft).
+ */
+function wocMetres(t) {
+    if (typeof t !== 'string') return null;
+    const r = /^\s*(\d+(?:[.,]\d+)?|\d*[½¼¾])\s*(km|m|mi|yd|ft)\s*$/i.exec(t);
+    if (!r) return null;
+    const unit = r[2].toLowerCase();
+    let num = r[1], dec = 0, v;
+    const fm = /^(\d*)([½¼¾])$/.exec(num);
+    if (fm) { v = (fm[1] ? Number(fm[1]) : 0) + WOC_FRAC[fm[2]]; dec = -1; } else {
+        num = num.replace(',', '.');
+        v = Number(num);
+        const p = num.indexOf('.');
+        dec = p < 0 ? 0 : num.length - p - 1;
+    }
+    if (!isFinite(v) || v < 0) return null;
+    const m = v * UNIT_M[unit];
+    let step;
+    if (unit === 'm') step = Math.round(m) % 5 !== 0 ? 1 : m < 100 ? 10 : (Math.round(m) % 50 === 0 ? 50 : 10);
+    else if (unit === 'km') step = dec >= 1 ? 100 : (v < 10 ? 500 : 1000);
+    else if (unit === 'mi') step = dec === -1 ? 0.25 * UNIT_M.mi : dec >= 1 ? 0.1 * UNIT_M.mi : 0.5 * UNIT_M.mi;
+    else if (unit === 'yd') step = (Math.round(v) % 50 === 0 ? 50 : 10) * UNIT_M.yd;
+    else step = (Math.round(v) % 100 === 0 ? 100 : 50) * UNIT_M.ft;
+    return { m, step };
+}
+const finite = (v) => typeof v === 'number' && isFinite(v);
+/** v to 4 decimals: what the recorder's turn_m cell gives back, to the bit (the server's replay). */
+const q4 = (v) => Math.round(v * 1e4) / 1e4;
+/** Whether a status turn carries Maps on cluster's own metres (turn format 2, turn_m 0 or more). */
+const wocOwnM = (w) => isObj(w) && finite(w.turn_v) && w.turn_v >= 2 && finite(w.turn_m) && w.turn_m >= 0;
+/** Degrees as -179..180, or null for no number or one outside -360..720. */
+function wocDeg(a) {
+    if (!finite(a) || a < -360 || a > 720) return null;
+    const e = ((a % 360) + 360) % 360;
+    return e > 180 ? e - 360 : e;
+}
+const wocKind = (s) => (typeof s === 'string' ? s.trim().toLowerCase().replace(/[^a-z_]/g, '').slice(0, 24) : '');
+/**
+ * Maps on cluster's turn (waze.js turnNow(): its status fields with at, the file's write time) as the route the
+ * cameras and the recorder read, or null: no object, no "turn", a kind none or empty, or turn_age_ms not a number
+ * of 0 or more. -> { kind, str (the shown text), exact, m, step, age (ms: the value's age plus the file's own by
+ * wallNow), exitDeg (roundabouts), angle, side, state, src, next: { kind, gap } | null }; a field it doesn't know
+ * null. m from turn_m only with WOC_OWN_M (opts.ownM: the checks and the recorder's turn_m_sent), else from the
+ * text, to 4 decimals as the recorder's turn_m cell gives it back (16,1 km is 16100.000000000002 m before it; the
+ * steps come back as they are). Never throws; judges no freshness (the caller does, by age).
+ */
+function routeOf(w, wallNow, opts) {
+    try {
+        const ownM = opts && typeof opts.ownM === 'boolean' ? opts.ownM : WOC_OWN_M;
+        if (!isObj(w) || typeof w.turn !== 'string') return null;
+        const v2 = finite(w.turn_v) && w.turn_v >= 2;
+        const kind = wocKind(v2 && typeof w.turn_kind === 'string' ? w.turn_kind : w.turn);
+        if (!kind || kind === 'none') return null;
+        const a0 = w.turn_age_ms;
+        if (!finite(a0) || a0 < 0) return null;
+        const str = typeof w.turn_dist === 'string' ? w.turn_dist.slice(0, 24) : '';
+        const d = wocMetres(str);
+        const mOwn = ownM && wocOwnM(w);
+        const exact = mOwn && w.turn_m_exact === 1;
+        const m = mOwn ? w.turn_m : d ? q4(d.m) : null;
+        const step = d ? d.step : exact ? 10 : null;
+        const ageOwn = mOwn && finite(w.turn_m_age_ms) && w.turn_m_age_ms >= 0 ? w.turn_m_age_ms : a0;
+        const written = finite(wallNow) && finite(w.at) ? Math.max(0, wallNow - w.at) : 0;
+        const angle = v2 ? wocDeg(w.turn_angle) : null;
+        let exitDeg = null;
+        if (kind === 'roundabout') exitDeg = v2 && angle !== null ? angle : wocDeg(w.turn_exit_deg);
+        const one = (v, a, b) => (v === a || v === b ? v : null);
+        const k2 = v2 ? wocKind(w.turn2) : '';
+        return {
+            kind, str, exact, m, step, age: ageOwn + written, exitDeg, angle,
+            side: v2 ? one(w.turn_side, 'right', 'left') : null, state: v2 ? one(w.route_state, 'guiding', 'rerouting') : null,
+            src: typeof w.turn_src === 'string' ? w.turn_src.toLowerCase().replace(/[^a-z]/g, '').slice(0, 12) : '',
+            next: k2 && k2 !== 'none' ? { kind: k2, gap: finite(w.turn2_gap_m) && w.turn2_gap_m >= 0 ? w.turn2_gap_m : null } : null,
+        };
+    } catch (e) { return null; }
+}
+
+/*
  * The probe (from Redline's navlog.js, without its log file): the subscriptions, passive, and the event list asked
  * while a route runs.
  */
@@ -834,4 +930,4 @@ function etaText(e, h12, us) {
 }
 
 module.exports = { start, probe, mono, Tracker, decodeEvent, decodeEvents, decodeLanes, decodeDart, decodeDest, memberNames, etaText, thenOf, staleThen, straightOn, metres, describe, routingOf,
-    fromWoc, wocDist, pick, STALE_MS, GIVE_WAY_MS, THEN_M, NEAR_M, WOC_KINDS, TRAVEL_MAX_S, ARRIVE_SLACK_S };
+    fromWoc, wocDist, wocMetres, wocOwnM, routeOf, WOC_OWN_M, pick, STALE_MS, GIVE_WAY_MS, THEN_M, NEAR_M, WOC_KINDS, TRAVEL_MAX_S, ARRIVE_SLACK_S };

@@ -15,8 +15,8 @@
  * 'fresh' is a hex bitmask, one bit per data column of the file's header in order (bit 0 = the first column after
  * 'fresh', speed_kmh): bit i is 1 when column i got an update (a sample decoded into a value, or the car's "no value"
  * marker) since the previous row. Written most significant digit first, lower case, fixed width ceil(n / 4) digits
- * (16 for the 62 columns of format 1): the cell read as a hex number has bit i for column i, so
- * int(fresh, 16) >> i & 1 in Python. Columns appended later only widen it.
+ * (16 for the 62 columns of format 1 up to 0.35, 20 for the 80 of 0.36): the cell read as a hex number has bit i for
+ * column i, so int(fresh, 16) >> i & 1 in Python. Columns appended later only widen it.
  *
  *   const F = require('./rec_format');
  *   F.cell(F.BY_KEY.speed_kmh, 87.25) -> '87.3'       F.rowLine(utc, mono, F.freshHex(flags), cells) -> 'u,m,f,c1,...'
@@ -162,7 +162,32 @@ const COLUMNS = Object.freeze([
     col('gps_dr', 'int', 0, 'gps', '', 'Dead reckoning', 'Счисление пути'),
     col('gnss_heading_raw', 'int', 0, 'gps', '', 'GNSS heading (raw)', 'Курс GNSS (сырой)'),
     col('gnss_speed_raw', 'int', 0, 'gps', '', 'GNSS speed (raw)', 'Скорость GNSS (сырая)'),
-    col('gnss_height_raw', 'int', 0, 'gps', '', 'GNSS height (raw)', 'Высота GNSS (сырая)')
+    col('gnss_height_raw', 'int', 0, 'gps', '', 'GNSS height (raw)', 'Высота GNSS (сырая)'),
+    // the route's next turn (0.36): Maps on cluster's status through nav.js routeOf, 1 Hz while it writes (rec_signals
+    // turn); no road name exists in these fields
+    col('turn', 'text', 0, 'gps', '', 'Next manoeuvre', 'Следующий манёвр'),
+    col('turn_dist', 'text', 0, 'gps', '', 'Distance shown', 'Расстояние на экране'),
+    // turn_m and turn_step_m with 4 decimals: the gate's own numbers back from the cell (0.3 mi = 482.8032 m, its step
+    // 160.9344 m), so the server's replay gives it what it had
+    col('turn_m', 'num', 4, 'gps', 'm', 'Distance to the manoeuvre', 'До манёвра'),
+    col('turn_m_exact', 'int', 0, 'gps', '', 'Exact distance', 'Точное расстояние'),
+    col('turn_step_m', 'num', 4, 'gps', 'm', 'Display step', 'Шаг округления'),
+    col('turn_age_ms', 'int', 0, 'gps', 'ms', 'Age of the distance', 'Возраст расстояния'),
+    col('turn_exit_deg', 'int', 0, 'gps', '°', 'Roundabout exit', 'Съезд с кольца'),
+    col('turn_angle', 'int', 0, 'gps', '°', 'Turn angle', 'Угол поворота'),
+    col('turn_side', 'text', 0, 'gps', '', 'Traffic side', 'Сторона движения'),
+    col('route_state', 'text', 0, 'gps', '', 'Route state', 'Состояние маршрута'),
+    col('turn_src', 'text', 0, 'gps', '', 'Route source', 'Источник маршрута'),
+    col('turn2', 'text', 0, 'gps', '', 'Then', 'Затем'),
+    col('turn2_gap_m', 'num', 0, 'gps', 'm', 'Gap to the next', 'До следующего'),
+    // the car's own motion (CDS2, 0.36): recorded only
+    col('yaw_dps', 'num', 2, 'fast', '°/s', 'Yaw rate', 'Скорость рыскания'),
+    col('indicator', 'text', 0, 'state', '', 'Indicators (raw)', 'Поворотники (сырые)'),
+    // Maps on cluster 0.20's own metres as it sent them (turn_m, turn_m_exact, turn_m_age_ms), taken by the gate or not
+    // (nav.js WOC_OWN_M; turn_m above is what the gate took): sampled with the turn, empty without them
+    col('turn_m_sent', 'num', 0, 'gps', 'm', 'Distance as sent', 'Расстояние как прислано'),
+    col('turn_m_sent_exact', 'int', 0, 'gps', '', 'Distance as sent: exact', 'Расстояние как прислано: точное'),
+    col('turn_m_sent_age_ms', 'int', 0, 'gps', 'ms', 'Distance as sent: age', 'Расстояние как прислано: возраст')
 ]);
 const KEYS = Object.freeze(COLUMNS.map((c) => c.key));
 const BY_KEY = Object.freeze(COLUMNS.reduce((m, c) => { m[c.key] = c; return m; }, Object.create(null)));

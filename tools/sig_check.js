@@ -51,6 +51,9 @@
  *       event lines well within 64 KB (a field with an alive counter held by its limit), the minute lines within 800
  *       bytes a minute, each part of the drive in the log (and both runs, by the timer), a made-up position in nav's
  *       lanes in no line, no error.
+ *   S15 (0.36.0) the drive mode row with modeName (main.js: hud.js driveModeLabel): the raw value and the name the app
+ *       gives it ("3 = SPORT INDIVIDUAL", "SPORT_EXPERT = SPORT PLUS"), a name alone when it says it ("SPORT_INDIVIDUAL"),
+ *       "= ?" for one not known, an enum as { name, value }; without modeName (or when it throws) the raw value as before.
  * Node 8 or later: ES2017 and Node 8 APIs only (meant to run under node:8.16.2 too). Data in a temporary folder.
  */
 const REAL_HR = process.hrtime;        // I3 / I6 put process.hrtime on a virtual clock: the run's own time from this
@@ -1379,9 +1382,37 @@ async function i3i6() {
     probe.stop();
 }
 
+/* ---------------- S15 (0.36.0) the drive mode row: the raw value and its name ---------------- */
+
+async function s15() {
+    const T = 'S15 the drive mode row';
+    const Hud = require(path.join(SHARED, 'hud.js'));
+    const w = world();
+    await pastLazy(w);
+    w.probe.modeName = Hud.driveModeLabel;
+    const seen = [];
+    [3, 'SPORT_INDIVIDUAL', 'SPORT_EXPERT', 1, 16, 99, { name: 'SPORT_INDIVIDUAL', value: 3 }, null].forEach((v) => {
+        w.d(IF.FES, 'statusFESVehicleDynamicSwitchHMI', { actualValueModeDrivingExperience: v });
+        seen.push((w.row('mode') || {}).last);
+    });
+    const want = ['3 = SPORT INDIVIDUAL', 'SPORT_INDIVIDUAL', 'SPORT_EXPERT = SPORT PLUS', '1 = SPORT', '16 = SPORT INDIVIDUAL', '99 = ?', 'SPORT_INDIVIDUAL', 'null'];
+    ok(JSON.stringify(seen) === JSON.stringify(want), T + ': with modeName: ' + want.join(' / '), JSON.stringify(seen));
+    const plain = world();
+    await pastLazy(plain);
+    plain.d(IF.FES, 'statusFESVehicleDynamicSwitchHMI', { actualValueModeDrivingExperience: 3 });
+    const a = (plain.row('mode') || {}).last;
+    plain.probe.modeName = () => { throw new Error('no'); };
+    plain.d(IF.FES, 'statusFESVehicleDynamicSwitchHMI', { actualValueModeDrivingExperience: 2 });
+    const b = (plain.row('mode') || {}).last;
+    ok(a === '3' && b === '2 = ?' && !plain.other.some((l) => /^error/.test(l)), T + ': without modeName the raw value ("3"); a modeName that throws: "2 = ?", nothing logged as an error', JSON.stringify([a, b]));
+    const main = fs.readFileSync(path.join(APP, 'main.js'), 'utf8');
+    ok(/new SigProbe\(\{[^}]*modeName: HudApp\.driveModeLabel/.test(main.replace(/\n\s*/g, ' ')), T + ': main.js gives the probe hud.js driveModeLabel as modeName');
+}
+
 async function main() {
     const t0 = REAL_HR();
-    const parts = [['S1', s1], ['S2', s2], ['S3', s3], ['S4', s4], ['S5', s5], ['S6', s6], ['S7', s7], ['S8', s8], ['S9', s9], ['S10', s10], ['S11', s11], ['S12', s12], ['S13', s13], ['S14', s14], ['I3/I6', i3i6]];
+    const parts = [['S1', s1], ['S2', s2], ['S3', s3], ['S4', s4], ['S5', s5], ['S6', s6], ['S7', s7], ['S8', s8], ['S9', s9], ['S10', s10], ['S11', s11], ['S12', s12], ['S13', s13], ['S14', s14], ['I3/I6', i3i6],
+        ['S15', s15]];
     for (const p of parts) {
         try { await p[1](); } catch (e) { ok(false, p[0] + ' ran to its end', e && e.stack || e); }
     }

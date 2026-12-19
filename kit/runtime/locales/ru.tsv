@@ -1851,3 +1851,8 @@ Speed cameras: red when over by	Камеры: красный при превыш
 # 0.34.0: the G-ball in Track (app.json "c_gBall"; "Always" and "Never" are above)
 Cluster: G-ball in Track	Приборы: шар перегрузок в Track
 In SPORT	В SPORT
+# 0.36.0: the G-ball in SPORT and SPORT+ (the new default) or in any SPORT; SPORT INDIVIDUAL's own theme (app.json "c_inSportInd")
+In SPORT and SPORT+	В SPORT и SPORT+
+In any SPORT	В любом SPORT
+Cluster: In Sport Individual	Приборы: в режиме SPORT INDIVIDUAL
+Same as SPORT	Как в SPORT

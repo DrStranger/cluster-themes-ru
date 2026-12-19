@@ -8,15 +8,20 @@
  *
  *   card(p, cv, x, y, w, h)    the card «Камеры» between «Карта» and «Ещё»: its line (cardLine), a tap opens «Камеры»
  *   cardLine(p)                { text, tone: 'amber' | 'grey' | 'green' }: the first that applies (CONTRACT-CAMS §V.6):
- *                              not started, off, no base, loading, no position, HUD only and nowhere there, waiting for
- *                              the position, the built-in base (only Serbia and its neighbours), a server base not
- *                              updated for 7 days, the server's base and its date
+ *                              not started, off, no accepted key (0.36: no server, waiting for «Принять», refused),
+ *                              no base, loading, no position, HUD only and nowhere there, waiting for the position, the
+ *                              built-in base (only Serbia and its neighbours), a server base not updated for 7 days, the
+ *                              server's base and its date
  *   VIEWS.cams                 «Камеры»: left, the state (two lines), «Предупреждать о камерах», «Показывать на»,
- *                              «Предупреждать за», «Красный при превышении на», «КАКИЕ» and four chips, «Показать на
- *                              приборке» (the cameras' show: hud.js playCamsDemo) and why not; right, «Позиция от машины»
- *                              (and «Проверить снова» when the watch was skipped: only parked, by the engines' own rule,
- *                              alerts_demo.js parkedWhy; why not under it), the base and its update, «Страны», «Обновить
- *                              базу сейчас» (paired only), where it shows on the HUD, the data's line
+ *                              «Предупреждать за», «Красный при превышении на», «КАКИЕ» and four chips; right, «Позиция
+ *                              от машины» (its rate only in the developer mode, page_dev.js devOn; «Проверить снова» when
+ *                              the watch was skipped: only parked, by the engines' own rule, alerts_demo.js parkedWhy;
+ *                              why not under it), the base and its update (the server's state in every case), «Страны»,
+ *                              «Обновить базу сейчас» (paired only), where it shows on the HUD, the data's line. With no
+ *                              accepted key (0.36: cameras only after pairing) the right column says so instead, with
+ *                              the row «Сервер» (page_server.js). Rows 64 px high.
+ *   demoBlock(p, cv, x, y, w)  «Показать на приборке» (the cameras' show: hud.js playCamsDemo), its step or why not, and
+ *                              its note: «КАМЕРЫ» in «Демо» (page_views.js; 0.36, moved there from «Камеры»)
  *   VIEWS.camsCountries        «Камеры: страны»: the modes in force (the live index's), by group and why, how to turn the
  *                              unclear ones on, the border, the sources as the pack names them, the footer
  *   raw(p)                     the sources' line(s) drawn in the last frame (Latin as the pack has them, folded to the
@@ -29,16 +34,19 @@
  * font has no no-break space). No coordinates, no key of a camera, no server address: the view has none of them. Plain Node 8 (8.16.2).
  */
 const PT = require('./page_text');
+const S = require('./page_style');
 
 function load(name) { try { return require(name); } catch (e) { return null; } }
 const CC = load('./cams_countries');
+const PD = load('./page_dev');                         // the developer mode (0.36)
+const SV = load('./page_server');                      // «Сервер» (0.36): its line and its view
 
 const L = PT.L;
-const X = 292, X1 = 1584, BW = X1 - X;
+const X = S.X, X1 = S.X1, BW = S.BW;
 const CW = 634, XR = 950;                              // two columns
-const RH = 56;                                         // a row
+const RH = S.ROW;                                      // a row (0.36: 64, as every view)
 const BOTTOM = 561;
-const C = { text: '#eef2f8', dim: '#8a96a8', label: '#7d899c', amber: '#f0a830', live: '#7fd3a0', green: '#3ddc84', blueHi: '#5aa2ff', white: '#ffffff' };
+const C = S.C;
 const TONE = { amber: C.amber, grey: C.dim, green: C.live };
 const LH = { 24: 30, 22: 28, 20: 24, 18: 22 };
 const POS_NONE = ['none', 'absent', 'error', 'hung'];
@@ -46,6 +54,12 @@ const POS_NONE = ['none', 'absent', 'error', 'hung'];
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 const two = (n) => (n < 10 ? '0' : '') + n;
 function safe(fn, dflt) { try { return fn(); } catch (e) { return dflt; } }
+/** The developer mode is on (page_dev.js; looked up at each call: a stub, or no file, is off). */
+function devOn(p) { return !!(PD && typeof PD.devOn === 'function' && safe(() => PD.devOn(p), false)); }
+/** No accepted key (0.36): the cameras wait for the pairing, or the server refused the car. */
+function noKey(v) { return !!(v && v.data && v.data.src === 'nokey'); }
+/** «Сервер»'s own line (page_server.js), '' when it did not load. */
+function serverLine(p) { return SV && typeof SV.tileValue === 'function' ? String(safe(() => SV.tileValue(p), '') || '') : ''; }
 
 /* ---------------- what the card and the views read ---------------- */
 function showOf(p) { return p && p.cams ? p.cams : null; }
@@ -105,7 +119,12 @@ function cardLine(p) {
     if (!s || !s.cams || !v) return { text: L('failed to start'), tone: 'amber' };
     const c = cfgOf(p);
     if (!c.on) return { text: L('switched off'), tone: 'grey' };
-    const d = v.data || {};
+    const d = v.data || {}, dl = v.dl || {};
+    if (noKey(v)) {
+        if (dl.state === 'refused') return { text: L('the server did not accept the car'), tone: 'amber' };
+        if (dl.state === 'pairing') return { text: L('waiting for the server to accept the car'), tone: 'grey' };
+        return { text: L('on after pairing with the server'), tone: 'grey' };
+    }
     if (d.src === 'none') return { text: L('no camera base'), tone: 'amber' };
     if (d.src === 'loading') return { text: L('loading the base…'), tone: 'grey' };
     const pos = posOf(v);
@@ -117,9 +136,9 @@ function cardLine(p) {
         if (r.r === 'none') return { text: L('on · nowhere to show on the HUD'), tone: 'amber' };
     }
     if (pos === 'wait') return { text: L('waiting for the car\'s position'), tone: 'grey' };
-    if (d.src === 'base') return { text: L('on · only Serbia and neighbours'), tone: 'green' };
-    if (isNum(d.ageDays) && d.ageDays >= 7) return { text: L('on · base not updated since {0}', dateOf(p, d.checked)), tone: 'amber' };
-    return { text: L('on · base of {0}', dateOf(p, builtMs(d))), tone: 'green' };
+    if (d.src === 'base') return { text: L('on · built-in base: Serbia and neighbours'), tone: 'green' };
+    if (isNum(d.ageDays) && d.ageDays >= 7) return { text: L('on · server base not updated since {0}', dateOf(p, d.checked)), tone: 'amber' };
+    return { text: L('on · base from the server of {0}', dateOf(p, builtMs(d))), tone: 'green' };
 }
 
 /** The main screen's card «Камеры»: the title, the line, a tap opens the view. */
@@ -133,12 +152,7 @@ function card(p, cv, x, y, w, h) {
 }
 
 /* ---------------- pieces ---------------- */
-function chevron(cv, x, y, c, s) {
-    s = s || 9;
-    const lw = Math.max(2.5, s / 3);
-    cv.line(x - s * 0.5, y - s, x + s * 0.5, y, lw, c);
-    cv.line(x + s * 0.5, y, x - s * 0.5, y + s, lw, c);
-}
+const chevron = S.chevron;                             // › (page_style.js)
 /**
  * p.wrap's lines (by words, «7 000» whole), but a menu path in «…» with › in it and «Cat Clusters» kept on one line
  * (L-6), unless that alone is wider than w.
@@ -194,10 +208,17 @@ function lines(p, cv, x, y, ls, size, color, w, o) {
 
 /** The left column's state: [line 1, its colour, line 2]. */
 function stateOf(p, v, c, route) {
-    if (!showOf(p) || !showOf(p).cams || !v) return [L('The cameras did not start'), C.amber, L('Details: More › Checks')];
+    if (!showOf(p) || !showOf(p).cams || !v) return [L('The cameras did not start'), C.amber, L('Details: More › About')];
     if (!c.on) return [L('Switched off'), C.dim, L('Turn on to be warned of cameras ahead.')];
     const d = v.data || {}, dl = v.dl || {};
-    if (d.src === 'none') return [L('No camera base'), C.amber, dl.why === 'none_yet' ? L('The server has not sent a base yet.') : L('Pair the server: More › Recorder › Server.')];
+    if (noKey(v)) {
+        if (dl.state === 'refused') return [L('The server did not accept the car'), C.amber, L('Cameras off, their base deleted: More › Server')];
+        if (dl.state === 'pairing') return [L('Waiting for the server'), C.dim, L('Accept the car\'s code on the server: More › Server')];
+        // 0.36.0: no server at all says so (as the row «Сервер: не задан» on the right), not «waiting for pairing»
+        if (dl.state === 'noserver') return [L('No server set'), C.dim, L('The cameras turn on after pairing with the server: More › Server')];
+        return [L('Waiting for pairing'), C.dim, L('The cameras turn on after pairing with the server: More › Server')];
+    }
+    if (d.src === 'none') return [L('No camera base'), C.amber, dl.why === 'none_yet' ? L('The server has not sent a base yet.') : L('The base comes from your server at the next check.')];
     if (d.src === 'loading') return [L('Loading the base…'), C.dim, L('It takes a few seconds.')];
     const pos = posOf(v);
     if (pos === 'none' || pos === 'skipped') return [L('No position from the car'), C.amber, L('No warnings without coordinates.')];
@@ -207,8 +228,8 @@ function stateOf(p, v, c, route) {
     return [L('Warning on'), C.live, c.where === 'cluster' ? L('on the cluster only') : c.where === 'hud' ? L('on the HUD only') : L('on the cluster and the HUD')];
 }
 
-/** R1, R1b: [line 1, its colour, line 2 (up to 2 lines), the button] (§V.6 «Позиция»). */
-function posWords(v) {
+/** R1, R1b: [line 1, its colour, line 2 (up to 2 lines; '' none), the button] (§V.6 «Позиция»); dev: the rate too. */
+function posWords(v, dev) {
     const pos = (v && v.pos) || {}, st = pos.state;
     const hzOf = () => {
         const hz = pos.hz && isNum(pos.hz[pos.src]) ? pos.hz[pos.src] : 0;
@@ -224,7 +245,8 @@ function posWords(v) {
     };
     switch (st) {
         case 'off': return [L('Position from the car: not asked'), C.dim, L('cameras are off')];
-        case 'ok': return [L('Position from the car: yes'), C.live, hzOf()];
+        // the rate: for the developer only (0.36); the driver sees yes or no
+        case 'ok': return [L('Position from the car: yes'), C.live, dev ? hzOf() : ''];
         case 'waiting': case 'pending': return [L('Position from the car: waiting'), C.dim, L('connecting to the car…')];
         case 'quiet': return quiet();
         case 'none': return [L('Position from the car: none'), C.amber, L('the car sends no coordinates: no warnings without them')];
@@ -244,8 +266,8 @@ function posWords(v) {
 /** The update's tail of R2b (§V.6 «Обновление»), '' for none. */
 function updateTail(p, v) {
     const dl = (v && v.dl) || {}, why = dl.why || '';
-    if (dl.state === 'noserver') return L(' · no server: More › Recorder › Server');
-    if (dl.state === 'pairing') return L(' · the server has not accepted the car yet: More › Recorder');
+    if (dl.state === 'noserver') return L(' · no server: More › Server');
+    if (dl.state === 'pairing') return L(' · the server has not accepted the car yet: More › Server');
     if (dl.state === 'busy') return L(' · downloading a new base…');
     if (why === 'none_yet') return L(' · no base on the server yet, checking in an hour');
     if (why === 'server_off') return L(' · cameras are off on the server');
@@ -334,7 +356,7 @@ function demoOf(p) {
 const STEP_WORDS = { point: 'under the limit', amber: 'over the limit', red: 'well over', avg: 'average speed', redLight: 'red light' };
 function demoWhy(p, why) {
     switch (why) {
-        case 'nocluster': return p.E.cluster && !p.E.cluster.hud ? L('Cluster did not start: details in More › Checks') : '';
+        case 'nocluster': return p.E.cluster && !p.E.cluster.hud ? L('Cluster did not start: details in More › About') : '';
         case 'moving': return L('Stop the car to play the demo');
         case 'notP': return L('Put the lever in P and stop');
         case 'off': return L('Turn on a theme on the cluster first');
@@ -390,26 +412,35 @@ function leftColumn(p, cv, v, c, route) {
     const width = (size) => items.reduce((a, it) => a + cv.textWidth(String(it.text), size, { font: 'bold', literal: true }) + 36, 0) + 10 * (items.length - 1);
     const size = width(22) <= CW ? 22 : 20;
     p.chips(cv, X, y + 26, items, { size });
-    y += 26 + 52 + 10;
-    // «Показать на приборке»: the cameras' show on the cluster
+    // («Показать на приборке» is in «Демо» since 0.36: demoBlock below)
+}
+
+/**
+ * «Показать на приборке» in «Демо» (0.36; page_views.js), from y (the label «КАМЕРЫ»'s baseline) in a column x, w: the
+ * button (64 high) 16 under it, its step, why not or why it stopped 114 under it (two lines at most), the note 176 under
+ * it. -> whether the show plays (the view's redraw timer).
+ */
+function demoBlock(p, cv, x, y, w) {
+    p.label(cv, x, y, L('CAMERAS'), w);
     const d = demoOf(p);
     const blocked = !d.playing && !!d.why;
-    p.button(cv, X, y, CW, RH, d.playing ? L('Stop the show') : L('Show on the cluster'), () => {
+    p.button(cv, x, y + 16, Math.min(w, 360), RH, d.playing ? L('Stop the show') : L('Show on the cluster'), () => {
         if (!d.h) return;
         if (d.playing) d.h.stopCamsDemo(); else d.h.playCamsDemo();
         p.kick();
-    }, 'camsDemo', { disabled: blocked, icon: d.playing ? 'stop' : 'play' });
-    y += RH;
-    let why = '';
+    }, 'camsDemo', { primary: !d.playing, disabled: blocked || !d.h, icon: d.playing ? 'stop' : 'play' });
+    let why = '', color = C.text;
     if (d.playing) {
-        const s = safe(() => d.h.camsDemoStep(), null);
-        if (s) why = L('Step {0} of {1}: {2}', s.i + 1, s.n, L(STEP_WORDS[s.id] || ''));
+        const st = safe(() => d.h.camsDemoStep(), null);
+        if (st) { why = L('Step {0} of {1}: {2}', st.i + 1, st.n, L(STEP_WORDS[st.id] || '')); color = C.blueHi; }
     } else if (blocked) why = demoWhy(p, d.why);
     else {
         const e = safe(() => d.h.camsDemoEnded(), null);
-        if (e && isNum(e.ago) && e.ago < 60000) why = demoStopped(e);
+        if (e && isNum(e.ago) && e.ago < 60000) { why = demoStopped(e); color = C.amber; }
     }
-    if (why) p.tx(cv, why, X, Math.min(BOTTOM - 4, y + 24), 20, d.playing ? C.dim : C.amber, { maxW: CW });
+    if (why) p.note(cv, x, y + 114, why, w, { size: 24, color, lines: 2 });
+    p.note(cv, x, y + 176, L('Five steps, about half a minute. On the cluster only, parked.'), w, { lines: 1 });
+    return d.playing;
 }
 
 /**
@@ -418,15 +449,16 @@ function leftColumn(p, cv, v, c, route) {
  * two-line ones keep one line.
  */
 function rightColumn(p, cv, v, c, route, vv) {
+    if (noKey(v)) { noKeyColumn(p, cv, v); return; }
     const ops = [];                          // [kind, ...]: drawn after the height is known
     const plan = (max2) => {
         ops.length = 0;
         let y = 56;
         const text = (s, size, color, o, max) => { const ls = fitLines(p, cv, s, size, CW, max); ops.push(['lines', y + size, ls, size, color, o]); y += ls.length * LH[size]; };
         // R1, R1b and «Проверить снова»
-        const pw = posWords(v);
+        const pw = posWords(v, devOn(p));
         text(pw[0], 24, pw[1], { font: 'bold' }, 1);
-        text(pw[2], 22, C.dim, null, max2);
+        if (pw[2]) text(pw[2], 22, C.dim, null, max2);
         if (pw[3]) {
             const why = retryWhy(p);
             ops.push(['retry', y + 6, why]);
@@ -448,7 +480,8 @@ function rightColumn(p, cv, v, c, route, vv) {
         if (d.src === 'server' || d.src === 'base') {
             const n = PT.N(isNum(d.rows) ? d.rows : 0, '{0} camera', '{0} cameras').replace(/^(\d+)/, (m) => PT.int(+m));
             const k = PT.N(isNum(d.countries) ? d.countries : 0, '{0} country', '{0} countries');
-            tail = L('{0} · {1}', n, k) + (d.src === 'base' ? ' · ' + L('Serbia and neighbours; the rest of Europe comes from your server.') : updateTail(p, v));
+            // the server's state in every case (0.36: the built-in base too, no fixed sentence)
+            tail = L('{0} · {1}', n, k) + updateTail(p, v);
         } else tail = updateTail(p, v).replace(/^ · /, '');
         if (tail) { y += 2; text(tail, 22, C.dim, null, max2); }
         y += 10;
@@ -497,6 +530,23 @@ function rightColumn(p, cv, v, c, route, vv) {
             }, 'cams:check', { disabled: o[2] });
         }
     });
+}
+
+/**
+ * The right column with no accepted key (0.36: cameras only after pairing): what is missing, why, and the row
+ * «Сервер» (page_server.js's line; it opens «Сервер»). Nothing of a base: the car holds none now.
+ */
+function noKeyColumn(p, cv, v) {
+    const st = (v.dl || {}).state;
+    const W = st === 'refused' ? [L('The server did not accept the car\'s key'), C.amber, L('The server\'s base is deleted from the car. Connect again and accept the new code on the server.')]
+        : st === 'pairing' ? [L('The server has not accepted the car yet'), C.text, L('Accept the code on your server\'s Cars page: the base comes after that.')]
+            : [L('Why there are no cameras'), C.text, L('The camera base comes only from your own server, for this car\'s key. Without a server there are no cameras.')];
+    let y = 56;
+    y = lines(p, cv, XR, y + 24, fitLines(p, cv, W[0], 24, CW, 2), 24, W[1], CW, { font: 'bold' }) - 24;
+    y = lines(p, cv, XR, y + 8 + 22, fitLines(p, cv, W[2], 22, CW, 3), 22, C.dim, CW) - 22;
+    // (page_server.js that did not load: the row says nothing and opens nothing)
+    const run = SV && typeof SV.open === 'function' ? () => { safe(() => SV.open(p), false); } : null;
+    p.pickRow(cv, XR, y + 24, CW, L('Server'), serverLine(p), run, 'cams:server', RH, { color: st === 'refused' ? C.amber : C.text });
 }
 
 const cams = {
@@ -697,4 +747,4 @@ const countries = {
 /** The sources' lines drawn in the last frame (Latin as the pack has them), for tools/page_check.js. */
 function raw(p) { return (p && p._camsRaw) || []; }
 
-module.exports = { VIEWS: { cams, camsCountries: countries }, card, cardLine, raw, foldRaw, posWords, updateTail, hudWords, countryBlocks, FOLD, glueWrap, retryWhy };
+module.exports = { VIEWS: { cams, camsCountries: countries }, card, cardLine, raw, foldRaw, posWords, updateTail, hudWords, countryBlocks, FOLD, glueWrap, retryWhy, demoBlock };

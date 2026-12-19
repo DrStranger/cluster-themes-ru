@@ -11,39 +11,62 @@
  *                              the map to turn on or update, built in, off, the phone's map lost, frozen, showing (in the
  *                              theme, a copy, BMW's own; and on the HUD, or why not), no map from the phone, waze.js's own
  *   VIEWS.map                  «Карта»: left, the state, «Вернуть карту на HUD» (the phone's map lost), «Включить карту» /
- *                              «Обновить карту», «Перезапустить iDrive», «Показывать на», «Карта в теме», «В окне темы»
- *                              (a render that copies CarPlay's screen), «Прятать стрелку BMW»: the actions first, and
- *                              nothing below the page (the notes give way first, then the two optional rows); right,
- *                              the HUD map (0.34: «Карта на HUD» always / only with a route, with Maps on cluster 0.19,
- *                              and then what the HUD shows without a route, «Поставить «Авто»»; size, place, turn
- *                              arrow, over BMW's windows) and the copy (crop, zoom,
- *                              shift, frames a second), with chips «HUD · Копия» when both; «Ещё ›» under the title
- *   VIEWS.mapMore              «Карта › Ещё»: CarPlay's patch and Wi-Fi, the CarPlay restart (possible, left, why not)
- *                              and «Перезапустить CarPlay», «Выключить карту», «Обновить состояние», a note
+ *                              «Обновить карту», «Перезапустить iDrive», «Показывать на», «Карта в теме», «Карта ночью»
+ *                              (0.36: moved here from «Вид приборов», while the map is in the theme), «В окне темы»
+ *                              (a render that copies CarPlay's screen), «Прятать стрелку BMW», «Карточка поворота» (0.36:
+ *                              the turn card on BMW's own cluster view, while no theme holds the map): the actions
+ *                              first, and nothing below the page (the optional rows give way first, then our words);
+ *                              right, the HUD map (0.34: «Карта на HUD» always / only with a route, with Maps on cluster
+ *                              0.19, and then what the HUD shows without a route, «Поставить «Авто»»; size, place, turn
+ *                              arrow, over BMW's windows) and the copy (crop, zoom, shift; frames a second in the
+ *                              developer mode), with chips «HUD · Копия» when both; «Ещё ›» under the title
+ *   VIEWS.mapMore              «Карта › Ещё»: left, CarPlay's patch (its Wi-Fi in the developer mode), the CarPlay restart
+ *                              (possible, left, why not) and «Перезапустить CarPlay», «Сохранить журналы карты» (0.36:
+ *                              Maps on cluster's logs, and the address to fetch them from a phone joined to the car's hotspot); right, «Выключить
+ *                              карту», «Обновить состояние» (developer mode), the version of Maps on cluster and
+ *                              «Обновить «Карты на приборах»» (0.36: through the Store's updater, shared/store_link.js,
+ *                              parked, after a question; then «Вернуть карту на HUD» if the map went), a note;
+ *                              «Подробнее ›» under the title
+ *   VIEWS.mapRaw               «Карта › Подробнее» (0.36): the reasons Maps on cluster, patchd and the Store gave, as they
+ *                              came (English); the views above say only our words
  *   peek(p)                    the main screen came into view (page.js): woc.peek()
- *   raw(p)                     patchd's and the render's own reasons drawn in the last frame (English, as they came:
- *                              tools/page_check.js lets them stay Latin on the Russian page)
+ *   raw(p)                     the lines drawn as they came in the last frame (English: the reasons in «Подробнее», a code
+ *                              the page has no word for, the logs page's address; tools/page_check.js lets them stay
+ *                              Latin on the Russian page)
  *
  * The sockets follow the views (woc.want): the render's only while «Карта» is on top and the screen is seen, patchd's
- * while «Карта» or «Карта › Ещё» is. Every press asks woc_ctl.js, which checks again before a byte goes out; a refusal
- * is said in our words with its reason under it, and never sent again by itself. The questions (p.ask) come before
- * whatever restarts CarPlay or iDrive: «Вернуть карту на HUD», «Перезапустить CarPlay», «Перезапустить iDrive», and
- * «Включить карту», «Обновить карту», «Выключить карту» (patchd restarts CarPlay at once where it can); each of them only
- * parked (woc_ctl.js parked()), the button off with its reason otherwise.
+ * while «Карта», «Карта › Ещё» or «Карта › Подробнее» is; the Store's updater (p.updater, shared/store_link.js) while
+ * «Карта › Ещё» or «Подробнее» is; the logs service's only from a press of «Сохранить журналы карты» until «Карта › Ещё»
+ * is left. Every press asks woc_ctl.js or store_link.js, which check again before a byte goes out; a refusal is said in
+ * our words (its own words in «Подробнее»), and never sent again by itself. The questions (p.ask) come before whatever
+ * restarts CarPlay or iDrive or the map: «Вернуть карту на HUD», «Перезапустить CarPlay», «Перезапустить iDrive»,
+ * «Включить карту», «Обновить карту», «Выключить карту» (patchd restarts CarPlay at once where it can) and «Обновить
+ * «Карты на приборах»» (its render restarts: the map drops for a moment); each of them only parked (woc_ctl.js parked()),
+ * the button off with its reason otherwise. The developer's rows (page_dev.js devOn()) only in the developer mode.
  * Plain Node 8 (the car's 8.16.2).
  */
 const PT = require('./page_text');
 const WocCtl = require('./woc_ctl');
+const S = require('./page_style');
+// the developer mode (page_dev.js devOn()), loaded with care: without it the developer's rows stay away
+let DEV = null;
+try { DEV = require('./page_dev'); } catch (e) { DEV = null; }
 
 const L = PT.L;
-const X = 292, X1 = 1584, BW = X1 - X;
+const X = S.X, X1 = S.X1, BW = S.BW;
 const CW = (BW - 24) / 2, XR = X + CW + 24;            // two columns, as «Вид приборов»
-const RH = 56, GAP = 6;                                 // a row
-const C = { text: '#eef2f8', dim: '#8a96a8', amber: '#f0a830', live: '#7fd3a0', green: '#3ddc84', blueHi: '#5aa2ff', white: '#ffffff', grey: '#8a96a8' };
+const RH = S.ROW, GAP = 6;                              // a row (0.36: 64, as every view's)
+const C = S.C;
 const TONE = { grey: C.dim, amber: C.amber, green: C.live };
+// a list row's value (D8): in page.js pickRow's own value colour while the row takes a press (no colour of ours, so it
+// stays the one every other row's value has), grey while it does not
+const dimIfOff = (on) => (on ? {} : { color: C.dim });
 const STREAM_LOST = /^Stream lost/;
 const PARK = ['noSpeed', 'hold', 'notP', 'moving', 'demo'];   // woc_ctl.js parked()'s reasons: the button shown off, with them
 const LH = { 24: 30, 22: 28, 20: 24 };                      // a line's height by the text's size
+const TURN_CARDS = WocCtl.TURN_CARDS || ['off', 'bottom', 'top'];
+/** The developer mode is on (page_dev.js; false when it did not load or throws). */
+function devOn(p) { try { return !!(DEV && typeof DEV.devOn === 'function' && DEV.devOn(p)); } catch (e) { return false; } }
 
 /* ---------------- what the card and the views read ---------------- */
 function wocOf(p) { return p.woc || null; }
@@ -68,6 +91,12 @@ function lost(W) {
     if (W.map.hud === 1 && W.map.hud_why === 'stream_lost') return 'hud';
     if (W.map.cluster === 1 && STREAM_LOST.test(W.reason || '')) return 'cluster';
     return null;
+}
+
+/** 0.36.0: Maps on cluster is not on this car (no render's status, its patch not there): nothing of its own to offer. */
+function notInstalled(p) {
+    const w = wocOf(p);
+    return !!w && !Wof(p) && safe(() => w.installed(), null) === false;
 }
 
 /* ---------------- the card's line (C.6.1) ---------------- */
@@ -128,28 +157,17 @@ function sync(p) {
     p._mapSyncQ = true;
     setImmediate(() => {
         p._mapSyncQ = false;
-        const top = p.top().v, seen = p.seen !== false;
-        safe(() => w.want({ ctl: seen && top === 'map', patch: seen && (top === 'map' || top === 'mapMore'), view: seen && (top === 'map' || top === 'mapMore') }));
+        const top = p.top().v, seen = p.seen !== false, any = seen && (top === 'map' || top === 'mapMore' || top === 'mapRaw');
+        safe(() => w.want({ ctl: seen && top === 'map', patch: any, view: any, logs: seen && top === 'mapMore' }));
+        // 0.36: the Store's updater for the version and «Обновить «Карты на приборах»» (shared/store_link.js)
+        if (p.updater) safe(() => p.updater.want(seen && (top === 'mapMore' || top === 'mapRaw')));
     });
 }
 /** The main screen came into view: patchd's status, if the last one is old (woc_ctl.js peek). */
 function peek(p) { const w = wocOf(p); if (w) safe(() => w.peek()); }
 
 /* ---------------- pieces ---------------- */
-/** ‹ › ˄ ˅ drawn as strokes (the atlases' arrows are empty boxes). d: 'left' | 'right' | 'up' | 'down'. */
-function arrow(cv, x, y, d, c, s) {
-    s = s || 9;
-    const lw = Math.max(2.5, s / 3);
-    if (d === 'left' || d === 'right') {
-        const k = d === 'left' ? -1 : 1;
-        cv.line(x - k * s * 0.5, y - s, x + k * s * 0.5, y, lw, c);
-        cv.line(x + k * s * 0.5, y, x - k * s * 0.5, y + s, lw, c);
-    } else {
-        const k = d === 'up' ? -1 : 1;
-        cv.line(x - s, y - k * s * 0.5, x, y + k * s * 0.5, lw, c);
-        cv.line(x, y + k * s * 0.5, x + s, y - k * s * 0.5, lw, c);
-    }
-}
+const arrow = S.arrow;                                  // ‹ › ˄ ˅ as strokes (page_style.js)
 function chevronR(cv, x, y, c, s) { arrow(cv, x, y, 'right', c, s); }
 /** A square button with an arrow (56 x 56); run null: shown off, no place. */
 function arrowBtn(p, cv, x, y, d, run, key) {
@@ -293,9 +311,9 @@ const CROP = () => [['map', L('Only the map (auto)')], ['map_cards', L('With Goo
 
 /**
  * The left column: the state (and the last answer), the restore button, «Включить карту» / «Обновить карту»,
- * «Перезапустить iDrive», then where, in the theme, the window, BMW's arrow. Never below the page (bottom, 561 at
- * most): when it would be, the raw notes give way first (one line, then none), then the optional rows (BMW's arrow,
- * the window), then our words (one line).
+ * «Перезапустить iDrive», then where, in the theme, at night, the window, BMW's arrow, the turn card on BMW's view.
+ * Never below the page (bottom, 561 at most): when it would be, the optional rows give way (the turn card, BMW's arrow,
+ * the window, the map at night), then our words (one line). 0.36: no reason as it came here (they are in «Подробнее»).
  */
 function leftColumn(p, cv, v, bottom) {
     const w = wocOf(p), W = Wof(p), ps = w ? w.ps : null, rs = w && w.rs;
@@ -314,35 +332,34 @@ function leftColumn(p, cv, v, bottom) {
     // «Перезапустить iDrive»: while a change waits for it; else not shown
     const r = can(p, 'reboot');
     const rebootOn = r.ok || (r.why !== 'noPending' && r.why !== 'noLink' && ps && (ps.pending || ps.carplay === 'deferred' || safe(() => w.marker(), null)));
-    const rebootRaw = rebootOn && ps && ps.restart && ps.restart.state === 'failed' && ps.restart.reason ? String(ps.restart.reason) : '';
     // the settings
     const e = p.E.cluster, pair = can(p, 'pair').ok, rend = can(p, 'render').ok;
     const mir = W && W.map && W.map.mirror;
-    const lim = { raw: 2, words: 2, window: !!(mir && shown(p, 'cluster') === 1), guide: !!(W && W.map) };
+    const inTheme = !!(e && e.hud && p.get(e, 'mapInTheme') === true);
+    // 0.36: the turn card on BMW's own cluster view: a render that says turn_card, its map on the cluster, not in a theme
+    const tc = W && W.map && TURN_CARDS.indexOf(W.map.turn_card) >= 0 && !W.hosted && W.map.cluster !== 0 ? shown(p, 'turn_card') : null;
+    // a render without turn_card (Maps on cluster before 0.20) where the card would be: the row dim, «после обновления»
+    const tcOld = !!(W && W.map && !W.map.turn_card && !W.hosted && W.map.cluster !== 0);
+    const lim = { words: 2, window: !!(mir && shown(p, 'cluster') === 1), guide: !!(W && W.map), night: inTheme && !!p.item(e, 'mapNight'), card: TURN_CARDS.indexOf(tc) >= 0 || tcOld };
 
     /** The column once: dry, only its height (what would be drawn); else drawn. Returns the y after it. */
     const run = (dry) => {
         let y = 56;
         const words = (yy, s, color, size) => { const ls = fitLines(p, cv, s, size || 22, CW, lim.words); return dry ? yy + ls.length * LH[size || 22] : drawLines(p, cv, X, yy, ls, size || 22, color, CW); };
-        const raw = (yy, s) => { const ls = fitLines(p, cv, s, 20, CW, lim.raw); return dry ? yy + ls.length * 24 : drawLines(p, cv, X, yy, ls, 20, C.dim, CW, true); };
-        // 1. the state, and what was last heard back
+        // 1. the state, and what was last heard back (its own words: «Ещё › Подробнее»)
         y = words(y + 24, ln.text, ln.tone === 'green' ? C.live : ln.tone === 'amber' ? C.amber : C.text, 24) - 4;
-        if (ans) { y = words(y + 2, ans[0], C.amber) - 2; if (ans[1] && lim.raw) y = raw(y + 2, ans[1]); }
+        if (ans) y = words(y + 2, ans[0], C.amber) - 2;
         y += 8;
         // 2. the restore button, or why there is none
         if (restore === 'old') y = words(y + 22, L('Update Maps on cluster or reconnect the phone'), C.amber) + 6;
-        else if (restore === 'impossible') {
-            y = words(y + 22, L('CarPlay restart: {0}', L('not until iDrive restarts')), C.amber);
-            if (cr.blocked && lim.raw) y = raw(y, String(cr.blocked));
-            y += 6;
-        } else if (restore === 'button') {
+        else if (restore === 'impossible') y = words(y + 22, L('CarPlay restart: {0}', L('not until iDrive restarts')), C.amber) + 6;
+        else if (restore === 'button') {
             if (!dry) p.button(cv, X, y, CW, RH, lostAt === 'hud' ? L('Restore the HUD map') : L('Restore the map'), () => askRestart(p, v), 'restore', { primary: true, color: C.amber, disabled: !c.ok });
             y += RH + 4;
-            if (below) { y = words(y + 20, below[0], TONE[below[2]] || C.dim) - 2; if (below[1] && lim.raw) y = raw(y + 2, below[1]); }
+            if (below) y = words(y + 20, below[0], TONE[below[2]] || C.dim) - 2;
             y += 8;
         } else if (below) {
             y = words(y + 20, below[0], TONE[below[2]] || C.dim) - 2;
-            if (below[1] && lim.raw) y = raw(y + 2, below[1]);
             y += 8;
         }
         // 3. «Включить карту» / «Обновить карту»
@@ -362,19 +379,22 @@ function leftColumn(p, cv, v, bottom) {
                     p.tx(cv, why(p, r), X + CW - 20, y + RH / 2 + 7, 20, C.dim, { align: 'right', maxW: CW * 0.5 });
                 }
             }
-            y += RH + 4;
-            // the last head-unit restart patchd asked for failed: its reason, as it came
-            if (rebootRaw && lim.raw) y = raw(y + 18, rebootRaw) + 2;
-            y += GAP - 4;
+            y += RH + GAP;
         }
         // 5. where the map shows (a pair)
         const now = showNow(p), lbl = (SHOW().find((o) => o[0] === now) || [null, ''])[1];
-        if (!dry) p.pickRow(cv, X, y, CW, L('Show on'), lbl, pair ? () => p.pick({ title: L('Show on'), options: SHOW(), value: now, set: (x) => { safe(() => w.show(x)); p.kick(); } }) : null, 'set:show', RH, { color: pair ? C.blueHi : C.dim });
+        if (!dry) p.pickRow(cv, X, y, CW, L('Show on'), lbl, pair ? () => p.pick({ title: L('Show on'), options: SHOW(), value: now, set: (x) => { safe(() => w.show(x)); p.kick(); } }) : null, 'set:show', RH, dimIfOff(pair));
         y += RH + GAP;
-        // 6. the map in the theme (our own setting)
+        // 6. the map in the theme (our own setting), and 0.36: how dark at night (100 / 80 / 60 %), only while it is on
         if (e && e.hud) {
-            const on = p.get(e, 'mapInTheme') === true;
-            if (!dry) p.toggleRow(cv, X, y, CW, L('Map in the theme'), on, () => p.set(e, 'mapInTheme', !on), 'set:mapInTheme', RH);
+            if (!dry) p.toggleRow(cv, X, y, CW, L('Map in the theme'), inTheme, () => p.set(e, 'mapInTheme', !inTheme), 'set:mapInTheme', RH);
+            y += RH + GAP;
+        }
+        if (lim.night) {
+            if (!dry) {
+                const mn = p.get(e, 'mapNight'), MN = [[100, '100 %'], [80, '80 %'], [60, '60 %']], nl = (MN.find((o) => o[0] === mn) || MN[0])[1];
+                p.pickRow(cv, X, y, CW, L('Map at night'), nl, () => p.pick({ title: L('Map at night'), options: MN, value: mn, set: (x) => p.set(e, 'mapNight', x) }), 'set:mapNight', RH);
+            }
             y += RH + GAP;
         }
         // 7. what the theme's window shows: only a render that copies CarPlay's screen, with the map on the cluster
@@ -384,7 +404,7 @@ function leftColumn(p, cv, v, bottom) {
             if (!dry) {
                 p.pickRow(cv, X, y, CW, L('In the theme\'s window'), opts.find((o) => o[0] === mode)[1],
                     rend ? () => p.pick({ title: L('In the theme\'s window'), options: opts, value: mode, set: (x) => { safe(() => w.mirror('mode', x)); p.kick(); } }) : null, 'set:window', RH,
-                    { color: rend ? C.blueHi : C.dim });
+                    dimIfOff(rend));
             }
             y += RH + GAP;
         }
@@ -394,28 +414,46 @@ function leftColumn(p, cv, v, bottom) {
             if (!dry) toggle(p, cv, X, y, CW, L('Hide BMW\'s turn arrow'), hide, rend ? () => { safe(() => w.guide(!hide)); p.kick(); } : null, 'set:guide');
             y += RH + GAP;
         }
+        // 9. 0.36: the turn card on BMW's own cluster view (the render keeps it): off, at the bottom, at the top; an older
+        // render: the row dim with no press, «after the update» (of Maps on cluster: «Карта › Ещё» offers it)
+        if (lim.card && tcOld) {
+            if (!dry) p.pickRow(cv, X, y, CW, L('Turn card'), L('after the update'), null, 'set:turnCard', RH, dimIfOff(false));
+            y += RH + GAP;
+        } else if (lim.card) {
+            const opts = TC(), lb = (opts.find((o) => o[0] === tc) || [null, ''])[1];
+            if (!dry) {
+                p.pickRow(cv, X, y, CW, L('Turn card'), lb, rend ? () => p.pick({ title: L('Turn card on BMW\'s view'), options: opts, value: tc,
+                    set: (x) => { if (x !== tc) safe(() => w.turnCardMode(x)); p.kick(); } }) : null, 'set:turnCard', RH, dimIfOff(rend));
+            }
+            y += RH + GAP;
+            // the car gives the card no turns (its cluster's navigation view is off, or the assistance view)
+            if (W.map.turn_card_blocked && tc !== 'off') y = words(y + 20, L('The card stays empty: the cluster\'s navigation view is off'), C.amber) + 2;
+        }
         return y;
     };
-    // the last row's bottom on the page: else the notes give way, then the optional rows, then our words
-    const cuts = [() => { lim.raw = 1; }, () => { lim.raw = 0; }, () => { lim.guide = false; }, () => { lim.window = false; }, () => { lim.words = 1; }];
+    // the last row's bottom on the page: else the optional rows give way, then our words
+    const cuts = [() => { lim.card = false; }, () => { lim.guide = false; }, () => { lim.window = false; }, () => { lim.night = false; }, () => { lim.words = 1; }];
     for (let i = 0; i < cuts.length && run(true) - GAP > B; i++) cuts[i]();
     return run(false);
 }
+/** The turn card's places on BMW's own view (the render's values). */
+const TC = () => [['top', L('Top of the map')], ['bottom', L('Bottom of the map')], ['off', L('none')]];
 
 /** The right column: the HUD map (while it is on) and the copy (while it is chosen); chips when both. */
 function rightColumn(p, cv, v) {
     const w = wocOf(p), W = Wof(p);
     if (!W || !W.map) return;
     const hudOn = shown(p, 'hud') === 1, mir = W.map.mirror, copyOn = !!(mir && (mir.mode === 'carplay' || mir.mode === 'test') && shown(p, 'cluster') === 1);
-    let y = 56, tab = hudOn ? 'hud' : 'copy';
+    let y = 56, tab = hudOn ? 'hud' : 'copy', beside = 0;
     if (hudOn && copyOn) {
         if (v.tab !== 'hud' && v.tab !== 'copy') v.tab = 'hud';
         tab = v.tab;
-        p.chips(cv, XR, y, [{ text: L('HUD'), on: tab === 'hud', run: () => { v.tab = 'hud'; p.kick(); }, key: 'tab:hud' },
+        beside = p.chips(cv, XR, y, [{ text: L('HUD'), on: tab === 'hud', run: () => { v.tab = 'hud'; p.kick(); }, key: 'tab:hud' },
             { text: L('Copy'), on: tab === 'copy', run: () => { v.tab = 'copy'; p.kick(); }, key: 'tab:copy' }], { minW: 120 });
         y += 52 + 12;
     } else if (!hudOn && !copyOn) return;
-    if (tab === 'hud') hudBlock(p, cv, w, W, y);
+    // 0.36 (rows of 64): with the chips, the HUD's state goes beside them, so its rows still end above the page's bottom
+    if (tab === 'hud') hudBlock(p, cv, w, W, y, beside);
     else copyBlock(p, cv, w, W, y);
 }
 
@@ -441,17 +479,19 @@ function routeHint(p, cv, y) {
     return y + RH + GAP;
 }
 
-function hudBlock(p, cv, w, W, y) {
+function hudBlock(p, cv, w, W, y, beside) {
     const m = W.map, pair = can(p, 'pair').ok, rend = can(p, 'render').ok;
     // 0.34: no route, not known yet, the map coming (Maps on cluster 0.19, «Только с маршрутом»): grey, not a fault
     const calm = ['no_route', 'route_wait', 'route_soon'].indexOf(m.hud_why) >= 0;
-    y = say(p, cv, XR, y + 24, L('HUD: {0}', PT.hudWhy(m.hud_why, m.hud_others)), CW, m.hud_why === '' || m.hud_why === 'shared' ? C.live : calm ? C.dim : C.amber) + 2;
+    const stTone = m.hud_why === '' || m.hud_why === 'shared' ? C.live : calm ? C.dim : C.amber, stText = L('HUD: {0}', PT.hudWhy(m.hud_why, m.hud_others));
+    if (beside) { const bw = XR + CW - beside - 10; drawLines(p, cv, beside + 10, 56 + 22, fitLines(p, cv, stText, 20, bw, 2), 20, stTone, bw); }
+    else y = say(p, cv, XR, y + 24, stText, CW, stTone) + 2;
     // 0.34 «Карта на HUD» (C.5): only for a render whose status has hud_map_when (0.19); the render keeps it, a press sends it
     const when = shown(p, 'hud_map_when');
     if (when === 'always' || when === 'route') {
         p.pickRow(cv, XR, y, CW, L('Map on the HUD'), when === 'route' ? L('Only with a route') : L('Always'),
             rend ? () => p.pick({ title: L('Map on the HUD'), options: [['always', L('Always')], ['route', L('Only with a route')]], value: when,
-                set: (x) => { if (x !== when) safe(() => w.hudWhen(x)); p.kick(); } }) : null, 'set:hudMapWhen', RH, { color: rend ? C.blueHi : C.dim });
+                set: (x) => { if (x !== when) safe(() => w.hudWhen(x)); p.kick(); } }) : null, 'set:hudMapWhen', RH, dimIfOff(rend));
         y += RH + GAP;
         if (when === 'route') y = routeHint(p, cv, y);
     }
@@ -464,7 +504,8 @@ function hudBlock(p, cv, w, W, y) {
     p.tx(cv, L('Size'), XR + 20, y + RH / 2 + 8, 24, C.text, { maxW: 150 });
     const bx = XR + 180;
     stepBtn(p, cv, bx, y, '-', pair && dn !== null ? () => { safe(() => w.hudSize(dn)); p.kick(); } : null, 'dn:hudSize');
-    p.tx(cv, cur === 0 ? L('standard (57 %)') : cur + ' %', bx + 64 + 100, y + RH / 2 + 8, 22, pair ? C.blueHi : C.dim, { align: 'center', font: 'bold', maxW: 196 });
+    // the value in page.js stepRow's value colour (page_style.js C.value)
+    p.tx(cv, cur === 0 ? L('standard (57 %)') : cur + ' %', bx + 64 + 100, y + RH / 2 + 8, 22, pair ? C.value : C.dim, { align: 'center', font: 'bold', maxW: 196 });
     stepBtn(p, cv, bx + 64 + 200, y, '+', pair && up !== null ? () => { safe(() => w.hudSize(up)); p.kick(); } : null, 'up:hudSize');
     const rx = bx + 64 + 200 + 64 + 10;
     p.button(cv, rx, y + 2, XR + CW - 8 - rx, RH - 4, L('Reset'), () => { safe(() => w.hudSize(0)); p.kick(); }, 'reset:hudSize', { disabled: !pair || cur === 0, size: 22 });
@@ -494,7 +535,7 @@ function copyBlock(p, cv, w, W, y) {
     y = say(p, cv, XR, y + 24, state, CW, m.state === 'showing' ? C.live : C.amber) + 2;
     const crop = /^map/.test(m.crop) && m.crop !== 'map_cards' ? 'map' : m.crop === 'map_cards' || m.crop === 'full' ? m.crop : 'map';
     y = p.pickRow(cv, XR, y, CW, L('Crop'), (CROP().find((o) => o[0] === crop) || [0, ''])[1],
-        rend ? () => p.pick({ title: L('Crop'), options: CROP(), value: crop, set: (x) => { safe(() => w.mirror('crop', x)); p.kick(); } }) : null, 'set:crop', RH, { color: rend ? C.blueHi : C.dim }) - 8 + GAP;
+        rend ? () => p.pick({ title: L('Crop'), options: CROP(), value: crop, set: (x) => { safe(() => w.mirror('crop', x)); p.kick(); } }) : null, 'set:crop', RH, dimIfOff(rend)) - 8 + GAP;
     // zoom: larger, smaller, none
     const bw = (CW - 2 * 10) / 3;
     [['+1', L('Larger')], ['-1', L('Smaller')], ['0', L('Reset')]].forEach((z, i) => p.button(cv, XR + i * (bw + 10), y, bw, RH, z[1], () => { safe(() => w.mirror('zoom', z[0])); p.kick(); }, 'zoom:' + z[0], { disabled: !rend, size: 22 }));
@@ -506,6 +547,8 @@ function copyBlock(p, cv, w, W, y) {
     y += RH + GAP;
     const n = (v) => (typeof v === 'number' ? String(v) : '0');
     y = say(p, cv, XR, y + 22, L('Zoom {0}, shift {1}, {2}', n(m.zoom), n(m.dx), n(m.dy)), CW, C.dim) + 2;
+    // frames a second: the developer's (0.36)
+    if (!devOn(p)) return;
     p.tx(cv, L('Frames a second'), XR, y + 30, 22, C.text, { maxW: CW - 260 });
     p.chips(cv, XR + CW - 250, y, ['5', '10', '15'].map((f) => ({ text: f, on: m.fps === Number(f), run: rend ? () => { safe(() => w.mirror('fps', f)); p.kick(); } : null, key: 'fps:' + f })), { minW: 76 });
 }
@@ -560,17 +603,128 @@ function patchWords(ps) {
     if (ps.state === 'error') return L('an error');
     return L('state not known');
 }
+
+/* ---- 0.36: Maps on cluster's update through the Store (shared/store_link.js) ---- */
+/** Why the update can't go, or what came of it, in words (store_link.js can() and refusal codes; the park reasons as the map's). */
+function storeWhy(code, n) {
+    switch (code) {
+        case 'noUpdater': return L('no link to the Store');
+        case 'connecting': return L('asking the Store…');
+        case 'notListed': return L('Maps on cluster is in none of the Store\'s sources');
+        case 'notInstalled': return L('Maps on cluster is not installed: install it in the Store');
+        case 'blocked': return L('the Store does not let it update: see Details');
+        case 'restarting': return L('iDrive is restarting');
+        case 'asking': return L('Asking the Store…');
+        case 'storeBusy': return L('the Store is installing something else');
+        case 'forbidden': return L('the Store did not allow it');
+        case 'oldUpdater': return L('the Store is too old for this: update it');
+        case 'otherSource': return L('installed from another source: update it in the Store');
+        case 'incompatible': return L('not for this car');
+        case 'needs': return L('something else must be installed first: see the Store');
+        case 'noAnswer': return L('the Store did not answer: see the Store');
+        case 'notTaken': case 'failed': return L('not updated: see Details');
+        case 'refused': return L('the Store said no: see Details');
+        default: return PT.mapWhy(code, n) || String(code || '');
+    }
+}
+/** The update's row: the version line, the button (or why it waits), our request's progress or end. Returns the y after it. */
+function storeBlock(p, cv, v, x, y) {
+    const sl = p.updater;
+    if (!sl) return y;
+    const r = safe(() => sl.row(), null), c = safe(() => sl.can(), { ok: false, why: 'noUpdater' }), j = sl.job;
+    // the version: what is installed, and what the Store has
+    let head;
+    if (!r) head = c.why === 'noUpdater' || c.why === 'connecting' ? L('Maps on cluster: {0}', storeWhy(c.why)) : storeWhy('notListed');
+    else if (!r.installed) head = storeWhy('notInstalled');
+    else if (r.status === 'update' && r.version) head = L('Maps on cluster {0}, the Store has {1}', r.installed, r.version);
+    else head = L('Maps on cluster {0}: the latest', r.installed);
+    y = say(p, cv, x, y + 24, head, CW, C.text, 22) + 2;
+    const offer = r && r.installed && r.status === 'update' && r.version;
+    const running = j && (j.phase === 'asking' || j.phase === 'queued' || j.phase === 'running');
+    if (offer && !running && !(j && j.phase === 'done')) {
+        const parkOff = PARK.indexOf(c.why) >= 0;
+        p.button(cv, x, y, CW, RH, L('Update Maps on cluster to {0}', r.version), () => askUpdate(p, v), 'storeUpdate', { primary: true, disabled: !c.ok });
+        y += RH + 4;
+        const wy = v.storeWhy ? storeWhy(v.storeWhy) : !c.ok ? (parkOff ? why(p, c) : storeWhy(c.why, c.n)) : '';
+        if (wy) y = say(p, cv, x, y + 20, wy, CW, C.dim) - 2;
+        y += 8;
+    }
+    if (j) {
+        let t = '', tone = C.dim;
+        if (j.phase === 'asking') t = storeWhy('asking');
+        else if (j.phase === 'queued') t = L('Waiting in the Store\'s queue…');
+        else if (j.phase === 'running') {
+            const b = j.busy || {};
+            t = b.phase === 'download' && b.total > 0 && b.progress >= 0 ? L('Downloading… {0} %', Math.min(100, Math.floor(b.progress * 100 / b.total))) : L('Installing…');
+            if (b.phase === 'download') tick(p);
+        } else if (j.phase === 'done') { t = j.reboot ? L('Updated to {0}: in effect after an iDrive restart', j.to) : L('Updated to {0}', j.to); tone = C.live; }
+        else if (j.phase === 'failed' || j.phase === 'noAnswer') { t = storeWhy(j.code); tone = C.amber; }
+        if (t) y = say(p, cv, x, y + 22, t, CW, tone) + 2;
+        // after the update the render restarted: the phone's map may be gone; the restore button right here, named for
+        // the map that was lost, as «Карта» names it
+        const lostAt = j.phase === 'done' ? can(p, 'restartShown') : null;
+        if (lostAt && lostAt.ok) {
+            const rc = can(p, 'restart');
+            y += 6;
+            p.button(cv, x, y, CW, RH, lostAt.why === 'hud' ? L('Restore the HUD map') : L('Restore the map'), () => askRestart(p, v), 'restore', { primary: true, color: C.amber, disabled: !rc.ok });
+            y += RH + 4;
+            if (!rc.ok) y = say(p, cv, x, y + 20, why(p, rc), CW, C.dim) - 2;
+        }
+    }
+    return y;
+}
+/** «Обновить «Карты на приборах»»: a question first (the map drops for a moment), then one request on «Да». */
+function askUpdate(p, v) {
+    const sl = p.updater;
+    if (!sl || !safe(() => sl.can().ok, false)) return;
+    const r = sl.row() || {};
+    p.ask({
+        title: L('Update Maps on cluster?'),
+        // the button that would bring the phone's map back, by its name then: the HUD's while the HUD shows the map
+        lines: [L('The Store installs {0}. The map on the cluster and the HUD drops for a moment while it restarts.', r.version || ''),
+            shown(p, 'hud') === 1 ? L('If the phone\'s map does not come back, press Restore the HUD map.') : L('If the phone\'s map does not come back, press Restore the map.'),
+            L('Parked only, lever in P.')],
+        yes: L('Update'), no: L('Cancel'),
+        // «Да»: store_link.js checks every rule again (parked too) before it sends; what changed is said, nothing sent
+        run: () => { safe(() => sl.update((code) => { v.storeWhy = code; }), null); p.kick(); },
+    });
+}
+
+/* ---- 0.36: Maps on cluster's logs (woc_ctl.js saveLogs(): the logs service, the page a phone on the hotspot opens) ---- */
+function logsBlock(p, cv, v, x, y) {
+    const w = wocOf(p);
+    // not installed (0.36.0): no button that would ask a service that is not there (the right column says why)
+    if (!w || typeof w.saveLogs !== 'function' || notInstalled(p)) return y;
+    const c = can(p, 'logs'), st = safe(() => w.logs(), null);
+    p.button(cv, x, y, CW, RH, L('Save the map\'s logs'), () => { const r = safe(() => w.saveLogs(), null); v.logsWhy = r && !r.ok ? r.why : null; p.kick(); }, 'logsSave', { disabled: !c.ok });
+    y += RH + 4;
+    const words = (s, color) => { y = say(p, cv, x, y + 20, s, CW, color || C.dim) - 2; };
+    if (c.why === 'wait') tick(p);
+    if (st && st.err) words(st.err === 'noLogs' ? L('This Maps on cluster cannot save its logs: update it') : L('no answer from Maps on cluster'), C.amber);
+    else if (st && st.connecting) words(L('connecting…'));
+    else if (st && st.saving) words(L('Saving the logs…'));
+    else if (st && st.error) words(st.error === 'no-space' ? L('Not saved: too little room') : st.error === 'too-large' ? L('Not saved: the archive is too large') : L('Not saved: an error'), C.amber);
+    else if (st && st.saved && st.url) {
+        words(L('Saved. Open on a phone joined to the car\'s hotspot:'), C.live);
+        (p._mapRaw = p._mapRaw || []).push(st.url);
+        p.tx(cv, st.url, x, y + 26, 22, C.text, { maxW: CW });
+        y += 30;
+    } else if (st && st.saved) words(L('Saved. No address: turn the car\'s Wi-Fi hotspot on and join it with the phone'), C.amber);
+    else if (!c.ok && c.why !== 'wait' && c.why !== 'saving') words(why(p, c));
+    else if (v.logsWhy) words(L('no answer from Maps on cluster'), C.amber);
+    return y + 8;
+}
+
 const more = {
     title: () => L('Map › More'),
-    hint: () => L('CarPlay and the map\'s patch.'),
-    draw(p, cv, v) {
+    hint: () => L('CarPlay, the map\'s patch, its logs and its update.'),
+    draw(p, cv, v, bottom) {
         p._mapRaw = [];
-        const w = wocOf(p), ps = w ? w.ps : null;
-        // left: CarPlay's patch, its Wi-Fi, the CarPlay restart
+        const w = wocOf(p), ps = w ? w.ps : null, dev = devOn(p);
+        // left: CarPlay's patch (its Wi-Fi: the developer's), the CarPlay restart, the logs
         let y = say(p, cv, X, 56 + 24, L('CarPlay: {0}', patchWords(ps)), CW, C.text, 24) + 2;
-        if (ps && ps.reason && ps.state !== 'patched') y = rawNote(p, cv, X, y, String(ps.reason), CW, 2) + 4;
         const wf = ps && ps.wifi && typeof ps.wifi === 'object' ? ps.wifi : null;
-        if (wf && (wf.band === '5' || wf.band === '2.4')) {
+        if (dev && wf && (wf.band === '5' || wf.band === '2.4')) {
             y = say(p, cv, X, y + 4, L('CarPlay Wi-Fi: {0} GHz', wf.band === '5' ? '5' : PT.num(2.4, 1)), CW, C.text) + 2;
             if (wf.band === '2.4') y = p.note(cv, X, y, L('At 2.4 GHz the phone\'s picture may stutter: 5 GHz is better if the phone and the car can.'), CW, { lines: 2 }) + 2;
         }
@@ -578,10 +732,8 @@ const more = {
         const cr = ps && ps.carplay_restart && typeof ps.carplay_restart === 'object' ? ps.carplay_restart : null;
         if (!ps) y = say(p, cv, X, y + 22, L('CarPlay restart: {0}', L('no link')), CW, C.dim);
         else if (!cr) y = say(p, cv, X, y + 22, L('CarPlay restart: {0}', L('needs a newer Maps on cluster')), CW, C.dim);
-        else if (cr.possible === false) {
-            y = say(p, cv, X, y + 22, L('CarPlay restart: {0}', L('not until iDrive restarts')), CW, C.amber);
-            if (cr.blocked) y = rawNote(p, cv, X, y, String(cr.blocked), CW, 2);
-        } else if (cr.possible === true) y = say(p, cv, X, y + 22, L('CarPlay restart: possible, {0} left', typeof cr.left === 'number' ? cr.left : '?'), CW, C.text);
+        else if (cr.possible === false) y = say(p, cv, X, y + 22, L('CarPlay restart: {0}', L('not until iDrive restarts')), CW, C.amber);
+        else if (cr.possible === true) y = say(p, cv, X, y + 22, L('CarPlay restart: possible, {0} left', typeof cr.left === 'number' ? cr.left : '?'), CW, C.text);
         else y = say(p, cv, X, y + 22, L('CarPlay restart: {0}', L('still checking whether it can here')), CW, C.dim);
         y += 8;
         if (cr && cr.possible !== false) {
@@ -589,10 +741,12 @@ const more = {
             p.button(cv, X, y, CW, RH, L('Restart CarPlay'), () => askRestart(p, v), 'restart', { disabled: !c.ok });
             y += RH + 4;
             const rs = restartSaid(p), wy = v.why ? PT.mapWhy(v.why.why, v.why.n) : '';
-            if (rs) { y = say(p, cv, X, y + 20, rs[0], CW, TONE[rs[2]] || C.dim) - 2; if (rs[1]) rawNote(p, cv, X, y + 2, rs[1], CW, 2); }
-            else if (wy || !c.ok) say(p, cv, X, y + 20, wy || why(p, c), CW, C.dim);
+            if (rs) y = say(p, cv, X, y + 20, rs[0], CW, TONE[rs[2]] || C.dim) - 2;
+            else if (wy || !c.ok) y = say(p, cv, X, y + 20, wy || why(p, c), CW, C.dim) - 2;
+            y += 8;
         }
-        // right: turn the map off, read the state again, the note
+        logsBlock(p, cv, v, X, y + 6);
+        // right: turn the map off, read the state again (the developer's), the last answer, the update, the note
         let ry = 56;
         const r = can(p, 'revert');
         if (r.ok) { p.button(cv, XR, ry, CW, RH, L('Turn the map off'), () => askRevert(p, v), 'revert', {}); ry += RH + GAP; }
@@ -601,16 +755,85 @@ const more = {
             p.button(cv, XR, ry, CW, RH, L('Turn the map off'), null, 'revert', { disabled: true });
             ry = say(p, cv, XR, ry + RH + 4 + 20, why(p, r), CW, C.dim) - 2 + 8;
         }
-        const st = can(p, 'status');
-        p.button(cv, XR, ry, CW, RH, L('Read the state again'), () => { safe(() => w.refresh()); p.kick(); }, 'status', { disabled: !st.ok });
-        ry += RH + 4;
-        if (!st.ok && st.why === 'wait') { tick(p); ry = say(p, cv, XR, ry + 20, PT.mapWhy('wait', st.n), CW, C.dim); }
+        if (dev) {
+            const st = can(p, 'status');
+            p.button(cv, XR, ry, CW, RH, L('Read the state again'), () => { safe(() => w.refresh()); p.kick(); }, 'status', { disabled: !st.ok });
+            ry += RH + 4;
+            if (!st.ok && st.why === 'wait') { tick(p); ry = say(p, cv, XR, ry + 20, PT.mapWhy('wait', st.n), CW, C.dim); }
+            ry += 4;
+        }
         const ans = answer(p);
-        if (ans) { ry = say(p, cv, XR, ry + 22, ans[0], CW, C.amber); if (ans[1]) ry = rawNote(p, cv, XR, ry + 2, ans[1], CW, 2); }
-        p.note(cv, XR, Math.max(ry + 30, 300), L('Android Auto, drivers\' own settings and the logs are in Maps on cluster.'), CW, { lines: 3 });
+        if (ans) ry = say(p, cv, XR, ry + 22, ans[0], CW, C.amber) + 4;
+        ry = storeBlock(p, cv, v, XR, ry);
+        const B = Math.min(typeof bottom === 'number' && bottom > 0 ? bottom : 561, 561);
+        if (!notInstalled(p)) p.note(cv, XR, Math.min(Math.max(ry + 30, 300), B - 30), L('Android Auto and drivers\' own settings are in Maps on cluster.'), CW, { lines: 2 });
+        // «Подробнее ›» under the title and the hint, in the left strip: the reasons as they came
+        p.pickRow(cv, 16, B - RH - 12, 252, L('Details'), '', () => p.open({ v: 'mapRaw' }), 'open:mapRaw', RH);
     },
     open(p) { sync(p); },
-    leave(p, v) { v.why = null; sync(p); },
+    leave(p, v) { v.why = null; v.storeWhy = null; v.logsWhy = null; sync(p); },
+    shown(p) { sync(p); },
+    resume(p) { sync(p); },
+};
+
+/* ---------------- 0.36: «Карта › Подробнее»: the reasons as they came ---------------- */
+/** What Maps on cluster (its render, patchd) said in its own words: [[our label, its words]], the empty left out. */
+function wocReasons(p) {
+    const w = wocOf(p), W = Wof(p), ps = w ? w.ps : null, out = [];
+    const add = (label, s) => { const t = s == null ? '' : String(s).trim(); if (t) out.push([label, t]); };
+    if (W) {
+        add(L('The cluster\'s map'), W.reason);
+        if (W.hud) add(L('The HUD\'s map'), W.hud.reason);
+        const m = W.map && W.map.mirror;
+        if (m && m.why && !Object.prototype.hasOwnProperty.call(PT.MIRROR_WHY || {}, m.why)) add(L('The copy of CarPlay'), m.why);
+    }
+    if (ps) {
+        add(L('CarPlay\'s patch'), ps.reason);
+        add(L('CarPlay\'s patch'), ps.conflict);
+        if (ps.restart && ps.restart.state === 'failed') add(L('The iDrive restart'), ps.restart.reason);
+        const cr = ps.carplay_restart && typeof ps.carplay_restart === 'object' ? ps.carplay_restart : null;
+        if (cr) add(L('The CarPlay restart'), cr.blocked || (cr.state === 'failed' ? cr.reason : ''));
+    }
+    if (w && w.rs && w.rs.phase === 'failed') add(L('The CarPlay restart'), w.rs.reason);
+    if (w && w.msg) add(L('The last answer'), w.msg.reason);
+    return out;
+}
+/** What the Store said: [[our label, its words]]. */
+function storeReasons(p) {
+    const sl = p.updater, out = [];
+    if (!sl) return out;
+    const r = safe(() => sl.row(), null), j = sl.job;
+    const add = (label, s) => { const t = s == null ? '' : String(s).trim(); if (t) out.push([label, t]); };
+    // under the header «STORE»: what each item is, not the Store's name again
+    if (r) { add(L('Why the Store holds the update'), r.blocked); add(L('The Store\'s error'), r.error); add(L('Maps on cluster says'), r.problem); }
+    if (j && j.raw && !(r && (j.raw === r.error || j.raw === r.blocked))) add(L('The update'), j.raw);
+    return out;
+}
+function reasonList(p, cv, x, y, list, B) {
+    if (!list.length) return say(p, cv, x, y + 24, L('nothing to say'), CW, C.dim);
+    for (const it of list) {
+        if (y + 24 + 28 > B) break;
+        y = say(p, cv, x, y + 24, it[0], CW, C.text, 22, 1);
+        y = rawNote(p, cv, x, y, it[1], CW, Math.max(1, Math.min(3, Math.floor((B - y) / 24)))) + 6;
+    }
+    return y;
+}
+const details = {
+    title: () => L('Map › Details'),
+    hint: () => L('What Maps on cluster and the Store said, in their own words (English).'),
+    draw(p, cv, v, bottom) {
+        p._mapRaw = [];
+        const B = Math.min(typeof bottom === 'number' && bottom > 0 ? bottom : 561, 561);
+        p.label(cv, X, 56 + 20, L('MAP AND CARPLAY'), CW);
+        reasonList(p, cv, X, 56 + 30, wocReasons(p), B);
+        p.label(cv, XR, 56 + 20, L('THE STORE'), CW);
+        let y = reasonList(p, cv, XR, 56 + 30, storeReasons(p), B);
+        // the logs service's own word, when it said one
+        const w = wocOf(p), st = w ? safe(() => w.logs(), null) : null;
+        if (st && st.error && y + 80 < B) { y = say(p, cv, XR, y + 30, L('The logs'), CW, C.text, 22, 1); rawNote(p, cv, XR, y, st.error, CW, 1); }
+    },
+    open(p) { sync(p); },
+    leave(p) { sync(p); },
     shown(p) { sync(p); },
     resume(p) { sync(p); },
 };
@@ -618,4 +841,4 @@ const more = {
 /** The raw reasons drawn in the last frame (English as they came), for tools/page_check.js. */
 function raw(p) { return (p && p._mapRaw) || []; }
 
-module.exports = { VIEWS: { map, mapMore: more }, card, cardLine, peek, sync, raw, lost };
+module.exports = { VIEWS: { map, mapMore: more, mapRaw: details }, card, cardLine, peek, sync, raw, lost, storeWhy };

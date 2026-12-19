@@ -44,6 +44,19 @@
  *      field, for the value it shows already, for a value it does not take; nothing at all in 30 min of a status coming
  *      and going without a press; «спрошенное» shown 3 s at most; after a CarPlay restart's done with no route: noRoute,
  *      not «не вернулась»; the card's line for no_route (green); the three new hud_why codes in both languages.
+ *   9. (0.36, B4 A1) The Store's updater (shared/store_link.js) on a stand-in updater.sock: the hello's bytes and nothing
+ *      else in 30 min without a press; the install request's exact bytes, one per press (a second press, a queued or
+ *      running one: none); none while moving, in the demo, with the lever not in P, with no speed, with the Store busy,
+ *      with the row blocked, while the head unit restarts, for a tool that is not installed or up to date; its answers (queued, running, done; a refusal said, never sent
+ *      again; no answer in 10 s); a state line of 300 KB taken, one over 1 MiB drops the link; no socket: no throw; the
+ *      page: «Обновить «Карты на приборах»» asks first and sends one line on «Да».
+ *  10. (0.36, B4 A2) Maps on cluster's logs service on a stand-in logs.sock: no connection without a press (30 min of
+ *      «Карта › Ещё»); a press parked: one connection, {"cmd":"save"} once; none while moving or in the demo, nor twice
+ *      in 10 s; the address shown, never in the log; the socket gone within a second of leaving «Карта › Ещё».
+ *  11. (0.36, B4 A4) The turn card on BMW's own view: {"cmd":"turn_card","mode":"..."} to the render alone, one per
+ *      press, none for the value it shows, a value it does not take, a render without turn_card or not ours.
+ *  7l also reads Maps on cluster's README, the old app's README and the Store texts (IA_DIR, the idrive-apps folder;
+ *      else two folders above MAPS_APP_DIR): no run of 7 words of our English and of 4 of our Russian is in them.
  */
 const fs = require('fs');
 const os = require('os');
@@ -64,8 +77,9 @@ const clock = PC.clock;
 const realWait = (ms) => new Promise((res) => timers.setTimeout(res, ms));
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'map_check-'));
-const SOCK = { ctl: path.join(TMP, 'ctl.sock'), patch: path.join(TMP, 'patch.sock'), pending: path.join(TMP, 'activation-pending'), boot: path.join(TMP, 'boot_id') };
-Object.assign(process.env, { WAZE_CTL: SOCK.ctl, WOC_PATCH: SOCK.patch, WOC_PENDING: SOCK.pending, WOC_BOOT_ID: SOCK.boot });
+const SOCK = { ctl: path.join(TMP, 'ctl.sock'), patch: path.join(TMP, 'patch.sock'), pending: path.join(TMP, 'activation-pending'), boot: path.join(TMP, 'boot_id'),
+    upd: path.join(TMP, 'updater.sock'), logs: path.join(TMP, 'logs.sock') };
+Object.assign(process.env, { WAZE_CTL: SOCK.ctl, WOC_PATCH: SOCK.patch, WOC_PENDING: SOCK.pending, WOC_BOOT_ID: SOCK.boot, MGU_UPDATER_SOCK: SOCK.upd, WOC_LOGS: SOCK.logs });
 fs.writeFileSync(SOCK.boot, 'b0b0b0b0-0000-4000-8000-000000000001\n');
 process.on('exit', () => { try { rm(TMP); } catch (e) { /* gone */ } });
 function rm(p) {
@@ -75,6 +89,7 @@ function rm(p) {
 }
 
 const WocCtl = require(path.join(SHARED, 'woc_ctl.js'));
+const StoreLink = require(path.join(SHARED, 'store_link.js'));
 const Waze = require(path.join(SHARED, 'waze.js'));
 const PT = require(path.join(SHARED, 'page_text.js'));
 const PM = require(path.join(SHARED, 'page_map.js'));
@@ -298,12 +313,112 @@ class FakePatchd {
     stop() { this.clients.slice().forEach((c) => { try { c.destroy(); } catch (e) { /* gone */ } }); return new Promise((res) => this.srv.close(() => res())); }
 }
 
-const R = new FakeRender(), P = new FakePatchd();
+/** 0.36: the Store's updater: any number of clients; its state after a hello (or 1 s), at each change; install as told (this.mode). */
+class FakeUpdater {
+    constructor() { this.reset(); }
+    reset() {
+        this.row = { id: 'waze-on-cluster', kind: 'tool', title: 'Maps on cluster', version: '0.20.0', installed: '0.19.0', status: 'update', blocked: null, queued: false, pendingReboot: false, problem: null, error: null };
+        this.busy = null; this.rebooting = false; this.lines = []; this.connects = []; this.live = 0; this.clients = []; this.mode = 'accept'; this.pad = 0;
+    }
+    state(rid) {
+        const st = { type: 'state', updater: { version: '0.9.0' }, online: true, busy: this.busy, rebooting: this.rebooting,
+            components: [{ id: 'cluster-render', kind: 'tool', title: 'Cluster renderer', version: '0.9.5', installed: '0.9.5', status: 'installed', queued: false }, this.row],
+            sources: [{ id: 'a-source', status: 'ok' }] };
+        if (this.pad) st.offers = [{ id: 'x', description: 'x'.repeat(this.pad) }];
+        if (rid !== undefined) st.rid = rid;
+        return JSON.stringify(st) + '\n';
+    }
+    start() {
+        try { fs.unlinkSync(SOCK.upd); } catch (e) { /* none */ }
+        this.srv = net.createServer((c) => {
+            ACT++;
+            this.connects.push(vnow()); this.live++; this.clients.push(c);
+            c.on('close', () => { ACT++; this.live--; const i = this.clients.indexOf(c); if (i >= 0) this.clients.splice(i, 1); });
+            c.on('error', () => {});
+            let buf = '', greeted = false;
+            const greet = () => { if (!greeted) { greeted = true; this.to(c, this.state()); } };
+            const t = setTimeout(greet, 1000);
+            c.setEncoding('utf8');
+            c.on('data', (d) => {
+                ACT++; buf += d;
+                let i;
+                while ((i = buf.indexOf('\n')) >= 0) {
+                    const ln = buf.slice(0, i); buf = buf.slice(i + 1);
+                    this.lines.push(ln); EVERY.push(['updater', ln]);
+                    let m = null;
+                    try { m = JSON.parse(ln); } catch (e) { m = null; }
+                    if (!m) continue;
+                    if (m.op === 'hello') { clearTimeout(t); greet(); continue; }
+                    clearTimeout(t); greeted = true;
+                    this.handle(c, m);
+                }
+            });
+        });
+        return new Promise((res) => this.srv.listen(SOCK.upd, res));
+    }
+    to(c, s) { try { ACT++; c.write(s); } catch (e) { /* gone */ } }
+    all() { const s = this.state(); this.clients.forEach((c) => this.to(c, s)); }
+    handle(c, m) {
+        if (m.op !== 'install') { this.to(c, JSON.stringify({ type: 'error', op: m.op, error: 'unknown op ' + JSON.stringify(m.op), rid: m.rid }) + '\n'); return; }
+        if (this.mode === 'silent') return;
+        if (this.mode === 'refuse') { this.to(c, JSON.stringify({ type: 'error', op: 'install', error: 'waze-on-cluster is not in any source', rid: m.rid }) + '\n'); return; }
+        if (this.mode === 'fail') {
+            this.row.queued = true; this.to(c, this.state(m.rid));
+            setTimeout(() => { this.row.queued = false; this.row.error = 'download: the test source answered 404'; this.all(); }, 1000);
+            return;
+        }
+        // accept: queued at once (the direct answer), downloading 1 s later, installed 3 s later (the render restarts)
+        this.row.queued = true; this.to(c, this.state(m.rid));
+        setTimeout(() => { this.row.queued = false; this.busy = { id: 'waze-on-cluster', phase: 'download', progress: 1000, total: 4000 }; this.all(); }, 1000);
+        setTimeout(() => { this.busy = { id: 'waze-on-cluster', phase: 'install', progress: 4000, total: 4000 }; this.all(); }, 2000);
+        setTimeout(() => { this.busy = null; this.row.installed = '0.20.0'; this.row.status = 'installed'; this.row.pendingReboot = true; this.all(); }, 3000);
+    }
+    stop() { this.clients.slice().forEach((c) => { try { c.destroy(); } catch (e) { /* gone */ } }); return new Promise((res) => this.srv.close(() => res())); }
+}
+
+/** 0.36: Maps on cluster's logs service: a state at each connection and change; save: saving, then saved (or this.err) 2 s later. */
+class FakeLogs {
+    constructor() { this.reset(); }
+    reset() { this.lines = []; this.connects = []; this.closes = []; this.live = 0; this.clients = []; this.st = { ev: 'state', url: LOGS_URL, saving: false, error: null, saved: null, archives: [] }; this.err = null; }
+    start() {
+        try { fs.unlinkSync(SOCK.logs); } catch (e) { /* none */ }
+        this.srv = net.createServer((c) => {
+            ACT++;
+            this.connects.push(vnow()); this.live++; this.clients.push(c);
+            c.on('close', () => { ACT++; this.live--; this.closes.push(vnow()); const i = this.clients.indexOf(c); if (i >= 0) this.clients.splice(i, 1); });
+            c.on('error', () => {});
+            let buf = '';
+            c.setEncoding('utf8');
+            c.on('data', (d) => {
+                ACT++; buf += d;
+                let i;
+                while ((i = buf.indexOf('\n')) >= 0) {
+                    const ln = buf.slice(0, i); buf = buf.slice(i + 1);
+                    this.lines.push(ln); EVERY.push(['logs', ln]);
+                    let m = null;
+                    try { m = JSON.parse(ln); } catch (e) { m = null; }
+                    if (m && m.cmd === 'save' && !this.st.saving) {
+                        this.set({ saving: true, error: null });
+                        setTimeout(() => this.set(this.err ? { saving: false, error: this.err } : { saving: false, saved: 'woc-logs-20261219T120000Z.tar.gz', archives: [{ name: 'woc-logs-20261219T120000Z.tar.gz', size: 812000, mtime: Date.now() }] }), 2000);
+                    }
+                }
+            });
+            this.to(c, this.st);
+        });
+        return new Promise((res) => this.srv.listen(SOCK.logs, res));
+    }
+    to(c, o) { try { ACT++; c.write(JSON.stringify(o) + '\n'); } catch (e) { /* gone */ } }
+    set(o) { Object.assign(this.st, o); this.clients.forEach((c) => this.to(c, this.st)); }
+    stop() { this.clients.slice().forEach((c) => { try { c.destroy(); } catch (e) { /* gone */ } }); return new Promise((res) => this.srv.close(() => res())); }
+}
+const LOGS_URL = 'http://192.0.2.1:8475/0123456789abcdef0123456789abcdef/';
+
+const R = new FakeRender(), P = new FakePatchd(), U = new FakeUpdater(), G = new FakeLogs();
 
 /* ---------------- a world: the real page on its engines, with Maps on cluster here ---------------- */
 async function world(name, o) {
     o = o || {};
-    R.reset(); P.reset();
+    R.reset(); P.reset(); U.reset(); G.reset();
     if (o.render) Object.assign(R.st, o.render);
     if (o.ps) Object.assign(P.ps, o.ps);
     const w = await PC.makeWorld(Object.assign({ name, lang: o.lang || 'ru', values: Object.assign({ c_mapInTheme: true, c_hudLayout: 'track', c_byMode: false }, o.values || {}) }, o.world || {}));
@@ -325,6 +440,16 @@ async function openMap(w) {
     await PC.pressAt(w, s, i);
     await pass(600, 100);
     return w.frame();
+}
+/** 0.36 (A7): from «Карта», «Ещё › Подробнее»: the reasons as they came (page_map.js raw()), and back to «Карта». */
+async function rawOf(w) {
+    let s = await PC.pressKey(w, await w.frame(), 'open:mapMore');
+    s = await PC.pressKey(w, s, 'open:mapRaw');
+    await pass(200, 100);
+    s = await w.frame();
+    const raw = PM.raw(w.page).slice();
+    await PC.back(w); await PC.back(w); await pass(300, 100);
+    return raw;
 }
 const ctlOpen = () => R.live > 0 && !!R.owner;
 const linesOf = (who) => (who === 'render' ? R.lines : P.lines);
@@ -503,7 +628,9 @@ async function patchSocket() {
     await PC.back(w); await pass(600, 100);
     for (let i = 0; i < 30; i++) { P.set({ wifi: { band: i % 2 ? '5' : '2.4' } }); await pass(60000, 10000); }
     ok(cmds(/"cmd":"status"/).length === 0, T + ': 30 min with «Карта» open and statuses coming: 0 {"cmd":"status"}', String(cmds(/"cmd":"status"/).length));
-    // «Обновить состояние»: one per press, 10 s apart
+    // «Обновить состояние» (0.36: the developer's row): one per press, 10 s apart
+    const D = require(path.join(SHARED, 'page_dev.js')), devWas = D.devOn;
+    D.devOn = () => true;
     s = await PC.pressKey(w, await w.frame(), 'open:mapMore'); await pass(300, 100);
     s = await w.frame();
     s = await PC.pressKey(w, s, 'status'); await pass(300, 100);
@@ -516,6 +643,9 @@ async function patchSocket() {
     s = await w.frame();
     s = await PC.pressKey(w, s, 'status'); await pass(300, 100);
     ok(cmds(/"cmd":"status"/).length === 2, T + ': 10 s later: one more', String(cmds(/"cmd":"status"/).length));
+    D.devOn = devWas;
+    s = await w.frame();
+    ok(s.keys.indexOf('status') < 0 && !s.has(/^Обновить состояние$/), T + ': (0.36) without the developer mode no «Обновить состояние» on «Карта › Ещё»', s.keys.join(' '));
     // the main screen: patchd's socket goes
     await PC.back(w); await PC.back(w); await pass(1000, 100);
     ok(P.live === 0, T + ': back on the main screen: patchd\'s socket gone', String(P.live));
@@ -948,7 +1078,8 @@ async function restart() {
         s = await w.frame();
         const words = mode === 'limit' ? /можно снова через 80 с/ : /здесь CarPlay отдельно не перезапустить: нужен перезапуск iDrive/;
         const raw = mode === 'limit' ? /restarted 40 s ago; possible again in 80 s/ : /recmgr did not load a carplay restart entry this boot/;
-        ok(s.has(words) && s.has(raw), T + ': refused (' + mode + '): our words and patchd\'s reason under them', clip(s.all.join(' / ')));
+        const why = await rawOf(w);
+        ok(s.has(words) && !s.has(raw) && why.some((x) => raw.test(x)), T + ': refused (' + mode + '): our words on «Карта», patchd\'s reason in «Ещё › Подробнее» (0.36)', clip(s.all.join(' / ')) + ' | ' + clip(why.join(' | ')));
         await pass(300000, 5000);
         ok(cmds(/carplay-restart/).length === 1, T + ': refused (' + mode + '): never sent again (5 min)', String(cmds(/carplay-restart/).length));
         stop(); await PC.back(w); done(w); await pass(1500, 250);
@@ -983,7 +1114,8 @@ async function restart() {
     if (s.keys.indexOf('restore') >= 0) { s = await PC.pressKey(w, s, 'restore'); s = await PC.pressKey(w, s, 'confirm:yes'); }
     await pass(1500, 250);
     s = await w.frame();
-    ok(s.has(/CarPlay не перезапустился: выключите и включите машину/) && s.has(/systemctl start failed/), T + ': failed (error): our words and patchd\'s reason', clip(s.all.join(' / ')));
+    const why2 = await rawOf(w);
+    ok(s.has(/CarPlay не перезапустился: выключите и включите машину/) && why2.some((x) => /systemctl start failed/.test(x)), T + ': failed (error): our words, patchd\'s reason in «Подробнее»', clip(s.all.join(' / ')) + ' | ' + clip(why2.join(' | ')));
     stop(); await PC.back(w); done(w); await pass(1500, 250);
     // the end's own line missed (only the status says done): taken from the status
     w = await world(T + ' quiet end', { render: LOST });
@@ -1209,7 +1341,7 @@ async function cardOrder() {
 function licence() {
     const T = '7 licence';
     const dir = process.env.MAPS_APP_DIR;
-    if (!dir) { skip(T + ': our words vs Maps on cluster\'s', 'MAPS_APP_DIR not set (the old app\'s folder: its locales/ru.json and package/locales/ru.json)'); return; }
+    if (!dir) { noticeClaim(); skip(T + ': our words vs Maps on cluster\'s', 'MAPS_APP_DIR not set (the old app\'s folder: its locales/ru.json and package/locales/ru.json)'); return; }
     let files = [];
     try { files = ['locales', 'package/locales'].map((d) => JSON.parse(fs.readFileSync(path.join(dir, d, 'ru.json'), 'utf8'))); } catch (e) { ok(false, T + ': Maps on cluster\'s locales readable', e.message); return; }
     const norm = (x) => String(x).toLowerCase().replace(/[—–\-:;,.«»"'’…!?()]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1222,6 +1354,49 @@ function licence() {
     const ru = ruMine.filter((x) => words3(x) && ruTheirs.has(norm(x)) && OWNER_NAMES.indexOf(x) < 0), en = enMine.filter((x) => words3(x) && enTheirs.has(norm(x)));
     ok(ruTheirs.size > 50 && !ru.length, T + ': none of our ' + ruMine.length + ' Russian strings is one of Maps on cluster\'s (' + ruTheirs.size + ') of 3 words or more', J(ru));
     ok(enTheirs.size > 50 && !en.length, T + ': none of our ' + enMine.length + ' English strings is one of Maps on cluster\'s English (' + enTheirs.size + ') of 3 words or more', J(en));
+    // 0.36 (B4): Maps on cluster's own README, the old app's README and their Store texts (the hole of the 0.34 review):
+    // no run of 7 words of our English strings is in the English ones, no run of 4 of our Russian ones in the Russian
+    const IA = process.env.IA_DIR || path.resolve(dir, '..', '..');
+    noticeClaim();
+    const at = (rel) => path.join(IA, rel);
+    if (!fs.existsSync(at('native/waze-on-cluster/README.md')) || !fs.existsSync(at('release/texts/ru.json'))) {
+        skip(T + ': our words vs Maps on cluster\'s README and the Store texts', 'not found under ' + IA + ' (IA_DIR: the idrive-apps folder)');
+        return;
+    }
+    const enText = [], ruText = [];
+    try {
+        enText.push(fs.readFileSync(at('native/waze-on-cluster/README.md'), 'utf8'), fs.readFileSync(at('apps/robertn_waze_cluster/README.md'), 'utf8'));
+        ['native/waze-on-cluster/component.json', 'apps/robertn_waze_cluster/mgu-app.json'].forEach((f) => {
+            try { const j = JSON.parse(fs.readFileSync(at(f), 'utf8')); enText.push(String(j.title || '') + '. ' + String(j.description || '')); } catch (e) { /* not there */ }
+        });
+        const texts = JSON.parse(fs.readFileSync(at('release/texts/ru.json'), 'utf8'));
+        Object.keys(texts).forEach((k) => ruText.push(String(texts[k].title || '') + '. ' + String(texts[k].description || '')));
+    } catch (e) { ok(false, T + ': Maps on cluster\'s README and the Store texts readable', e.message); return; }
+    const toks = (x) => String(x).toLowerCase().replace(/[`*_#|<>\[\]{}()—–\-:;,.«»"'’…!?\/\\=]/g, ' ').split(/\s+/).filter(Boolean);
+    const grams = (x, n, set) => { const w = toks(x); for (let i = 0; i + n <= w.length; i++) set.add(w.slice(i, i + n).join(' ')); return set; };
+    const EN = new Set(), RU = new Set();
+    enText.forEach((t) => grams(t, 7, EN));
+    ruText.forEach((t) => grams(t, 4, RU));
+    const hitEn = enMine.filter((k) => Array.from(grams(k, 7, new Set())).some((g) => EN.has(g)));
+    const hitRu = ruMine.filter((v) => Array.from(grams(v, 4, new Set())).some((g) => RU.has(g)));
+    ok(EN.size > 5000 && RU.size > 20 && !hitEn.length && !hitRu.length, T + ': no run of 7 words of our ' + enMine.length + ' English strings in Maps on cluster\'s README, the old app\'s README or its Store texts (' + EN.size +
+        '), none of 4 of our Russian ones in the Store\'s Russian texts (' + RU.size + ')', J(hitEn.concat(hitRu).slice(0, 6)));
+}
+
+/**
+ * 0.36 (B4): NOTICE item 2 tells the truth about cluster_render_client.js (MPL-2.0): changed for Cat Clusters, each change
+ * marked, and its header says so. Run with the licence step, and on its own when MAPS_APP_DIR is not set.
+ */
+function noticeClaim() {
+    if (noticeClaim.done) return;
+    noticeClaim.done = true;
+    const T = '7l NOTICE';
+    let notice = '', client = '';
+    try { notice = fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'NOTICE'), 'utf8'); client = fs.readFileSync(path.join(SHARED, 'cluster_render_client.js'), 'utf8'); } catch (e) { ok(false, T + ': NOTICE and the client readable', e.message); return; }
+    const item = (/\n2\. cluster_render_client\.js:[\s\S]*?(?=\n\n)/.exec(notice) || [''])[0];
+    const marks = (client.match(/Cat Clusters change/g) || []).length, head = client.split('\n').slice(0, 4).join('\n');
+    ok(marks > 0 && !/Unmodified/i.test(item) && /modified for Cat Clusters/.test(item) && /Cat Clusters change/.test(item) && /^\/\/ Modified for Cat Clusters/m.test(head) && /SPDX-License-Identifier: MPL-2\.0/.test(head),
+        T + ': item 2 says cluster_render_client.js is modified (its ' + marks + ' «Cat Clusters change» marks), its header too, still MPL-2.0', J([item, head]));
 }
 
 /* ---------------- 8. «Карта на HUD» (0.34, Maps on cluster 0.19) ---------------- */
@@ -1350,11 +1525,308 @@ async function smartHud() {
     i18n.forceLanguage('en');
 }
 
+/* ---------------- 9. the Store's updater (0.36, B4 A1: shared/store_link.js) ---------------- */
+function storeLink(pk, extra) {
+    const lines = [];
+    const sl = new StoreLink(Object.assign({ log: { info: (x) => lines.push(x), warn: (x) => lines.push('W ' + x), error: (x) => lines.push('E ' + x) }, parked: () => pk.v,
+        app: { id: 'cat_clusters', version: '9.9.9' } }, extra || {}));
+    sl.lines = lines;
+    return sl;
+}
+const parkW = (w) => { w.woc.spd.v = 0; w.woc.spd.at = mono(); w.woc.spd.still = mono() - 10000; };
+async function store() {
+    const T = '9 the Store';
+    const HELLO = '{"op":"hello","id":"cat_clusters","version":"9.9.9","language":"en"}';
+    const INSTALL = (n) => '{"op":"install","id":"waze-on-cluster","rid":' + n + '}';
+    const PARKED = { ok: true, why: null }, pk = { v: PARKED };
+    // the hello's bytes; then nothing in 30 min of states coming and going, parked and not, with no press
+    U.reset();
+    let sl = storeLink(pk);
+    sl.want(true);
+    await pass(600, 100);
+    const r0 = sl.row();
+    ok(J(U.lines) === J([HELLO]) && r0 && r0.installed === '0.19.0' && r0.version === '0.20.0' && r0.status === 'update' && sl.can().ok,
+        T + ' 9a: connected while wanted: the hello ' + HELLO + ', the row read (0.19.0, the Store has 0.20.0), the button allowed parked', J([U.lines, r0, sl.can()]));
+    for (let i = 0; i < 30; i++) { U.row.problem = i % 2 ? 'the test\'s problem' : null; U.all(); pk.v = i % 3 ? PARKED : { ok: false, why: 'moving' }; await pass(60000, 10000); }
+    ok(U.lines.length === 1, T + ' 9a: 30 min of states, parked and moving, no press: nothing but the hello', J(U.lines.slice(1, 4)));
+    // not parked, each reason: no line, the reason as the code
+    const why = [];
+    for (const w of ['moving', 'demo', 'notP', 'noSpeed', 'hold']) { pk.v = { ok: false, why: w, n: 3 }; why.push([w, sl.update(), sl.can().n]); }
+    await pass(500, 100);
+    ok(U.lines.length === 1 && why.every((x) => x[0] === x[1]) && why[4][2] === 3, T + ' 9b: moving, the demo, the lever not in P, no speed, standing too short: no line, the reason as the answer', J(why));
+    // one press, one line: a second press while ours waits, and while it is queued or runs: none
+    pk.v = PARKED;
+    const a = sl.update(), b = sl.update();
+    await pass(300, 100);
+    const ph1 = sl.job && sl.job.phase, c = sl.update();
+    ok(a === null && b === 'asking' && J(U.lines.slice(1)) === J([INSTALL(1)]) && ph1 === 'queued' && c === 'ours',
+        T + ' 9c: parked: ' + INSTALL(1) + ' once; pressed again before the answer: «asking», once queued: «ours», nothing more', J([a, b, ph1, c, U.lines.slice(1)]));
+    await pass(1200, 200);
+    const ph2 = sl.job && sl.job.phase, pr = sl.job && sl.job.busy;
+    await pass(2500, 250);
+    const ph3 = sl.job && sl.job.phase;
+    ok(ph2 === 'running' && pr && pr.phase === 'download' && ph3 === 'done' && sl.job.reboot === true && sl.can().why === 'upToDate' && U.lines.length === 2,
+        T + ' 9c: then running (download), done with «after an iDrive restart»; the row up to date, no other line', J([ph2, pr, ph3, sl.job, sl.can(), U.lines.length]));
+    ok(sl.lines.some((l) => /update of Maps on cluster asked \(0\.19\.0 -> 0\.20\.0\)/.test(l)) && sl.lines.some((l) => /updated to 0\.20\.0/.test(l)) && !sl.lines.some((l) => /^E /.test(l)),
+        T + ' 9c: the log: asked (versions), updated; no error', J(sl.lines));
+    sl.close(); await pass(500, 100);
+    // a refusal: its code, its words kept; never sent again
+    for (const mode of ['refuse', 'fail']) {
+        U.reset(); U.mode = mode;
+        sl = storeLink(pk); sl.want(true); await pass(600, 100);
+        sl.update(); await pass(1500, 250);
+        const j = sl.job;
+        await pass(300000, 10000);
+        const want = mode === 'refuse' ? ['failed', 'notListed', 'waze-on-cluster is not in any source'] : ['failed', 'failed', 'download: the test source answered 404'];
+        ok(j && j.phase === want[0] && j.code === want[1] && j.raw === want[2] && U.lines.filter((l) => /install/.test(l)).length === 1,
+            T + ' 9d: ' + (mode === 'refuse' ? 'refused' : 'failed after queued') + ': ' + want[1] + ' with the Store\'s words; never sent again (5 min)', J([j, U.lines.length]));
+        sl.close(); await pass(500, 100);
+    }
+    // no answer within 10 s: said, not asked again
+    U.reset(); U.mode = 'silent';
+    sl = storeLink(pk); sl.want(true); await pass(600, 100);
+    sl.update(); await pass(9000, 1000);
+    const early = sl.job && sl.job.phase;
+    await pass(1500, 250);
+    const late = sl.job && sl.job.phase;
+    await pass(120000, 10000);
+    ok(early === 'asking' && late === 'noAnswer' && U.lines.filter((l) => /install/.test(l)).length === 1, T + ' 9e: no answer in 10 s: «noAnswer», never sent again (2 min)', J([early, late, U.lines]));
+    sl.close(); await pass(500, 100);
+    // the Store busy with another component; Maps on cluster not installed; up to date: no button, nothing sent
+    U.reset();
+    sl = storeLink(pk); sl.want(true); await pass(600, 100);
+    U.busy = { id: 'cluster-render', phase: 'download', progress: 1, total: 9 }; U.all(); await pass(400, 100);
+    const busy = [sl.can().why, sl.update()];
+    // an update there, but the row blocked by the Store, or the updater restarting the head unit: no line either
+    U.busy = null; U.row.blocked = 'held back by the test'; U.all(); await pass(400, 100);
+    const blocked = [sl.can().why, sl.update()];
+    U.row.blocked = null; U.rebooting = true; U.all(); await pass(400, 100);
+    const restarting = [sl.can().why, sl.update()];
+    U.rebooting = false; U.all(); await pass(400, 100);
+    const free = sl.can().ok;
+    U.row.installed = null; U.row.status = 'available'; U.all(); await pass(400, 100);
+    const notInst = [sl.can().why, sl.update()];
+    U.row.installed = '0.20.0'; U.row.status = 'installed'; U.all(); await pass(400, 100);
+    const upToDate = [sl.can().why, sl.update()];
+    U.row = null; U.all(); await pass(400, 100);
+    const unlisted = [sl.can().why, sl.update()];
+    ok(J([busy, notInst, upToDate, unlisted]) === J([['storeBusy', 'storeBusy'], ['notInstalled', 'notInstalled'], ['upToDate', 'upToDate'], ['notListed', 'notListed']]) && U.lines.length === 1,
+        T + ' 9f: the Store busy with another, not installed (0.36 installs nothing), up to date, in no source: no line, each its code', J([busy, notInst, upToDate, unlisted, U.lines.length]));
+    ok(J([blocked, restarting]) === J([['blocked', 'blocked'], ['restarting', 'restarting']]) && free && U.lines.length === 1,
+        T + ' 9f: an update there, but the row blocked by the Store, or the head unit restarting: no line, «blocked» / «restarting»; both gone: the button back', J([blocked, restarting, free, U.lines.length]));
+    sl.close(); await pass(500, 100);
+    // a state of 300 KB taken; one over 1 MiB drops the connection (and it comes back while wanted)
+    U.reset(); U.pad = 300000;
+    sl = storeLink(pk); sl.want(true); await pass(600, 100);
+    const big = !!sl.row();
+    U.pad = 1100000; U.all(); await pass(600, 100);
+    const dropped = sl.lines.some((l) => /over 1 MiB/.test(l));
+    U.pad = 0; await pass(6000, 500);
+    ok(big && dropped && !!sl.row() && U.connects.length === 2, T + ' 9g: a state of 300 KB read; one over 1 MiB drops the link (logged), connected again 5 s later', J([big, dropped, U.connects.length]));
+    sl.close(); await pass(500, 100);
+    // no updater at all: no throw, «noUpdater», tried again every 5 s only while wanted
+    sl = storeLink(pk, { path: path.join(TMP, 'none.sock') });
+    const env = process.env.MGU_UPDATER_SOCK; delete process.env.MGU_UPDATER_SOCK;
+    const sl2 = storeLink(pk, { path: path.join(TMP, 'none.sock') });
+    process.env.MGU_UPDATER_SOCK = env;
+    sl2.want(true); await pass(11000, 500);
+    const none = [sl2.can().why, sl2.update(), sl2.counts.connects];
+    sl2.want(false); await pass(30000, 5000);
+    ok(none[0] === 'noUpdater' && none[1] === 'noUpdater' && none[2] >= 2 && none[2] <= 4 && sl2.counts.connects === none[2], T + ' 9h: no updater socket: «noUpdater», no throw; tried every 5 s while wanted, never after', J([none, sl2.counts.connects]));
+    sl.close(); sl2.close();
+    // status(cb) without the view: connects for one state, answers the row, closes (the hello, nothing else)
+    U.reset();
+    const sl3 = storeLink(pk);
+    let got = 'none';
+    sl3.status((r) => { got = r; });
+    await pass(1500, 100);
+    ok(got && got !== 'none' && got.installed === '0.19.0' && got.version === '0.20.0' && U.connects.length === 1 && U.live === 0 && J(U.lines) === J([HELLO]),
+        T + ' 9h: status(cb) without the view: one connection, the hello, the row answered, closed again', J([got, U.connects.length, U.live, U.lines]));
+    sl3.close();
+    // the Store's refusals in codes
+    const RC = [['forbidden', 'forbidden'], ['unknown op "install"', 'oldUpdater'], ['the head unit is restarting', 'restarting'], ['waze-on-cluster is not in any source', 'notListed'],
+        ['waze-on-cluster is in no source', 'notListed'], ['waze-on-cluster: no source of its own lists it', 'notListed'], ['waze-on-cluster is already installed from x', 'otherSource'],
+        ['"Maps on cluster" is for iDrive 8', 'incompatible'], ['"Maps on cluster" needs a renderer: install Cluster renderer first', 'needs'], ['something new', 'refused']];
+    const badRC = RC.filter((x) => StoreLink.refusalCode(x[0]) !== x[1]);
+    ok(!badRC.length, T + ' 9i: the Store\'s refusals as codes (' + RC.length + ')', J(badRC));
+    // main.js: the link made once, after the map link, parked by its rule, given to the page before start(); app.json ships it
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'main.js'), 'utf8'), app = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps', 'cat_clusters', 'app.json'), 'utf8'));
+    const at = (x) => mainSrc.indexOf(x);
+    ok(at('new WocCtl(') > 0 && at('new StoreLink(') > at('new WocCtl(') && /new StoreLink\(\{ log: base\.log, parked: \(\) => wc\.parked\(\)/.test(mainSrc) && at('page.updater = updater;') > at('new Page(') &&
+        at('page.updater = updater;') < at('page.start();') && (app.shared || []).indexOf('store_link.js') >= 0 && !/"waze-on-cluster"/.test(JSON.stringify(app.requires || {})),
+        T + ' 9k: main.js makes the Store link after the map link, parked by its rule, and gives it to the page before start(); app.json ships store_link.js and requires no waze-on-cluster');
+    // the page: «Обновить «Карты на приборах»» in «Карта › Ещё»: a question first, one line on «Да», none twice
+    const w = await world(T + ' page');
+    try {
+        let s0 = await openMap(w);
+        const stop = (() => { parkW(w); const t = setInterval(() => parkW(w), 500); return () => clearInterval(t); })();
+        let s = await PC.pressKey(w, s0, 'open:mapMore'); await pass(1500, 250);
+        s = await w.frame();
+        const n0 = U.lines.length;
+        const has = s.keys.indexOf('storeUpdate') >= 0 && s.has(/^«Карты на приборах» 0\.19\.0, в Store есть 0\.20\.0$/);
+        s = await PC.pressKey(w, s, 'storeUpdate'); await pass(300, 100);
+        const asked = !!w.page.confirm && U.lines.length === n0;
+        s = await PC.pressKey(w, await w.frame(), 'confirm:yes'); await pass(400, 100);
+        s = await w.frame();
+        const sent = U.lines.slice(n0);
+        ok(has && asked && J(sent) === J([INSTALL(1)]) && s.keys.indexOf('storeUpdate') < 0, T + ' 9j: the page: the button parked, a question first (nothing sent), ' + INSTALL(1) + ' on «Да», the button gone',
+            J([has, asked, sent, s.keys]));
+        await pass(4000, 250);
+        s = await w.frame();
+        ok(s.has(/^Обновлено до 0\.20\.0: заработает после перезапуска iDrive$/) && U.lines.slice(n0).length === 1, T + ' 9j: then «Обновлено до 0.20.0: заработает после перезапуска iDrive», no other line', clip(s.all.join(' / ')));
+        await PC.back(w); await pass(1500, 250);
+        ok(U.live === 0, T + ' 9j: «Карта› Ещё» left for «Карта»: the updater\'s socket closed', String(U.live));
+        stop();
+    } finally { done(w); }
+    await pass(1500, 250);
+}
+
+/* ---------------- 10. the logs service (0.36, B4 A2: woc_ctl.js saveLogs) ---------------- */
+async function logs() {
+    const T = '10 the logs';
+    let w = await world(T);
+    try {
+        let s = await openMap(w);
+        s = await PC.pressKey(w, s, 'open:mapMore'); await pass(600, 100);
+        // no press: no connection (connecting would start the service) in 30 min
+        parkW(w);
+        for (let i = 0; i < 30; i++) { parkW(w); await pass(60000, 10000); }
+        ok(G.connects.length === 0, T + ': 30 min of «Карта › Ещё», no press: no connection to the logs service', String(G.connects.length));
+        // moving: the button off, nothing
+        w.woc.spd.v = 30; w.woc.spd.at = mono(); w.woc.spd.still = 0;
+        s = await w.frame();
+        const offMoving = s.keys.indexOf('logsSave') < 0 && s.has(/^машина едет$/), r1 = w.woc.saveLogs();
+        // the demo: nothing either
+        parkW(w);
+        const m0 = w.woc.motion;
+        w.woc.motion = Object.assign({}, m0, { demo: () => true });
+        const r2 = w.woc.saveLogs();
+        w.woc.motion = m0;
+        await pass(500, 100);
+        ok(offMoving && r1.why === 'moving' && r2.why === 'demo' && G.connects.length === 0, T + ': moving and in the demo: no press possible, no connection', J([offMoving, r1, r2, G.connects.length]));
+        // parked: one press, one connection, one line; again within 10 s: nothing
+        parkW(w);
+        s = await w.frame();
+        s = await PC.pressKey(w, s, 'logsSave'); await pass(300, 100);
+        const again = w.woc.saveLogs();
+        await pass(300, 100);
+        ok(G.connects.length === 1 && J(G.lines) === J(['{"cmd":"save"}']) && again.why === 'saving', T + ': parked: one connection, {"cmd":"save"} once; again at once: «saving», nothing sent', J([G.connects.length, G.lines, again]));
+        s = await w.frame();
+        const saving = s.has(/^Сохраняю журналы…$/);
+        await pass(2500, 250);
+        s = await w.frame();
+        const url = s.has(new RegExp('^' + LOGS_URL.replace(/\./g, '\\.') + '$')) && s.has(/^Сохранено\. На телефоне в точке доступа машины откройте:$/);
+        const waitOff = s.keys.indexOf('logsSave') < 0 || w.woc.can('logs').ok;
+        ok(saving && url, T + ': «Сохраняю журналы…», then «Сохранено…» and the address for the phone', clip(s.all.join(' / ')));
+        // the save over, a press within 10 s of the last: nothing (one press, one line), the button off meanwhile
+        parkW(w);
+        const soon = w.woc.saveLogs();
+        await pass(300, 100);
+        ok(soon.why === 'wait' && soon.n > 0 && G.lines.length === 1 && (await w.frame()).keys.indexOf('logsSave') < 0, T + ': the save over, pressed again within 10 s: «wait», nothing sent, the button off', J([soon, G.lines.length]));
+        await pass(10000, 1000);
+        parkW(w);
+        const r3 = w.woc.saveLogs();
+        await pass(300, 100);
+        ok(r3.ok && J(G.lines) === J(['{"cmd":"save"}', '{"cmd":"save"}']) && G.connects.length === 1 && waitOff, T + ': 10 s later a press saves again on the same connection', J([r3, G.lines, G.connects.length]));
+        ok(!w.logLines.some((l) => l.indexOf(LOGS_URL) >= 0 || /0123456789abcdef0123456789abcdef/.test(l)) && w.logLines.some((l) => /map: logs saved \(793 KB\)/.test(l)),
+            T + ': the log says «logs saved (793 KB)», never the address or its token', clip(w.logLines.filter((l) => /logs/.test(l)).join(' | ')));
+        // leaving «Карта › Ещё»: the socket gone within a second
+        await PC.back(w); await pass(1200, 200);
+        ok(G.live === 0, T + ': «Карта › Ещё» left: the logs service\'s socket closed within a second', String(G.live));
+        // left while it packs: back 10 s later, no «saving» held over: the button there again, nothing sent by itself
+        await pass(10000, 1000);
+        s = await PC.pressKey(w, await w.frame(), 'open:mapMore'); await pass(300, 100);
+        parkW(w);
+        s = await PC.pressKey(w, await w.frame(), 'logsSave'); await pass(200, 100);
+        const nSave = G.lines.length;
+        await PC.back(w); await pass(1200, 200);
+        await pass(10000, 1000);
+        s = await PC.pressKey(w, await w.frame(), 'open:mapMore'); await pass(300, 100);
+        parkW(w);
+        s = await w.frame();
+        ok(G.live === 0 && s.keys.indexOf('logsSave') >= 0 && !s.has(/^Сохраняю журналы…$/) && G.lines.length === nSave && G.connects.length === 2,
+            T + ': left while saving, back 10 s later: no «Сохраняю журналы…» held over, the button there, no connection by itself', J([G.live, s.keys.indexOf('logsSave'), G.lines.length, G.connects.length]));
+        await PC.back(w); await pass(1200, 200);
+    } finally { done(w); }
+    await pass(1500, 250);
+    // no logs service (an older Maps on cluster): said, no throw
+    w = await world(T + ' none');
+    try {
+        await G.stop();
+        let s = await openMap(w);
+        s = await PC.pressKey(w, s, 'open:mapMore'); await pass(300, 100);
+        parkW(w);
+        s = await PC.pressKey(w, await w.frame(), 'logsSave'); await pass(600, 100);
+        s = await w.frame();
+        ok(s.has(/^Эти «Карты на приборах» не умеют сохранять журналы: обновите их$/), T + ': no logs service: «Эти «Карты на приборах» не умеют сохранять журналы: обновите их»', clip(s.all.join(' / ')));
+    } finally { done(w); await G.start(); }
+    await pass(1500, 250);
+    // RT-1 (0.36.0): the service drops its socket while it says «saving» (it died mid-save): no «saving» held until the
+    // app restarts: «нет ответа от «Карт на приборах»», the button back once the 10 s are over; left and back: the same
+    w = await world(T + ' died');
+    try {
+        let s = await openMap(w);
+        s = await PC.pressKey(w, s, 'open:mapMore'); await pass(300, 100);
+        parkW(w);
+        s = await PC.pressKey(w, await w.frame(), 'logsSave'); await pass(300, 100);
+        const was = w.woc.logs();
+        G.clients.slice().forEach((c) => { try { c.destroy(); } catch (e) { /* gone */ } });
+        await pass(600, 100);
+        await pass(10000, 1000);
+        parkW(w);
+        s = await w.frame();
+        const c1 = w.woc.can('logs'), st1 = w.woc.lg.st;
+        const ok1 = !!was && was.saving === true && c1.ok && !(st1 && st1.saving) && s.keys.indexOf('logsSave') >= 0 && s.has(/^нет ответа от «Карт на приборах»$/) && !s.has(/^Сохраняю журналы…$/);
+        await PC.back(w); await pass(1200, 200);
+        s = await PC.pressKey(w, await w.frame(), 'open:mapMore'); await pass(300, 100);
+        parkW(w);
+        s = await w.frame();
+        const c2 = w.woc.can('logs');
+        ok(ok1 && c2.ok && s.keys.indexOf('logsSave') >= 0 && !s.has(/^Сохраняю журналы…$/),
+            T + ': the service gone mid-save: «нет ответа от «Карт на приборах»», no «Сохраняю журналы…» held, the button back after 10 s (and after leaving and coming back)', J([was, c1, st1, c2, clip(s.all.join(' / '), 200)]));
+        await PC.back(w); await pass(1200, 200);
+    } finally { done(w); }
+    await pass(2500, 250);
+}
+
+/* ---------------- 11. the turn card on BMW's own view (0.36, B4 A4) ---------------- */
+async function turnCardMode() {
+    const T = '11 the turn card';
+    R.reset(); P.reset();
+    Object.assign(R.st, { hosted: 0, turn_card: 'top' });
+    let wc = await link();
+    let r0 = R.data.length, p0 = P.data.length;
+    const a = wc.turnCardMode('bottom');
+    await pass(500, 100);
+    const got = [R.data.slice(r0), P.data.slice(p0), wc.shown('turn_card')];
+    ok(a === true && got[0] === '{"cmd":"turn_card","mode":"bottom"}\n' && got[1] === '', T + ': «Внизу карты»: {"cmd":"turn_card","mode":"bottom"} to the render alone, nothing to patchd', J([a, got]));
+    R.st.turn_card = 'bottom'; R.push(); await pass(300, 100);
+    r0 = R.data.length;
+    const same = wc.turnCardMode('bottom'), odd = [wc.turnCardMode('middle'), wc.turnCardMode(1), wc.turnCardMode(), wc.turnCardMode('TOP')];
+    await pass(300, 100);
+    ok(same === false && odd.every((x) => x === false) && R.data.length === r0, T + ': the value it shows, values it does not take: nothing', J([same, odd]));
+    delete R.st.turn_card; R.push(); await pass(300, 100);
+    r0 = R.data.length;
+    const old = wc.turnCardMode('off');
+    await pass(300, 100);
+    ok(old === false && R.data.length === r0, T + ': a render without turn_card: nothing', String(old));
+    wc.close(); await pass(1200, 200);
+    // the render not ours (the old app's page holds it): nothing
+    R.reset(); P.reset();
+    Object.assign(R.st, { hosted: 0, turn_card: 'top' });
+    R.busyAll = true;
+    wc = await link();
+    const busy = wc.turnCardMode('off');
+    await pass(300, 100);
+    ok(busy === false && R.data.length === 0 && R.busyData.length === 0, T + ': the render\'s socket not ours: nothing', J([busy, R.data.length]));
+    wc.close(); await pass(1200, 200);
+}
+
 /* ---------------- the whole run ---------------- */
 async function main() {
-    await R.start(); await P.start();
+    await R.start(); await P.start(); await U.start(); await G.start();
     const steps = [['1', statusFile], ['2', ctlSocket], ['3', patchSocket], ['4', pairs], ['5', rules], ['5s', speedSamples], ['6', restart], ['7', words], ['7c', cardOrder], ['7l', licence],
-        ['8', smartHud]];
+        ['8', smartHud], ['9', store], ['10', logs], ['11', turnCardMode]];
     for (const st of steps) {
         if (ONLY && ONLY.indexOf(st[0]) < 0) continue;
         try { await st[1](); } catch (e) { ok(false, 'step ' + st[0] + ' ran', e && e.stack ? e.stack.split('\n').slice(0, 4).join(' | ') : String(e)); }
@@ -1367,7 +1839,11 @@ async function main() {
     ok(!pd.some((x) => /hud_map/.test(x[1])) && pd.every((x) => c41.test(x[1])), 'the whole run MH7: patchd got ' + pd.length + ' lines, each of C.4.1 0.32\'s list, never hud_map',
         J(pd.filter((x) => /hud_map/.test(x[1]) || !c41.test(x[1])).slice(0, 4)));
     ok(!ERRORS.length, 'no error logged by the page, the engines or the map link', ERRORS.slice(0, 6).join(' | '));
-    await R.stop(); await P.stop();
+    // 0.36 (B4): the updater got hellos and install requests only, the logs service {"cmd":"save"} only
+    const up = EVERY.filter((x) => x[0] === 'updater'), lg = EVERY.filter((x) => x[0] === 'logs');
+    ok(up.every((x) => /^\{"op":"(hello|install)",/.test(x[1])) && lg.every((x) => x[1] === '{"cmd":"save"}'), 'the whole run (0.36): the Store\'s updater got ' + up.length + ' lines, each a hello or an install; the logs service ' + lg.length + ', each {"cmd":"save"}',
+        J(up.filter((x) => !/^\{"op":"(hello|install)",/.test(x[1])).concat(lg.filter((x) => x[1] !== '{"cmd":"save"}')).slice(0, 4)));
+    await R.stop(); await P.stop(); await U.stop(); await G.stop();
     const dt = HRTIME(T0);
     console.log('\n' + passed + ' ok, ' + failed + ' failed, ' + skipped + ' skipped (' + (dt[0] + dt[1] / 1e9).toFixed(1) + ' s)');
     process.exit(failed ? 1 : 0);

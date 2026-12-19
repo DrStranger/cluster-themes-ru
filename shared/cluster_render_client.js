@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Robert Nisipeanu
+// Modified for Cat Clusters: each change is marked "Cat Clusters change"; the file stays under the MPL 2.0.
 /**
  * Node 8 client for the cluster render service (../PROTOCOL.md): an app's
  * layers on the instrument cluster and the HUD. Copy this file into an app's

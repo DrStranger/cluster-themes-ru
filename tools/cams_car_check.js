@@ -56,6 +56,32 @@
  *      curve's end; zones as far as they reach; a camera with no direction at any fix rate; a stretch zone on a winding
  *      road by the odometer; a mobile spot not shown again past a bend; a kind or a country switched off ends what shows;
  *      slow traffic beside a plaza is no passage; Italy off while «Только зона» meets it_bz.
+ *  19. (0.36) The route gate (cams_match.js setRoute, nav.js routeOf of Maps on cluster's turn, cams.js's route hook):
+ *      R1 a right turn, a camera 150 m straight on past it: never taken; R2 one 60 m past with the shown distance
+ *      jittering +-10 m: taken once, route-dropped once, never again while that turn is ahead; R3 30 m past (and 55 m
+ *      at 30 km/h): as without a route (the 60 m floor); R4 on the new road 100 m on: taken, no later; R5 a missed turn,
+ *      200 m straight on: taken 5 s ahead or more; R6 a roundabout's exit -90: the road straight through 150 m on never
+ *      taken, an exit of +-20: as without; R7 slight_right, keep_right, exit_right, uturn, uturn_right, straight, other,
+ *      arrive on R1's road: as without, event for event; R8 none, 3 s old, no route, turn_age_ms -1, "abc": as without;
+ *      R9 rerouting, a roundabout where traffic keeps left: as without; R10 Maps on cluster 0.20's own 287 m with "300 m"
+ *      (ownM): T within 3 m of the junction, tol as for "300 m"; 0.36's default: the text's 300 m; R11 cams.js: its own
+ *      clock, a throwing route hook (as without, one log line), counts.routeDrop; R12 every track of 5 and 8 with
+ *      setRoute(null) before each fix: the same events. The families of the route sim, 25 seeded drives each with the
+ *      phone's rounding and woc's once-a-second file: F1a city turn, camera straight on (false: under the sim's rate
+ *      73/493 and fewer than without), F2b the next street of a grid (18/500), F4a a roundabout's straight-through road
+ *      (31/500), F9 the same left-hand traffic in yards (77/496); F1b on the approach, F3a past a motorway exit, F4c a
+ *      roundabout straight on, F7a / F7b a fork's other and own branch, F10 straight / arrive / other: event for event as
+ *      without; F2a the new road, F4b a roundabout's exit road: all taken, at most one more late (under 5 s); F5 a missed
+ *      turn: none missed, at most 1 late; a camera route-dropped at most once a drive.
+ *  20. (0.36) Cameras only after pairing (cams.js, the uploader's view its gate): A no key (no server, or not paired yet):
+ *      neither the flash nor the built-in base read, the position not wanted, nothing shown; paired: the flash pack,
+ *      warnings; unpaired again: out of memory, the flash stays, the toll ticket too; a load running at the unpairing
+ *      not taken, one load when re-paired meanwhile, the built-in base not opened after it; the cluster's «КАМЕРЫ НЕ
+ *      РАБОТАЮТ» never with no key. B paired with no set: the built-in base, replaced by the first set, never opened
+ *      again. C the server refuses the key (401 bad_token, 403 revoked or wrong_car, its own code): no base in memory,
+ *      pack.json.gz and pack.json deleted, data/cams/refused, still off at the next start, a new pairing or a 200
+ *      ends it. D a 500, no answer, a 429, a 401 / 403 without the server's code: nothing dropped. E 403 pending: no key,
+ *      the flash stays. F a pack.json write running at the refusal does not put it back.
  * Node 8 or later; ES2017 and core modules only (it runs under node:8.16.2 too: TEST_PKI_DIR for the certificates).
  */
 const cp = require('child_process');
@@ -87,6 +113,7 @@ const P = require(path.join(SHARED, 'cams_pack.js'));
 const CamStore = require(path.join(SHARED, 'cams_store.js'));
 const Matcher = require(path.join(SHARED, 'cams_match.js'));
 const Cams = require(path.join(SHARED, 'cams.js'));
+const Nav = require(path.join(SHARED, 'nav.js'));
 const CC = require(path.join(SHARED, 'cams_countries.js'));
 const Position = require(path.join(SHARED, 'position.js'));
 const LazyWatch = require(path.join(SHARED, 'lazy_watch.js'));
@@ -109,11 +136,13 @@ const MIB = 1048576;
 
 let failed = 0, passed = 0;
 const problems = [];
+let MUTE = false;                                // §19 R12: the tracks run again, their own lines not printed
 function ok(cond, what, why) {
+    if (MUTE) return !!cond;
     if (cond) { passed++; console.log('ok   ' + what + (VERBOSE && why !== undefined ? ': ' + why : '')); } else { failed++; console.log('FAIL ' + what + (why !== undefined ? ': ' + String(why).slice(0, 600) : '')); }
     return !!cond;
 }
-function info(what) { console.log('info ' + what); }
+function info(what) { if (!MUTE) console.log('info ' + what); }
 process.on('uncaughtException', (e) => { console.log('FAIL uncaught exception: ' + (e && e.stack || e)); process.exit(1); });
 process.on('unhandledRejection', (e) => { failed++; problems.push(String(e && e.stack || e)); console.log('FAIL unhandled rejection: ' + (e && e.stack || e)); });
 
@@ -653,9 +682,12 @@ function path2(segs, h0, x0, y0) {
 /**
  * Drives a path: Vehicle2 at 10 Hz, fixes at navHz (3), the 5 Hz tick while busy, as cams.js does. o: { navHz, src
  * ('nav' | 'course' | 'none': no heading), noise (m), hnoise (deg), hq (heading in whole degrees), gaps [[t0, t1]], silent
- * (t -> V2 says nothing), lht, mode(cc) -> mode, mobileOk(cc), kinds, warn, at (t -> fn(m) at that time), m (a matcher) }.
- * -> { m, ev (the events with s, the distance driven at each), samples [{ t, s, x, y, h, cam, sec }] }
+ * (t -> V2 says nothing), lht, mode(cc) -> mode, mobileOk(cc), kinds, warn, at (t -> fn(m) at that time), m (a matcher),
+ * route ((t, s) -> Maps on cluster's turn as waze.js keeps it, or null: before each fix m.setRoute(nav.js routeOf(it, t)),
+ * t the file clock too), routeOpts (routeOf's) }.
+ * -> { m, ev (the events with s, the distance driven at each), samples [{ t, s, x, y, h, cam, sec }], sOf, tOf, endT }
  */
+let TRACE = null, ROUTE_NULL = false;            // §19 R12: every drive's events kept; setRoute(null) before each fix
 function drive2(st, pth, o) {
     const opt = o || {};
     const ccs = st.meta.ccs;
@@ -685,6 +717,8 @@ function drive2(st, pth, o) {
                 if (opt.hnoise) h += opt.hnoise * Math.sin(t / 1300);
                 if (opt.hq) h = Math.round(h);
                 const src = opt.src || 'nav';
+                if (opt.route) m.setRoute(Nav.routeOf(opt.route(t, s), t, opt.routeOpts));
+                else if (ROUTE_NULL) m.setRoute(null);
                 m.fix({ t, lat: ll[0], lon: ll[1], hdg: src === 'none' ? null : (h + 360) % 360, hdgSrc: src === 'none' ? null : src });
                 if (opt.onFix) opt.onFix(t, m, s);
                 const sn = m.state(t);
@@ -701,8 +735,10 @@ function drive2(st, pth, o) {
         if (s >= total && pi >= pth.parts.length) break;
     }
     const sOf = (tt) => { let lo = 0, hi = sAt.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (sAt[mid][0] <= tt) lo = mid; else hi = mid - 1; } return sAt.length ? sAt[lo][1] : 0; };
+    const tOf = (ss) => { for (let i = 0; i < sAt.length; i++) if (sAt[i][1] >= ss) return sAt[i][0]; return Infinity; };
     const ev = m.events.map((e) => Object.assign({}, e, { s: sOf(e.at) }));
-    return { m, ev, samples, sOf, endT: t };
+    if (TRACE) TRACE.push(ev.map((e) => e.e + (e.dr ? '(dr)' : '') + '@' + e.at + ':' + e.x + ':' + e.k).join(' '));
+    return { m, ev, samples, sOf, tOf, endT: t };
 }
 const evStr = (r) => r.ev.map((e) => e.e + (e.dr ? '(dr)' : '') + '@' + e.x).join(' ');
 const names = (r) => r.ev.map((e) => e.e).join(' ');
@@ -934,8 +970,8 @@ async function checkBaseLoad() {
     await waitFor(() => !m.cams.loading && !m.cams.serverLoading, 8000);
     const v = m.cams.view();
     const line = m.log.lines.filter((l) => /cams: base built-in/.test(l));
-    ok(v.data.src === 'base' && v.data.rows === rows && v.data.set === 'base' && v.data.serial === 0 && /^© OpenStreetMap contributors, ODbL/.test(v.data.attr) && v.dl.state === 'noserver',
-        '6 cams.start() with no server and no pack on the flash: the built-in base through kit/runtime/pack.js (data.src base, ' + rows + ' rows, no server)', J([v.data.src, v.data.rows, v.data.set, v.data.serial, v.dl.state]));
+    ok(v.data.src === 'base' && v.data.rows === rows && v.data.set === 'base' && v.data.serial === 0 && /^© OpenStreetMap contributors, ODbL/.test(v.data.attr) && v.dl.state === 'due',
+        '6 cams.start() paired, no pack on the flash yet: the built-in base through kit/runtime/pack.js (data.src base, ' + rows + ' rows; the server\'s first pack due)', J([v.data.src, v.data.rows, v.data.set, v.data.serial, v.dl.state]));
     ok(line.length === 1 && new RegExp('^info cams: base built-in: ' + rows + ' rows, ' + ccs + ' countries, loaded in \\d+ ms$').test(line[0]),
         '6 its log line: cams: base built-in: ' + rows + ' rows, ' + ccs + ' countries (as MANIFEST.json counts them), loaded in <ms> ms', J(line));
     m.cams.stop();
@@ -1082,18 +1118,36 @@ function fakeSettings(v) {
     s.onChange = (fn) => { s.fns.push(fn); };
     return s;
 }
+/**
+ * A stand-in uploader (0.36: the cameras only after pairing, its view the gate): view() a server set and this car paired
+ * unless o says otherwise; addJob keeps the job (never run here); onChange listeners; set(x) changes the view and tells
+ * them, as the uploader's _emit does.
+ */
+function fakeUp(o) {
+    const u = { v: Object.assign({ state: 'idle', host: 'rec.example.test', paired: true }, o || {}), fns: [], jobs: [] };
+    u.view = () => Object.assign({}, u.v);
+    u.addJob = (j) => { u.jobs.push(j); return () => { const i = u.jobs.indexOf(j); if (i >= 0) u.jobs.splice(i, 1); }; };
+    u.nudge = () => {};
+    u.onChange = (fn) => { u.fns.push(fn); return () => { const i = u.fns.indexOf(fn); if (i >= 0) u.fns.splice(i, 1); }; };
+    u.set = (x) => { Object.assign(u.v, x); u.fns.slice().forEach((fn) => fn(u.view())); };
+    return u;
+}
+const NOKEY = { state: 'noserver', host: null, paired: false };
 /** A Cams on a virtual clock, a stand-in hub, position and settings; o.base: the built-in base (an object); o.realPack:
- * the app's own cams folder through kit/runtime/pack.js (apps/cat_clusters/cams/base.json). */
+ * the app's own cams folder through kit/runtime/pack.js (apps/cat_clusters/cams/base.json); o.up: the uploader (none
+ * given: fakeUp(), paired; null: none at all); o.pos: the position (none given: fakePos(); null: none, as main.js gives
+ * when position.js did not start). */
 function mkCams(o) {
     const x = o || {};
     const c = x.clock || vclock();
     const log = mkLog();
-    const hub = fakeHub(), pos = x.pos || fakePos(), settings = fakeSettings(x.values);
+    const hub = fakeHub(), pos = x.pos === undefined ? fakePos() : x.pos, settings = fakeSettings(x.values);
+    const up = x.up === undefined ? fakeUp() : x.up;
     const cams = new Cams({ hub, settings, dataDir: x.dataDir === undefined ? tmpDir('cams') : x.dataDir, appDir: x.realPack ? APP : '/the/app', version: x.version || '0.33.0', log, position: pos,
-        uplink: x.up || null, countries: CC, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout, now: c.now, mono: c.monoFn, fs: x.fs, pid: x.pid,
+        uplink: up, countries: CC, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout, now: c.now, mono: c.monoFn, fs: x.fs, pid: x.pid, route: x.route,
         memoryUsage: x.mem || (() => ({ rss: 64 * MIB, heapUsed: 0, external: 0 })),        // this process holds every pack: the car's rss is another
         packOpen: x.realPack ? undefined : x.packOpen || (x.base ? () => ({ has: () => true, json: () => x.base }) : () => ({ has: () => false, json: () => ({}) })) });
-    return { cams, c, log, hub, pos, settings };
+    return { cams, c, log, hub, pos, settings, up };
 }
 /** Drives a path through a Cams: Vehicle2 10 Hz, fixes 3 Hz, its own timers on the virtual clock. -> samples of status(). */
 function driveCams(x, pth, o) {
@@ -1337,11 +1391,11 @@ async function checkDownload(srv) {
     // no server / not paired: no request; the built-in base
     let h = await camsLink(srv, { server: false, base: baseRS() });
     await run(h, 3 * HOURS);
-    ok(srv.camsReqs().length === 0 && h.cams.view().dl.state === 'noserver' && h.cams.view().data.src === 'base' && h.addJobs === 1, '10 no server: no request, dl noserver, the built-in base', J(h.cams.view().dl));
+    ok(srv.camsReqs().length === 0 && h.cams.view().dl.state === 'noserver' && h.cams.view().data.src === 'nokey' && h.addJobs === 1, '10 no server: no request, dl noserver, no base (0.36: cameras only after pairing)', J(h.cams.view().dl));
     h.up.stop();
     h = await camsLink(srv, { paired: false, base: baseRS() });
     await run(h, 3 * HOURS);
-    ok(srv.camsReqs().length === 0 && h.cams.view().dl.state === 'pairing' && h.cams.view().data.src === 'base', '10 not paired: no request, dl pairing', J(h.cams.view().dl));
+    ok(srv.camsReqs().length === 0 && h.cams.view().dl.state === 'pairing' && h.cams.view().data.src === 'nokey', '10 not paired: no request, dl pairing, no base', J(h.cams.view().dl));
     h.up.stop();
     // index 200, europe new: index, then the pack; files; the base replaced; the headers
     // clu60k (2.4 MB of text: over API.md:172's old 2 MiB, under 16 MiB)
@@ -1624,8 +1678,8 @@ async function checkFiles(srv) {
     ok(x.cams.view().data.rows === 60 && x.cams.meta.etag === null, '11 a newer pack.json than the pack (sha256 differs): the pack loaded, its ETag forgotten', J(x.cams.meta));
     x = await camsOn((d) => { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'pack.json.gz'), pk.gz); });
     await sleep(50);
-    ok(x.cams.view().data.rows === 60 && fs.existsSync(path.join(x.cdir, 'pack.json')) && JSON.parse(fs.readFileSync(path.join(x.cdir, 'pack.json'), 'utf8')).etag === null && x.cams._dueIn() === null,
-        '11 pack.json missing: the pack loaded, pack.json made from its header (etag null, never checked: due once paired)', J(x.cams.meta));
+    ok(x.cams.view().data.rows === 60 && fs.existsSync(path.join(x.cdir, 'pack.json')) && JSON.parse(fs.readFileSync(path.join(x.cdir, 'pack.json'), 'utf8')).etag === null && x.cams._dueIn() === 0,
+        '11 pack.json missing: the pack loaded, pack.json made from its header (etag null, never checked: due at once, paired)', J(x.cams.meta));
     x = await camsOn((d) => { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'pack.json'), PJ(pk)); });
     ok(x.cams.view().data.src === 'base' && x.cams.meta === null && x.cams.checked === null, '11 pack.json.gz missing: the built-in base, pack.json forgotten (due at once)', J(x.cams.view().data));
     x = await camsOn((d) => { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'pack.json.gz'), Buffer.from('rubbish')); fs.writeFileSync(path.join(d, 'pack.json'), '{rubbish'); });
@@ -2232,6 +2286,217 @@ function checkReviewMatch() {
         '18 M-9: 60 km/h roadworks on the main road past a plaza 80 m off it: no passage there (one ticket, in at plaza 1, out at plaza 4)', evStr(r) + ' done at ' + (d9[0] && d9[0].s.toFixed(0)));
 }
 
+/* ---------------- 20. (0.36) cameras only after pairing (the owner's decision; shared/cams.js, its gate) ---------------- */
+
+/** data/cams with the server's pack pk on it (pack.json.gz and its pack.json). */
+const flashWith = (pk, extra) => (d) => { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'pack.json.gz'), pk.gz); fs.writeFileSync(path.join(d, 'pack.json'), PJ(pk, extra)); };
+/** The flash of a data folder: { gz (the same bytes as pk's), json, refused (its text or null), loading }. */
+function flashOf(dataDir, pk) {
+    const f = (n) => path.join(dataDir, 'cams', n);
+    let gz = null, refused = null;
+    try { gz = fs.readFileSync(f('pack.json.gz')); } catch (e) { gz = null; }
+    try { refused = fs.readFileSync(f('refused'), 'utf8'); } catch (e) { refused = null; }
+    return { gz: !!gz && (!pk || gz.equals(pk.gz)), json: fs.existsSync(f('pack.json')), refused, loading: fs.existsSync(f('.loading')) };
+}
+/** Cameras seen on a straight 3 km past the camera at 2000 m (pkOn's and baseRS()'s). */
+const seenOn = (x) => camsSeen(driveCams(x, path2([line(3000, 50)])));
+
+async function checkPairing(srv) {
+    const pkOn = packAns('p', P.encode([cam(2000, 0, { bearing: 90 })], HDR('europe', { serial: 30 })), 30);
+    const W = (h) => waitFor(() => !h.cams.loading && !h.cams.serverLoading && !h.cams.saving, 8000);
+    // ---- no key: nothing read, nothing shown ----
+    for (const nk of [['no server set', NOKEY, 'noserver'], ['set, not paired yet', { state: 'pairing', host: 'rec.example.test', paired: false }, 'pairing']]) {
+        let opened = 0;
+        const reads = [];
+        const fsSpy = Object.assign({}, fs, { openSync: (f, a, b) => { reads.push(path.basename(String(f))); return fs.openSync(f, a, b); },
+            createReadStream: (f, o) => { reads.push(path.basename(String(f))); return fs.createReadStream(f, o); } });
+        const x = await camsOn(flashWith(pkOn), { up: fakeUp(nk[1]), fs: fsSpy, packOpen: () => { opened++; return { has: () => true, json: () => baseRS() }; } });
+        const v = x.cams.view(), n = seenOn(x);
+        ok(v.data.src === 'nokey' && v.dl.state === nk[2] && x.cams.store === null && opened === 0 && !reads.some((r) => /^pack\.json/.test(r)) && J(x.pos.wants) === J([false]) &&
+            n === 0 && x.cams.matcher.events.length === 0 && x.cams.status().on === false && flashOf(x.dataDir, pkOn).gz && !flashOf(x.dataDir).loading,
+            '20 A1 no key (' + nk[0] + '): no base read (neither the flash nor the built-in), the position not wanted, nothing shown on a drive past a camera; the flash as it was',
+            J([v.data.src, v.dl.state, opened, reads, x.pos.wants, n]));
+        if (nk[2] !== 'pairing') continue;
+        // the owner presses «Принять»: the uploader's view says paired: the flash pack loads, the position wanted, warnings
+        x.up.set({ paired: true, state: 'idle' });
+        await W(x);
+        const v2 = x.cams.view(), n2 = seenOn(x);
+        ok(v2.data.src === 'server' && v2.data.serial === 30 && J(x.pos.wants) === J([false, true]) && n2 > 0 && x.log.lines.some((l) => /^info cams: paired: the base loads$/.test(l)),
+            '20 A2 paired (the uploader\'s view changes): the flash pack loads, the position wanted, the camera warned of; cams: paired', J([v2.data.src, x.pos.wants, n2]));
+        // unpaired again (403 pending, «Отключить», «Подключить заново»): out of memory, the flash stays
+        x.up.set({ paired: false, state: 'pairing' });
+        const v3 = x.cams.view(), n3 = seenOn(x), fl = flashOf(x.dataDir, pkOn);
+        ok(v3.data.src === 'nokey' && x.cams.store === null && n3 === 0 && J(x.pos.wants) === J([false, true, false]) && fl.gz && fl.json && fl.refused === null,
+            '20 A3 unpaired again: no base in memory, nothing shown, the position not wanted; the flash pack stays (no refusal)', J([v3.data.src, x.pos.wants, n3, fl]));
+        // the toll ticket (it holds no row) goes too: re-paired, no old average comes back
+        x.cams.matcher.ticket = { cc: 'RS', odo0: 0, t0: 0, fake: true };
+        x.up.set({ paired: true, state: 'idle' });
+        x.up.set({ paired: false, state: 'pairing' });
+        ok(x.cams.matcher.ticket === null, '20 A4 unpaired: the matcher\'s toll ticket dropped too (its average is a warning)', J(x.cams.matcher.ticket));
+    }
+    // a load still running when the car is unpaired: its base not taken; re-paired meanwhile: one load, not two
+    {
+        const x = mkCams({ dataDir: tmpDir('inflight') });
+        flashWith(pkOn)(path.join(x.cams.dataDir, 'cams'));
+        x.cams.start();
+        x.up.set({ paired: false, state: 'pairing' });
+        await waitFor(() => !x.cams.loading && !x.cams.serverLoading, 8000);
+        const a = x.cams.view().data.src, st = x.cams.store;
+        x.up.set({ paired: true, state: 'idle' });
+        await waitFor(() => !x.cams.loading && !x.cams.serverLoading, 8000);
+        const b = x.cams.view().data.src;
+        ok(a === 'nokey' && st === null && b === 'server', '20 A5 unpaired while the flash pack loads: not taken when it ends; paired again: it loads', J([a, b]));
+        const y = mkCams({ dataDir: tmpDir('inflight2') });
+        flashWith(pkOn)(path.join(y.cams.dataDir, 'cams'));
+        y.cams.start();
+        y.up.set({ paired: false, state: 'pairing' });
+        y.up.set({ paired: true, state: 'idle' });
+        await waitFor(() => !y.cams.loading && !y.cams.serverLoading, 8000);
+        y.up.set({ state: 'sending' });
+        await waitFor(() => !y.cams.loading && !y.cams.serverLoading, 8000);
+        await sleep(20);
+        const loads = y.log.lines.filter((l) => /cams: pack europe #30/.test(l)).length;
+        // (a second load beside the first would meet the first's .loading and call the pack crashed)
+        const crashed = y.log.lines.filter((l) => /not loaded: the last load did not finish/.test(l)).length;
+        ok(y.cams.view().data.src === 'server' && loads === 1 && crashed === 0 && y.cams.view().dl.why === null,
+            '20 A6 unpaired and paired again while the flash pack loads: one load (taken, never called crashed), and none more at the uploader\'s next change', J({ loads, crashed, why: y.cams.view().dl.why }));
+        // a broken flash pack (its scan fails, then the built-in base): unpaired during the scan: the built-in base is not opened either
+        let opened = 0;
+        const z = mkCams({ dataDir: tmpDir('inflight3'), packOpen: () => { opened++; return { has: () => true, json: () => baseRS() }; } });
+        fs.mkdirSync(path.join(z.cams.dataDir, 'cams'));
+        fs.writeFileSync(path.join(z.cams.dataDir, 'cams', 'pack.json.gz'), Buffer.from('not gzip at all'));
+        z.cams.start();
+        z.up.set({ paired: false, state: 'pairing' });
+        await waitFor(() => !z.cams.loading && !z.cams.serverLoading, 8000);
+        ok(opened === 0 && z.cams.view().data.src === 'nokey', '20 A7 unpaired while a broken flash pack is scanned: the built-in base not opened after it', 'opened ' + opened);
+    }
+    // the card «КАМЕРЫ НЕ РАБОТАЮТ» (cams_show.js): never for a car with no key; for a paired car with no base, as before
+    {
+        const CamsShow = require(path.join(SHARED, 'cams_show.js'));
+        const due = (x) => { const sh = new CamsShow({ cams: x.cams, settings: x.settings, log: mkLog(), extras: null, hooks: {} }); sh.trip = { fast: 10 * 60000 }; return sh._faultDue({ on: true, where: 'both' }, x.c.mono); };
+        const a = mkCams({ up: fakeUp(NOKEY) }); a.cams.start();
+        const b = mkCams({ packOpen: () => ({ has: () => false, json: () => ({}) }) }); b.cams.start();
+        b.pos.st = 'ok';
+        ok(due(a) === null && due(b) === 'base', '20 A8 the cluster\'s card «КАМЕРЫ НЕ РАБОТАЮТ»: never with no key (nokey, the position not asked); paired and no base: due (base)', J([due(a), due(b)]));
+        // no position service at all (main.js gives null when position.js did not start): no key, no fault either
+        const c = mkCams({ up: fakeUp(NOKEY), pos: null }); c.cams.start();
+        const d = mkCams({ up: fakeUp({ state: 'pairing', host: 'rec.example.test', paired: false }), pos: null }); d.cams.start();
+        const e = mkCams({ pos: null, packOpen: () => ({ has: () => true, json: () => baseRS() }) }); e.cams.start();
+        await waitFor(() => !e.cams.loading, 8000);
+        const pc = c.cams.view().pos.state, pd = d.cams.view().pos.state, pe = e.cams.view().pos.state;
+        ok(pc === 'off' && pd === 'off' && due(c) === null && due(d) === null && pe === 'error' && due(e) === 'pos',
+            '20 A9 no position service (null): no key (no server, not paired yet): the position off, no card; paired: the position error, the card due (pos)', J([pc, pd, due(c), due(d), pe, due(e)]));
+        [a, b, c, d, e].forEach((m) => m.cams.stop());
+    }
+    // ---- paired: the built-in base until the server's first set ----
+    let h = await camsLink(srv, { base: baseRS(), prep: (s) => { s.packs = {}; } });
+    await run(h, 1000);
+    let v = h.cams.view();
+    const base0 = v.data.src, why0 = v.dl.why;
+    srv.packs = { europe: pkOn };
+    const c0 = h.cams.checkNow();
+    await run(h, 1000);
+    v = h.cams.view();
+    ok(base0 === 'base' && why0 === 'no_set' && c0 === 'ok' && v.data.src === 'server' && v.data.serial === 30, '20 B1 paired, no set on the server yet: the built-in base; the first set replaces it',
+        J([base0, why0, c0, v.data.src, v.data.serial]));
+    h.up.stop();
+    {
+        let opened = 0;
+        const x = mkCams({ dataDir: h.dir, packOpen: () => { opened++; return { has: () => true, json: () => baseRS() }; } });
+        x.cams.start();
+        await W(x);
+        ok(x.cams.view().data.src === 'server' && opened === 0, '20 B2 the next start, paired: the server\'s set from the flash; the built-in base never opened again', 'opened ' + opened);
+    }
+    // ---- the server refuses the key: the base out of memory and off the flash, the refusal kept over restarts ----
+    const refusedCase = async (label, path0, answer, code) => {
+        const hh = await camsLink(srv, { base: baseRS(), start: false, prep: (s) => { s.packs = { europe: pkOn }; } });
+        flashWith(pkOn, { etag: path0 === '/api/v1/cams' ? '"29-0badc0de"' : pkOn.etag })(path.join(hh.dir, 'cams'));
+        hh.cams.start();
+        await run(hh, 1000);
+        const before = hh.cams.view().data.src;
+        srv.once(path0, answer);
+        hh.cams.checkNow();
+        await run(hh, 1000);
+        const vv = hh.cams.view(), fl = flashOf(hh.dir), n = seenOn(hh);
+        ok(before === 'server' && vv.data.src === 'nokey' && vv.dl.state === 'refused' && vv.dl.canCheck === false && hh.cams.store === null && n === 0 && !fl.gz && !fl.json && fl.refused === 'refused ' + code &&
+            hh.log.lines.filter((l) => l === 'warn cams: the server refused the car (' + code + '): its base deleted, no warnings until paired again').length === 1 && hh.pos.wants[hh.pos.wants.length - 1] === false,
+            '20 C1 ' + label + ': no base in memory, nothing shown, pack.json.gz and pack.json deleted, data/cams/refused, one log line, dl refused', J([before, vv.data.src, vv.dl, fl, n]));
+        return hh;
+    };
+    h = await refusedCase('the index 401 bad_token (the key revoked or rejected)', '/api/v1/cams/index', (sv, r, res) => answerJ(res, 401, { ok: false, error: 'bad_token', retry: 'later' }), 'bad_token');
+    const dir1 = h.dir;
+    {
+        // the next start: still off (no built-in base either), until a new pairing; that clears it, and pairing loads the built-in base
+        let opened = 0;
+        const x = mkCams({ dataDir: dir1, packOpen: () => { opened++; return { has: () => true, json: () => baseRS() }; } });
+        x.cams.start();
+        await W(x);
+        const v1 = x.cams.view();
+        ok(v1.data.src === 'nokey' && v1.dl.state === 'refused' && opened === 0 && seenOn(x) === 0 && x.log.lines.some((l) => /^info cams: refused: no base, no warnings$/.test(l)),
+            '20 C2 the next start after a refusal: no base at all (the built-in not opened), nothing shown, dl refused', J([v1.data.src, v1.dl.state, opened]));
+        x.up.set({ paired: false, state: 'pairing' });
+        const fl = flashOf(dir1);
+        x.up.set({ paired: true, state: 'idle' });
+        await W(x);
+        ok(fl.refused === null && !x.cams.refused && x.cams.view().data.src === 'base' && opened === 1 && x.log.lines.some((l) => /^info cams: refusal over \(pairing\)$/.test(l)),
+            '20 C3 a new pairing («Подключить заново»: set, not paired) ends the refusal (its file gone); paired: the built-in base until the server\'s set', J([fl, x.cams.view().data.src, opened]));
+    }
+    // the server takes the key again (200): the refusal over, the built-in base, then its set
+    await run(h, 31 * 60000);
+    v = h.cams.view();
+    ok(!h.cams.refused && flashOf(dir1).refused === null && v.data.src === 'server' && v.data.serial === 30 && flashOf(dir1, pkOn).gz && h.log.lines.some((l) => /^info cams: refusal over \(accepted\)$/.test(l)),
+        '20 C4 the server answers 200 again (after the uploader\'s pause): the refusal over, its set downloaded and loaded', J([v.data.src, v.dl, flashOf(dir1)]));
+    h.up.stop();
+    h = await refusedCase('the pack 403 revoked (a code of the server\'s own)', '/api/v1/cams', (sv, r, res) => answerJ(res, 403, { ok: false, error: 'revoked', retry: 'later' }), 'revoked');
+    h.up.stop();
+    h = await refusedCase('the index 403 wrong_car', '/api/v1/cams/index', (sv, r, res) => answerJ(res, 403, { ok: false, error: 'wrong_car', retry: 'later' }), 'wrong_car');
+    h.up.stop();
+    // ---- the link's own failures drop nothing ----
+    const keepCase = async (label, answer, upState) => {
+        const hh = await camsLink(srv, { base: baseRS(), start: false, prep: (s) => { s.packs = { europe: pkOn }; } });
+        flashWith(pkOn)(path.join(hh.dir, 'cams'));
+        hh.cams.start();
+        await run(hh, 1000);
+        srv.once('/api/v1/cams/index', answer);
+        hh.cams.checkNow();
+        await run(hh, 1000);
+        const vv = hh.cams.view(), fl = flashOf(hh.dir, pkOn), us = hh.up.view().state, n = seenOn(hh);
+        ok(vv.data.src === 'server' && vv.dl.state !== 'refused' && !hh.cams.refused && fl.gz && fl.json && fl.refused === null && n > 0 && (!upState || us === upState),
+            '20 D ' + label + ': nothing dropped (the base in use, the flash as it was, no refusal), still warned', J([vv.data.src, vv.dl, fl, n, us]));
+        hh.up.stop();
+    };
+    await keepCase('a 500', (sv, r, res) => answerJ(res, 500, { ok: false, error: 'oops', retry: 'backoff' }), 'retry');
+    await keepCase('no answer (the socket cut)', (sv, r, res) => { r.res.socket.destroy(); }, 'retry');
+    await keepCase('a 429', (sv, r, res) => answerJ(res, 429, { ok: false, error: 'slow_down', retry: 'backoff' }, { 'Retry-After': '30' }), 'retry');
+    await keepCase('a 401 with no code of the server (a proxy\'s page)', (sv, r, res) => { res.writeHead(401, { 'Content-Type': 'text/html' }); res.end('<html>401</html>'); }, null);
+    await keepCase('a 403 with an empty JSON (a proxy)', (sv, r, res) => answerJ(res, 403, {}), null);
+    // 403 pending: the uploader's (pair again): no key now, nothing in memory; the flash stays (no refusal)
+    {
+        const hh = await camsLink(srv, { base: baseRS(), start: false, prep: (s) => { s.packs = { europe: pkOn }; } });
+        flashWith(pkOn)(path.join(hh.dir, 'cams'));
+        hh.cams.start();
+        await run(hh, 1000);
+        srv.once('/api/v1/cams/index', (sv, r, res) => answerJ(res, 403, { ok: false, error: 'pending', retry: 'later' }));
+        hh.cams.checkNow();
+        await run(hh, 1000);
+        const vv = hh.cams.view(), fl = flashOf(hh.dir, pkOn);
+        ok(vv.data.src === 'nokey' && vv.dl.state === 'pairing' && !hh.cams.refused && fl.gz && fl.json && fl.refused === null,
+            '20 E 403 pending (the uploader pairs again): no key, no base in memory; the flash stays, no refusal', J([vv.data.src, vv.dl.state, fl]));
+        hh.up.stop();
+    }
+    // a pack.json write still running at the refusal: it does not put the file back
+    {
+        const slow = Object.assign({}, fs, { rename: (a, b, cb) => { if (/pack\.json$/.test(String(b))) setTimeout(() => fs.rename(a, b, cb), 40); else fs.rename(a, b, cb); } });
+        const x = await camsOn(flashWith(pkOn), { fs: slow });
+        x.cams._saveMeta();
+        x.cams._refusedBy('bad_token');
+        await sleep(120);
+        await waitFor(() => !x.cams.saving, 2000);
+        const fl = flashOf(x.dataDir);
+        ok(!fl.json && !fl.gz && fl.refused === 'refused bad_token', '20 F a pack.json write still running at the refusal: the file it puts back goes again', J(fl));
+    }
+}
+
 async function checkReviewService(srv) {
     const pk41 = srvPack(41, 41), pk42 = srvPack(42, 42), pk43 = srvPack(43, 43);
     const enospc = (re) => Object.assign({}, fs, { openSync: (p, f, m) => { if (re.test(path.basename(String(p)))) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); return fs.openSync(p, f, m); } });
@@ -2308,6 +2573,33 @@ async function checkReviewPos() {
     ok(rt === true && held[0] === 'waiting' && held[1] === 0 && p.S.inits[IF.POS] === 1 && !fs.existsSync(path.join(dd, '.cams-poswatch')),
         '18 C-3: «Проверить снова» on the move: its native step waits (40 s, no init) until the car is parked, then goes', J([rt, held, p.S.inits]));
     p.pos.stop();
+    // RT-2 (0.36.0): the first want(true) at the app's start watches at once, parked or not (0.35's start); one that comes
+    // later (the server accepted the car mid-drive, camsOn turned on) has its native step wait for the car parked, as a
+    // retry's; without a parked hook as before
+    parked = false;
+    p = mkPos({ parked: () => parked });
+    p.pos.want(true);
+    await advance(p, 20000);
+    const atStart = p.S.inits[IF.POS] || 0;
+    p.pos.stop();
+    p = mkPos({ parked: () => parked });
+    await advance(p, 120000);
+    p.pos.want(true);
+    await advance(p, 40000);
+    const late = [p.pos.view().state, p.S.inits[IF.POS] || 0, p.log.lines.some((l) => /cams pos: asked after the start: the watch waits for the car parked/.test(l))];
+    parked = true;
+    await advance(p, 3000);
+    const lateParked = p.S.inits[IF.POS] || 0;
+    p.pos.stop();
+    p = mkPos({});
+    await advance(p, 120000);
+    p.pos.want(true);
+    await advance(p, 20000);
+    const lateNoHook = p.S.inits[IF.POS] || 0;
+    p.pos.stop();
+    ok(atStart === 1 && late[0] === 'waiting' && late[1] === 0 && late[2] && lateParked === 1 && lateNoHook === 1,
+        '18 RT-2: want(true) at the start, on the move: the watch at once; first asked 2 min later, on the move: waits (40 s, no init) until parked, then goes; no parked hook: at once',
+        J([atStart, late, lateParked, lateNoHook]));
     // C-4: a retry that went through over the recorder's breaker: that file no reason to skip at the next start
     dd = tmpDir('pos');
     fs.mkdirSync(path.join(dd, 'rec'));
@@ -2338,6 +2630,319 @@ async function checkReviewPos() {
         J([s0, ok1, s2, i2, s3]));
 }
 
+/* ---------------- 19. the route gate (0.36) ---------------- */
+
+/**
+ * The distance as the phone shows it: under 100 m by 10 m, under 1 km by 50 m (fine: by 10 m too), then km with a decimal
+ * (rnd: round / floor / ceil); yd: yards, then miles.
+ */
+function shownDist(d, rnd, yd, fine) {
+    const f = rnd || Math.round;
+    if (yd) { const y = d / 0.9144; if (y < 500) { const st = y < 100 ? 10 : 50; return f(y / st) * st + ' yd'; } return (f(d / 160.9344) / 10).toFixed(1) + ' mi'; }
+    if (d < 1000) { const st = d < 100 || fine ? 10 : 50; const v = f(d / st) * st; if (v < 1000) return v + ' m'; }
+    return (f(d / 100) / 10).toFixed(1) + ' km';
+}
+/**
+ * Maps on cluster's turn as waze.js keeps it (turnNow), for drive2's route: turns [{ kind, sAt, exit, until, grow }] by the
+ * distance driven s (the phone moves on at until, default sAt + 15 m; kind 'none': the none line; grow: past sAt the
+ * distance grows back), written once a second from phase (at: then; the distance as the phone shows it then, jitter m
+ * added and taken away on alternate writes); extra(turn, d) -> fields added (format 2).
+ */
+function wocFeed(o) {
+    let w = null, next = o.phase || 0, n = 0;
+    return (t, s) => {
+        if (t < next) return w;
+        while (next <= t) next += 1000;
+        let x = null;
+        for (let i = 0; i < o.turns.length; i++) { const q = o.turns[i]; if (s <= (q.until !== undefined ? q.until : q.sAt + 15)) { x = q; break; } }
+        if (!x || x.kind === 'none') w = { turn: 'none', turn_dist: '', turn_exit_deg: 0, turn_age_ms: -1, turn_src: '', at: t };
+        else {
+            let d = x.grow ? Math.abs(x.sAt - s) : Math.max(0, x.sAt - s);
+            if (o.jitter) d = Math.max(0, d + (n % 2 ? o.jitter : -o.jitter));
+            w = Object.assign({ turn: x.kind, turn_exit_deg: x.exit || 0, turn_dist: shownDist(d, o.rnd, o.yd, o.fine), turn_src: o.src || 'carplay', turn_age_ms: 10, at: t }, o.extra ? o.extra(x, d) : {});
+        }
+        n++;
+        return w;
+    };
+}
+const R12 = 12;                                  // the corner's radius in the synthetic city
+/** A city turn: 900 m east at v1, an arc of mag deg (side +1 right) at v2, then 600 m; sJ where the two roads' lines meet. */
+function cityTurn(side, mag, v1, v2, R) {
+    const r = R || R12;
+    const pth = path2([line(900, v1), { arc: mag * D2R * r, R: r, dir: side, kmh: v2 }, line(600, v1)]);
+    return { pth, sJ: 900 + r * Math.tan(mag / 2 * D2R), sOut: 900 + mag * D2R * r, kind: side > 0 ? 'right' : 'left' };
+}
+/** A roundabout of radius Rr with the exit delta deg from straight on (anticlockwise, as where traffic keeps right; lht: clockwise). */
+function ringPath(delta, Rr, v1, lht) {
+    const sg = lht ? -1 : 1;
+    const th = sg > 0 ? 90 - delta : 90 + delta;
+    const segs = [line(800, v1), { arc: 45 * D2R * 15, R: 15, dir: sg, kmh: 25 }];
+    if (th > 0) segs.push({ arc: th * D2R * Rr, R: Rr, dir: -sg, kmh: 25 });
+    segs.push({ arc: 45 * D2R * 15, R: 15, dir: sg, kmh: 25 }, line(600, v1));
+    const pth = path2(segs);
+    return { pth, exitEnd: pth.parts[pth.parts.length - 1].s0, out: 800 + 2 * (Rr + 10) };
+}
+const rdrops = (r) => r.ev.filter((e) => e.e === 'route-drop');
+const acqs = (r) => r.ev.filter((e) => e.e === 'acquire');
+
+function checkRouteGate() {
+    const v1 = 50;
+    // R1: a right turn, a camera 150 m straight on past the junction (on the right edge, facing east)
+    const ct = cityTurn(1, 90, v1, 20);
+    const st1 = storeOf([cam(ct.sJ + 150, -3, { bearing: 90 })]);
+    const feed = (o) => wocFeed(Object.assign({ turns: [{ kind: 'right', sAt: ct.sJ }], phase: 333 }, o || {}));
+    const base1 = drive2(st1, ct.pth);
+    let r = drive2(st1, ct.pth, { route: feed() });
+    ok(acqs(base1).length >= 1 && names(r) === '', '19 R1 a right turn, a camera 150 m straight on past it: never taken (without a route: taken)', evStr(base1) + ' | ' + evStr(r));
+    // R2: 60 m past, the shown distance jittering by 10 m either way: taken once, dropped once, never again (sticky)
+    const st2 = storeOf([cam(ct.sJ + 60, -3, { bearing: 90 })]);
+    r = drive2(st2, ct.pth, { route: feed({ jitter: 10 }) });
+    ok(acqs(r).length === 1 && rdrops(r).length === 1 && names(r) === 'acquire route-drop' && r.m.counts.routeDrop === 1 && r.m.counts.lost === 0,
+        '19 R2 60 m past, the anchor jittering +-10 m: one acquire, one route-drop (no mute, no lost), no acquire after it', evStr(r));
+    // R3: 30 m past (inside the 60 m floor): as without; 45 m past at 30 km/h, the phone in 10 m steps (T within 5 m, tol
+    // 38 m: only the floor keeps it): as without too
+    const st3 = storeOf([cam(ct.sJ + 30, -3, { bearing: 90 })]);
+    const ct30 = cityTurn(1, 90, 30, 15);
+    const st3b = storeOf([cam(ct30.sJ + 45, -3, { bearing: 90 })]);
+    const b3 = drive2(st3, ct.pth), r3 = drive2(st3, ct.pth, { route: feed() });
+    const b3b = drive2(st3b, ct30.pth), r3b = drive2(st3b, ct30.pth, { route: wocFeed({ turns: [{ kind: 'right', sAt: ct30.sJ }], phase: 333, fine: true }) });
+    ok(evStr(b3) === evStr(r3) && acqs(b3).length && evStr(b3b) === evStr(r3b) && acqs(b3b).length,
+        '19 R3 30 m past at 50 km/h, 45 m past at 30 km/h: the same events as without a route (never gated inside 60 m)', evStr(b3) + ' | ' + evStr(r3) + ' || ' + evStr(b3b) + ' | ' + evStr(r3b));
+    // R4: on the new road 100 m after the turn (facing south): taken, not later than without
+    const q4 = onPath(ct.pth, ct.sOut + 100, 3);
+    const st4 = storeOf([cam(q4.x, q4.y, { bearing: 180 })]);
+    const b4 = drive2(st4, ct.pth), r4 = drive2(st4, ct.pth, { route: feed() });
+    const a4 = first(r4, 'acquire'), ab4 = first(b4, 'acquire');
+    ok(a4 && ab4 && a4.s <= ab4.s && /passed/.test(names(r4)) && !rdrops(r4).length, '19 R4 on the new road 100 m on: taken (no later than without), passed', evStr(b4) + ' | ' + evStr(r4));
+    // R5: a missed right turn (the driver goes on; 2 s of none, then a new right 400 m on), a camera 200 m straight on
+    const p5 = path2([line(2200, v1)]);
+    const st5 = storeOf([cam(1000, -3, { bearing: 90 })]);
+    const f5 = wocFeed({ turns: [{ kind: 'right', sAt: 800, until: 840 }, { kind: 'none', until: 870 }, { kind: 'right', sAt: 1270, until: 1300 }], phase: 333 });
+    r = drive2(st5, p5, { route: f5 });
+    const a5 = first(r, 'acquire');
+    const lead5 = a5 ? (r.tOf(1000) - a5.at) / 1000 : 0;
+    ok(a5 && lead5 >= 5 && /passed/.test(names(r)) && !rdrops(r).length, '19 R5 a missed turn, the camera 200 m straight on: taken ' + lead5.toFixed(1) + ' s ahead (5 s or more), passed', evStr(r));
+    // R6: a roundabout, exit -90 (left): the road straight through, 150 m past the ring: never taken; exit +20 / -20: as without
+    const rg = ringPath(-90, 18, v1);
+    const st6 = storeOf([cam(rg.out + 150, -3, { bearing: 90 })]);
+    const b6 = drive2(st6, rg.pth), r6 = drive2(st6, rg.pth, { route: wocFeed({ turns: [{ kind: 'roundabout', sAt: 800, exit: -90 }], phase: 333 }) });
+    const same20 = [20, -20].map((e) => { const g = ringPath(e, 18, v1); const sx = storeOf([cam(g.out + 150, -3, { bearing: 90 })]); return [evStr(drive2(sx, g.pth)), evStr(drive2(sx, g.pth, { route: wocFeed({ turns: [{ kind: 'roundabout', sAt: 800, exit: e }], phase: 333 }) }))]; });
+    ok(acqs(b6).length >= 1 && names(r6) === '' && same20.every((x) => x[0] === x[1]), '19 R6 a roundabout\'s exit -90: the straight-through road 150 m on never taken; exits +20 and -20: as without',
+        evStr(b6) + ' | ' + evStr(r6) + ' | ' + J(same20));
+    // R7: the kinds never gated, on R1's road: as without, event for event
+    const kinds7 = ['slight_right', 'slight_left', 'keep_right', 'exit_right', 'uturn', 'uturn_right', 'straight', 'other', 'arrive', 'arrive_right', 'turn_left_soon', 'constructor', '__proto__'];
+    const bad7 = kinds7.filter((k) => evStr(drive2(st1, ct.pth, { route: wocFeed({ turns: [{ kind: k, sAt: ct.sJ }], phase: 333 }) })) !== evStr(base1));
+    ok(!bad7.length, '19 R7 ' + kinds7.join(', ') + ' on R1\'s road: the same events as without a route', bad7.join(' '));
+    // R8: none, 3 s old, no route, turn_age_ms -1, a distance that is no distance: as without
+    const r8 = [
+        ['none', () => ({ turn: 'none', turn_dist: '', turn_exit_deg: 0, turn_age_ms: -1, turn_src: '', at: 0 })],
+        ['3 s old', (t, s) => ({ turn: 'right', turn_dist: shownDist(ct.sJ - s), turn_src: 'carplay', turn_age_ms: 2600, at: t - 400 })],
+        ['no route', () => null],
+        ['turn_age_ms -1', (t, s) => ({ turn: 'right', turn_dist: shownDist(ct.sJ - s), turn_src: 'carplay', turn_age_ms: -1, at: t })],
+        ['"abc"', (t) => ({ turn: 'right', turn_dist: 'abc', turn_src: 'carplay', turn_age_ms: 0, at: t })],
+    ].filter((x) => evStr(drive2(st1, ct.pth, { route: x[1] })) !== evStr(base1)).map((x) => x[0]);
+    // a value 2.9 s old: measured 2.9 s back (40 m farther at 50 km/h), still fresh: gated
+    const fresh8 = drive2(st1, ct.pth, { route: (t, s) => ({ turn: 'right', turn_dist: shownDist(ct.sJ - s + 50 / 3.6 * 2.9), turn_src: 'carplay', turn_age_ms: 2500, at: t - 400 }) });
+    ok(!r8.length && names(fresh8) === '', '19 R8 none, 3 s old (2.6 s + the file\'s 0.4), no route, turn_age_ms -1, "abc": as without; 2.9 s old: still gated', r8.join(', ') + ' | ' + evStr(fresh8));
+    // R9: the route being recomputed; a roundabout where traffic keeps left (format 2: kind roundabout, side left)
+    const v2x = (extra) => (x, d) => Object.assign({ turn_v: 2, turn_kind: x.kind, turn_m: Math.round(d), turn_m_exact: 1, turn_m_age_ms: 0, route_state: 'guiding' }, extra);
+    const reroute = drive2(st1, ct.pth, { route: feed({ extra: v2x({ route_state: 'rerouting' }) }) });
+    const guiding = drive2(st1, ct.pth, { route: feed({ extra: v2x({}) }) });
+    const st9 = storeOf([cam(rg.out + 150, -3, { bearing: 90 })]);
+    const lhtRing = drive2(st9, rg.pth, { route: wocFeed({ turns: [{ kind: 'other', sAt: 800 }], phase: 333, extra: (x, d) => ({ turn_v: 2, turn_kind: 'roundabout', turn_angle: -90, turn_side: 'left', turn_m: Math.round(d), turn_m_exact: 1, turn_m_age_ms: 0 }) }) });
+    const rhtRing = drive2(st9, rg.pth, { route: wocFeed({ turns: [{ kind: 'roundabout', sAt: 800, exit: 0 }], phase: 333, extra: (x, d) => ({ turn_v: 2, turn_kind: 'roundabout', turn_angle: -90, turn_side: 'right' }) }) });
+    ok(evStr(reroute) === evStr(base1) && names(guiding) === '' && evStr(lhtRing) === evStr(b6) && names(rhtRing) === '',
+        '19 R9 route_state rerouting: as without (guiding: gated); a roundabout with turn_side left: as without (right, its angle -90 over turn_exit_deg 0: gated)',
+        [evStr(reroute), evStr(guiding), evStr(lhtRing), evStr(rhtRing)].join(' | '));
+    // R10: Maps on cluster's own metres (format 2, ownM): T where the turn is; 0.36's default: the shown text's 300 m
+    const tAt = (opts) => {
+        const m = new Matcher({ store: null });
+        const ll = toLL(ct.sJ - 287, 0);
+        m.speed(50, 5000);
+        m.setRoute(Nav.routeOf({ turn: 'right', turn_exit_deg: 0, turn_dist: '300 m', turn_src: 'carplay', turn_age_ms: 0, at: 5000, turn_v: 2, turn_kind: 'right', turn_m: 287, turn_m_exact: 1,
+            turn_m_age_ms: 0, turn_angle: 90, turn_side: 'right', route_state: 'guiding' }, 5000, opts));
+        m.fix({ t: 5000, lat: ll[0], lon: ll[1], hdg: 90, hdgSrc: 'nav' });
+        const i = m.rtInfo();
+        const T = i.T ? [(i.T[1] - BASE[1]) * MDEG * Math.cos(BASE[0] * D2R), (i.T[0] - BASE[0]) * MDEG] : null;
+        return { i, err: T ? Math.hypot(T[0] - ct.sJ, T[1]) : Infinity };
+    };
+    const own = tAt({ ownM: true }), dflt = tAt();
+    const tol300 = 15 + 50 + 50 / 3.6 * 1.5;
+    ok(own.i.state === 'ahead' && own.err <= 3 && own.i.exact === true && Math.abs(own.i.tol - tol300) < 0.01 && dflt.err > 10 && dflt.err < 16 && dflt.i.exact === false &&
+        Math.abs(dflt.i.tol - tol300) < 0.01, '19 R10 format 2\'s own 287 m with "300 m" (ownM): T ' + own.err.toFixed(1) + ' m from the junction, tol ' + own.i.tol.toFixed(1) +
+        ' as for "300 m"; 0.36 (WOC_OWN_M off): the text\'s, T ' + dflt.err.toFixed(1) + ' m on', J([own.i, dflt.i]));
+    // R12: every track of 5 and 8 with setRoute(null) before each fix: the same events
+    const camN0 = camN;                          // the same camera ids (keys) in both runs
+    MUTE = true; TRACE = [];
+    try { checkTracks(); checkDeadReckoning(); } finally { MUTE = false; }
+    const plain = TRACE;
+    camN = camN0;
+    MUTE = true; TRACE = []; ROUTE_NULL = true;
+    try { checkTracks(); checkDeadReckoning(); } finally { MUTE = false; ROUTE_NULL = false; }
+    const nulled = TRACE;
+    TRACE = null;
+    const diff = plain.map((x, i) => (x !== nulled[i] ? i : -1)).filter((i) => i >= 0);
+    ok(plain.length >= 40 && plain.length === nulled.length && !diff.length, '19 R12 the ' + plain.length + ' drives of 5 and 8 with setRoute(null) before each fix: the same events', J(diff.slice(0, 5)));
+    checkRouteFamilies();
+}
+
+/** The route sim's families on drive2 (seeded): per family { base, route } counts. */
+function checkRouteFamilies() {
+    const N = 25;
+    const U = (r, a, b) => a + (b - a) * r();
+    const pick = (r, a) => a[Math.floor(r() * a.length)];
+    const fams = {};
+    const nearPath = (pth, x, y) => { let d = Infinity; for (let s0 = 0; s0 <= pth.len; s0 += 2) { const e = onPath(pth, Math.min(s0, pth.len - 0.01)); d = Math.min(d, Math.hypot(e.x - x, e.y - y)); } return d; };
+    const scen = (fam, i) => {
+        let seed = 2166136261;
+        for (const ch of fam + '#' + i) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619) >>> 0;
+        const r = rng(seed);
+        const lht = /lht/.test(fam), cc = lht ? 'GB' : 'RS', sd = lht ? -1 : 1;
+        const dir = r() < 0.5;
+        const sc = { r, cams: [], route: null, lht };
+        const add = (pth, sX, label, sCam, brgH) => {
+            const q = onPath(pth, sX, sd * U(r, 0, 5));
+            const rec = cam(q.x, q.y, { country: cc, bearing: dir ? Math.round(((brgH === undefined ? q.h : brgH) % 360 + 360) % 360) : null });
+            sc.cams.push({ rec, label: label === 'false' && nearPath(sc.pth, q.x, q.y) < 25 ? 'ambig' : label, sCam });
+        };
+        const feedOf = (turns, yd) => wocFeed({ turns, phase: 100 * Math.floor(U(r, 0, 10)), rnd: pick(r, [Math.round, Math.floor, Math.ceil]), src: pick(r, ['carplay', 'bmw']), yd });
+        if (/^F1|^F2|^F9/.test(fam)) {
+            const side = r() < 0.5 ? 1 : -1, mag = U(r, 60, 115), v1 = U(r, 40, 60);
+            const ct = cityTurn(side, mag, v1, U(r, 15, 25), U(r, 9, 15));
+            sc.pth = ct.pth;
+            const other = path2([line(2100, v1)]);
+            sc.route = feedOf([{ kind: mag > 135 ? 'sharp_' + ct.kind : ct.kind, sAt: ct.sJ }], lht);
+            if (/F1a/.test(fam)) add(other, ct.sJ + U(r, 15, 450), 'false');
+            if (/F1b/.test(fam)) { const u = U(r, 20, 300); add(ct.pth, 900 - u, 'true', 900 - u); }
+            if (/F2a/.test(fam)) { const u = ct.sOut + U(r, 10, 300); add(ct.pth, u, 'true', u); }
+            if (/F2b/.test(fam)) {
+                // the next crossing street 80-160 m on, a camera on it on the turn's side, facing as the new road
+                const b = onPath(other, ct.sJ + U(r, 80, 160), 0), c = U(r, 20, 200), hN = (90 + side * mag + 360) % 360;
+                const x = b.x + c * Math.sin(hN * D2R) + 4 * Math.cos(hN * D2R), y = b.y + c * Math.cos(hN * D2R) - 4 * Math.sin(hN * D2R);
+                sc.cams.push({ rec: cam(x, y, { country: cc, bearing: dir ? Math.round(hN) : null }), label: nearPath(sc.pth, x, y) < 25 ? 'ambig' : 'false' });
+            }
+        } else if (/^F3/.test(fam)) {
+            const v = U(r, 110, 130), R1 = U(r, 800, 1500), R2 = U(r, 150, 250);
+            sc.pth = path2([line(2500, v), { arc: 150, R: R1, dir: 1, kmh: U(r, 90, 110) }, { arc: 70 * D2R * R2, R: R2, dir: 1, kmh: 70 }, line(600, 60)]);
+            sc.route = feedOf([{ kind: r() < 0.6 ? 'exit_right' : 'keep_right', sAt: 2500 }]);
+            add(path2([line(4000, v)]), 2500 + U(r, 60, 900), 'false');
+        } else if (/^F4/.test(fam)) {
+            const delta = /F4c/.test(fam) ? 0 : pick(r, [90, -90, -180, 60, -45]), Rr = U(r, 12, 30), v1 = U(r, 40, 55);
+            const g = ringPath(delta, Rr, v1);
+            sc.pth = g.pth;
+            sc.route = feedOf([{ kind: 'roundabout', sAt: 800, exit: delta === -180 ? 180 : Math.round(delta + U(r, -10, 10)) }]);
+            if (/F4a/.test(fam)) add(path2([line(2000, v1)]), g.out + U(r, 20, 300), 'false');
+            else { const u = g.exitEnd + U(r, 10, 280); add(g.pth, u, 'true', u); }
+        } else if (/^F5/.test(fam)) {
+            sc.pth = path2([line(2200, U(r, 40, 60))]);
+            const k = pick(r, ['right', 'left', 'sharp_left']), ahead = U(r, 150, 400), style = pick(r, ['none', 'grow', 'stuck']);
+            const turns = style === 'grow' ? [{ kind: k, sAt: 800, until: 860, grow: true }] : style === 'stuck' ? [{ kind: k, sAt: 800, until: 800 }, { kind: k, sAt: 860, until: 860 }] : [{ kind: k, sAt: 800, until: 840 }, { kind: 'none', until: 870 }];
+            turns.push({ kind: pick(r, ['right', 'left']), sAt: 870 + ahead, until: 900 + ahead }, { kind: 'none', until: 99999 });
+            sc.route = feedOf(turns);
+            const u = 800 + U(r, 20, 500);
+            add(sc.pth, u, 'true', u);
+        } else if (/^F7/.test(fam)) {
+            const v = U(r, 100, 130), R = U(r, 1200, 2500);
+            sc.pth = path2([line(2500, v), { arc: 300, R, dir: 1, kmh: v }, line(1200, v)]);
+            sc.route = feedOf([{ kind: 'keep_right', sAt: 2500 }]);
+            const u = 2500 + U(r, 100, 900);
+            if (/F7a/.test(fam)) add(path2([line(2500, v), { arc: 300, R, dir: -1, kmh: v }, line(1200, v)]), u, 'false');
+            else add(sc.pth, u, 'true', u);
+        } else {
+            sc.pth = path2([line(1800, U(r, 40, 60))]);
+            sc.route = feedOf([{ kind: pick(r, ['arrive', 'straight', 'other', 'arrive_right']), sAt: 800 }]);
+            const u = 800 + U(r, -200, 400);
+            add(sc.pth, u, 'true', u);
+        }
+        return sc;
+    };
+    ['F1a', 'F1b', 'F2a', 'F2b', 'F3a', 'F4a', 'F4b', 'F4c', 'F5', 'F7a', 'F7b', 'F9lhtF1a', 'F10'].forEach((fam) => {
+        const a = { base: { fp: 0, ok: 0, late: 0, miss: 0 }, route: { fp: 0, ok: 0, late: 0, miss: 0 }, nFalse: 0, nTrue: 0, differ: 0, flicker: 0, drops: 0 };
+        for (let i = 0; i < N; i++) {
+            const sc = scen(fam, i);
+            const st = storeOf(sc.cams.map((c) => c.rec));
+            const lht = sc.lht ? () => true : undefined;
+            const runs = { base: drive2(st, sc.pth, { lht }), route: drive2(st, sc.pth, { lht, route: sc.route }) };
+            if (evStr(runs.base) !== evStr(runs.route)) a.differ++;
+            const keys = {};
+            rdrops(runs.route).forEach((e) => { keys[e.k] = (keys[e.k] || 0) + 1; a.drops++; });
+            if (Object.keys(keys).some((k) => keys[k] > 1)) a.flicker++;
+            sc.cams.forEach((c) => {
+                const k = P.key31(c.rec.id);
+                if (c.label === 'false') a.nFalse++;
+                if (c.label === 'true') a.nTrue++;
+                ['base', 'route'].forEach((v) => {
+                    const run = runs[v], ac = run.ev.filter((e) => e.k === k && e.e === 'acquire');
+                    if (c.label === 'false' && ac.length) a[v].fp++;
+                    if (c.label === 'true') {
+                        const x = ac.find((e) => e.s < c.sCam - 1);
+                        if (!x) a[v].miss++; else { a[v].ok++; if ((run.tOf(c.sCam) - x.at) / 1000 < 5) a[v].late++; }
+                    }
+                });
+            });
+        }
+        fams[fam] = a;
+    });
+    const f = fams;
+    const line19 = (k) => k + ' ' + J(f[k]);
+    // the sim's rate over these n drives, with two standard deviations of a count that rare (25 drives are few)
+    const allow = (n, rate) => Math.ceil(n * rate + 2 * Math.sqrt(n * rate));
+    const cap = (k, rate) => f[k].route.fp <= allow(f[k].nFalse, rate) && f[k].route.fp < f[k].base.fp;
+    ok(cap('F1a', 73 / 493) && cap('F2b', 18 / 500) && cap('F4a', 31 / 500) && cap('F9lhtF1a', 77 / 496) && ['F1a', 'F2b', 'F4a', 'F9lhtF1a'].every((k) => f[k].nFalse >= 20),
+        '19 families, false: F1a ' + f.F1a.base.fp + ' -> ' + f.F1a.route.fp + '/' + f.F1a.nFalse + ', F2b ' + f.F2b.base.fp + ' -> ' + f.F2b.route.fp + '/' + f.F2b.nFalse + ', F4a ' + f.F4a.base.fp + ' -> ' +
+        f.F4a.route.fp + '/' + f.F4a.nFalse + ', F9 ' + f.F9lhtF1a.base.fp + ' -> ' + f.F9lhtF1a.route.fp + '/' + f.F9lhtF1a.nFalse + ' (within the sim\'s 73/493, 18/500, 31/500, 77/496)',
+        ['F1a', 'F2b', 'F4a', 'F9lhtF1a'].map(line19).join(' | '));
+    const same = ['F1b', 'F3a', 'F4c', 'F7a', 'F7b', 'F10'];
+    ok(same.every((k) => f[k].differ === 0) && f.F1b.route.ok === N && f.F4c.route.ok === N && f.F7b.route.ok === N && f.F1b.route.late === 0 && f.F4c.route.late === 0 && f.F7b.route.late === 0,
+        '19 families, not gated or before the turn: ' + same.join(', ') + ': event for event as without a route; F1b, F4c, F7b all taken, none late', same.map(line19).join(' | '));
+    ok(['F2a', 'F4b'].every((k) => f[k].route.ok === f[k].nTrue && f[k].route.late <= f[k].base.late + 1) && f.F5.route.miss === 0 && f.F5.route.late <= allow(f.F5.nTrue, 16 / 500),
+        '19 families, the camera on the way taken: F2a late ' + f.F2a.base.late + ' -> ' + f.F2a.route.late + ', F4b ' + f.F4b.base.late + ' -> ' + f.F4b.route.late + ' (all taken, at most 1 more); F5 missed turn: miss ' +
+        f.F5.route.miss + ', late ' + f.F5.route.late + ' (the sim\'s 16/500)', ['F2a', 'F4b', 'F5'].map(line19).join(' | '));
+    const fl = Object.keys(f).filter((k) => f[k].flicker);
+    ok(!fl.length, '19 families: a camera route-dropped at most once a drive (' + Object.keys(f).reduce((n, k) => n + f[k].drops, 0) + ' route-drops in all)', fl.map(line19).join(' | '));
+}
+
+/** R11: cams.js gives the matcher the route of its route hook by its own clock; a throwing hook; counts.routeDrop. */
+function checkRouteCams() {
+    const ct = cityTurn(1, 90, 50, 20);
+    // the hook as main.js's: waze.js turnNow() of the cluster's engine, its file written once a second (at: Cams' wall
+    // clock); the distance from the fix before (driveCams hands no s to the hook)
+    const runS = (recs, o) => {
+        const opt = o || {};
+        let w = null, next = 0, n = 0, sNow = 0, x = null;
+        const hook = () => {
+            if (x.c.mono >= next) {
+                next = x.c.mono + 1000;
+                n++;
+                w = { turn: 'right', turn_exit_deg: 0, turn_dist: shownDist(Math.max(0, ct.sJ - sNow + (opt.jitter ? (n % 2 ? 10 : -10) : 0))), turn_src: 'carplay', turn_age_ms: 10, at: x.c.now() };
+            }
+            if (opt.throws) throw new Error('waze gone');
+            return w;
+        };
+        x = mkCams({ base: baseOf(recs), route: opt.none ? undefined : hook });
+        x.cams.start();
+        const sm = driveCams(x, ct.pth, { onFix: (s) => { sNow = s; } });
+        return { x, sm, n: camsSeen(sm), ev: x.cams.matcher.events.map((e) => e.e).join(' ') };
+    };
+    const recs1 = [cam(ct.sJ + 150, -3, { bearing: 90 })];
+    const none = runS(recs1, { none: true });
+    const gated = runS(recs1);
+    ok(none.n > 0 && gated.n === 0 && gated.ev === '', '19 R11 Cams with the route hook: the camera 150 m straight on past the turn never shown (by Cams\' own clock: Date.now() is a day later; without the hook: shown)',
+        none.ev + ' | ' + gated.ev);
+    const thr = runS(recs1, { throws: true });
+    const logs = thr.x.log.lines.filter((l) => /route/.test(l));
+    ok(thr.ev === none.ev && thr.n === none.n && logs.length === 1 && /^warn cams: route: waze gone$/.test(logs[0]), '19 R11 a throwing route hook: as without a route, one log line', thr.ev + ' ' + J(logs));
+    // main.js: the cluster engine's waze.js turnNow() to the cameras (route) and to the recorder's turn columns
+    const src = fs.readFileSync(path.join(APP, 'main.js'), 'utf8');
+    const hookSrc = 'const h = engines[0] && engines[0].hud; return h && h.waze ? h.waze.turnNow() : null;';
+    const camsAt = src.indexOf('cams = new Cams('), recAt = src.indexOf('recorder.setTurnSource(');
+    ok(camsAt > 0 && src.indexOf('route: () => { ' + hookSrc + ' }', camsAt) > camsAt && src.indexOf('route: () => { ' + hookSrc + ' }', camsAt) < src.indexOf('});', camsAt) + 3 &&
+        recAt > 0 && src.indexOf(hookSrc, recAt) > recAt && src.indexOf(hookSrc, recAt) < recAt + 200, '19 R11 main.js: Cams gets route() and the recorder setTurnSource(), both the cluster engine\'s waze.js turnNow() (guarded)');
+    const drop = runS([cam(ct.sJ + 60, -3, { bearing: 90 })], { jitter: true });
+    const v = drop.x.cams.view();
+    ok(v.counts.routeDrop >= 1 && /route-drop/.test(drop.ev) && drop.x.cams.matcher.counts.routeDrop === v.counts.routeDrop, '19 R11 a route-drop through Cams: view().counts.routeDrop ' + v.counts.routeDrop, drop.ev + ' ' + J(v.counts));
+}
+
 /* ---------------- main ---------------- */
 
 async function main() {
@@ -2356,6 +2961,8 @@ async function main() {
         checkDeadReckoning();
         checkCountryRules();
         checkReviewMatch();
+        checkRouteGate();
+        checkRouteCams();
         PKI = testPki.make({ host: HOST });
         if (!PKI) ok(false, '10 the certificates (tools/lib/test_pki.js): ' + testPki.why + ' (TEST_PKI_DIR=DIR made by node tools/lib/test_pki.js --out DIR)');
         else {
@@ -2363,7 +2970,8 @@ async function main() {
             if (process.env.ONLY !== 'pos') { await checkDownload(srv);
             await checkSwap(srv);
             await checkFiles(srv);
-            await checkReviewService(srv); }
+            await checkReviewService(srv);
+            await checkPairing(srv); }
         }
         await checkPosition();
         await checkReviewPos();

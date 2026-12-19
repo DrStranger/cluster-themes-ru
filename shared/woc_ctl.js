@@ -6,10 +6,11 @@
  * every command (C.3).
  *
  *   const woc = new WocCtl({ log, waze: () => <shared/waze.js>, hub, motion }, onChange);
- *   woc.want({ ctl, patch, view })   what the page shows now: ctl, the render's socket (only while the «Карта» view is
- *                                    on top and the screen is seen); patch, patchd's (while «Карта» or «Карта › Ещё»);
- *                                    view, either of them (the car's speed is read every second then). Applied on the
- *                                    next turn, so a view closed and another opened in one go counts once.
+ *   woc.want({ ctl, patch, view, logs })   what the page shows now: ctl, the render's socket (only while the «Карта» view
+ *                                    is on top and the screen is seen); patch, patchd's (while «Карта» or «Карта › Ещё»);
+ *                                    view, either of them (the car's speed is read every second then); logs, the logs
+ *                                    service's socket may stay (0.36: «Карта › Ещё» seen; it is opened only by a press).
+ *                                    Applied on the next turn, so a view closed and another opened in one go counts once.
  *   woc.peek()                       the main screen came into view: patchd's status, if the last is over 5 min old
  *                                    (connect, the first status, close; at most once in 5 min)
  *   woc.W()                          the render's status now: its socket's last line while the socket is ours (the
@@ -23,6 +24,11 @@
  *                                    (why 'demo' | 'noSpeed' | 'moving' | 'notP' | 'hold', n: seconds of standing left)
  *   woc.show(where) / hudSize(pct) / hudPos(x, y) / keepShown(on)   a pair: the render's lines, then patchd's
  *   woc.turnCard(on) / guide(hide) / mirror(field, value)          the render alone (it keeps them itself)
+ *   woc.turnCardMode(mode)           0.36: the turn card on BMW's own cluster view, 'off' | 'bottom' | 'top';
+ *                                    the render alone, only when its status has turn_card and says another value
+ *   woc.saveLogs()                   0.36 «Сохранить журналы карты»: {"cmd":"save"} to Maps on cluster's logs service, on
+ *                                    the press only, parked, once in 10 s; woc.logs() what it said ({ url, saving, error,
+ *                                    saved, n, at, asked } or null): where a phone joined to the car's hotspot fetches them
  *   woc.hudWhen(when)                0.34 «Карта на HUD»: 'always' | 'route' (Maps on cluster 0.19), the render alone, only
  *                                    when its status has hud_map_when and says another value
  *   woc.apply() / revert() / reboot() / restart() / refresh()      patchd alone, each on the owner's press only
@@ -38,7 +44,9 @@
  *  - patch.sock takes any number of clients: held while «Карта» or «Карта › Ещё» is seen; a peek otherwise. Never
  *    {"cmd":"status"} on its own (patchd sends its status at the connection and after each change), only on the
  *    owner's «Обновить состояние», at most once in 10 s.
- *  - Never sent: aa-*, capture-*, profile, profile-own, logs, any systemctl. A map setting goes to the render and to
+ *  - The logs service's socket (0.36) is connected only by the owner's press of «Сохранить журналы карты» (connecting
+ *    starts the service), held while «Карта › Ещё» is seen, then closed; it is sent {"cmd":"save"} and nothing else.
+ *  - Never sent: aa-*, capture-*, profile, profile-own, patchd's logs, any systemctl. A map setting goes to the render and to
  *    patchd together (the render applies it, patchd saves it for the render's next start): nothing at all unless both
  *    sockets are ours and patchd says no driver has own settings (own_settings false).
  *  - A refusal is shown as it came (our words by its code, its reason under them) and never sent again by itself.
@@ -58,6 +66,7 @@ const PATHS = {
     patch: '/dev/shm/waze-on-cluster/patch.sock',
     pending: '/dev/shm/waze-on-cluster/activation-pending',
     boot: '/proc/sys/kernel/random/boot_id',
+    logs: '/dev/shm/waze-on-cluster/logs.sock',
 };
 const T = {
     CTL_BUSY_FIRST_MS: 1000,     // "busy": the first try again (the old app lets go a moment after its page hides)
@@ -82,7 +91,11 @@ const T = {
     MSG_MS: 30000,               // an answer (a refusal, a save not done) shown this long
     RS_KEEP_MS: 600000,          // a CarPlay restart's end (no answer, failed, not back) shown this long
     REFUSED_MS: 60000,           // after a refusal that may pass by itself (busy, lock, record): the button off this long
+    LOGS_GAP_MS: 10000,          // «Сохранить журналы карты»: one press, one line; the next at least this much later
+    LOGS_URL_MS: 900000,         // the logs page answers a phone this long after a save (the service's own rule)
+    LOGS_ASK_MS: 5000,           // no first state from the logs service within this: said so
 };
+const TURN_CARDS = ['off', 'bottom', 'top'];
 /** Refusals of carplay-restart that only patchd's next status can lift (the rest pass by themselves: busy, lock, record). */
 const RS_STAYS = ['confirm', 'lever', 'moving', 'call', 'unsupported', 'pending', 'boot-limit', 'blocked', 'not-patched', 'not-armed', 'error', 'stock'];
 const RS_ENDS = ['noAnswer', 'failed', 'notBack', 'noRoute'];
@@ -138,7 +151,7 @@ class WocCtl {
     /**
      * opts: { log, waze: () => the cluster engine's waze.js (or null), hub: the signal hub (the car's speed), motion:
      * { demo() -> bool, stage() -> 'P' | 'R' | 'N' | 'D' | undefined, gear() -> number | undefined }, paths, net }.
-     * env WAZE_CTL (as waze.js), WOC_PATCH, WOC_PENDING and WOC_BOOT_ID override the paths (the bench's fake).
+     * env WAZE_CTL (as waze.js), WOC_PATCH, WOC_PENDING, WOC_BOOT_ID and WOC_LOGS override the paths (the bench's fake).
      */
     constructor(opts, onChange) {
         opts = opts || {};
@@ -148,6 +161,7 @@ class WocCtl {
             patch: process.env.WOC_PATCH || P.patch || PATHS.patch,
             pending: process.env.WOC_PENDING || P.pending || PATHS.pending,
             boot: process.env.WOC_BOOT_ID || P.boot || PATHS.boot,
+            logs: process.env.WOC_LOGS || P.logs || PATHS.logs,
         };
         this.log = opts.log || { info() {}, warn() {}, error() {} };
         this.wazeOf = typeof opts.waze === 'function' ? opts.waze : () => null;
@@ -155,7 +169,7 @@ class WocCtl {
         this.motion = opts.motion || null;
         this.net = opts.net || net;
         this.onChange = onChange || (() => {});
-        this.wanted = { ctl: false, patch: false, view: false };
+        this.wanted = { ctl: false, patch: false, view: false, logs: false };
         this.applyQ = false;
         this.closed = false;
         // the render's socket: sock, owner (its first line was no "busy"), busy (told "busy"), busyN (in a row), next try
@@ -174,7 +188,9 @@ class WocCtl {
         this.sent = null;                // { cmd, at } apply / revert / reboot sent, until patchd's next status or its refusal
         this.restartKey = null;          // the CarPlay restart button's last state, logged when it changes (a view seen)
         this.spd = { sub: null, starting: false, v: null, at: -Infinity, still: 0, n: 0 };
-        this.counts = { ctlConnects: 0, patchConnects: 0, sent: [] };    // for the checks (map_check) and the log
+        // 0.36: the logs service's socket: sock, its last state st, the last press (mono), why it did not answer (err)
+        this.lg = { sock: null, st: null, at: -Infinity, err: null, timer: null, savedSeen: null };
+        this.counts = { ctlConnects: 0, patchConnects: 0, logsConnects: 0, sent: [] };    // for the checks (map_check) and the log
     }
 
     /** The page's redraw: called (on the next turn) whenever what it shows may have changed. */
@@ -184,7 +200,7 @@ class WocCtl {
     want(o) {
         if (this.closed) return;
         o = o || {};
-        this.wanted = { ctl: !!o.ctl, patch: !!o.patch, view: !!(o.view || o.ctl || o.patch) };
+        this.wanted = { ctl: !!o.ctl, patch: !!o.patch, view: !!(o.view || o.ctl || o.patch), logs: !!o.logs };
         if (this.applyQ) return;
         this.applyQ = true;
         setImmediate(() => { this.applyQ = false; this._apply(); });
@@ -199,6 +215,7 @@ class WocCtl {
             if (!this.pt.sock && mono() >= this.pt.nextTry) this._patchOpen('hold'); else if (!this.pt.sock) this._patchLater(this.pt.nextTry - mono());
         } else if (this.pt.kind === 'hold') this._patchClose();
         else { clearTimeout(this.pt.timer); this.pt.timer = null; }
+        if (!w.logs) this._logsClose();
         this._speedWatch(w.view);
         if (w.view) this._files();
         else {
@@ -506,9 +523,16 @@ class WocCtl {
             return left > 0 ? no('wait', Math.ceil(left / 1000)) : yes();
         }
         if (kind === 'restart') return this._noteRestart(this._canRestart(ps, M, now, no, yes));
-        if (!this.patchUp()) return no('noLink');
         // parked: why not, in the reason's own code (C.5's «стоим», O-7: each its words)
         const unparked = () => { const pk = this.parked(); return pk.ok ? null : no(pk.why, pk.n); };
+        // 0.36 «Сохранить журналы карты»: the logs service, not patchd; one save at a time, a press at most once in 10 s
+        if (kind === 'logs') {
+            if (this.lg.st && this.lg.st.saving) return no('saving');
+            const left = T.LOGS_GAP_MS - (mono() - this.lg.at);
+            if (left > 0) return no('wait', Math.ceil(left / 1000));
+            return unparked() || yes();
+        }
+        if (!this.patchUp()) return no('noLink');
         // the same press again before patchd said anything (its status or its refusal): one press, one line
         const sentNow = (cmd) => !!(this.sent && this.sent.cmd === cmd && !(this.psAt > this.sent.at) && mono() - this.sent.at < T.SENT_MS);
         if (kind === 'apply') {
@@ -639,6 +663,18 @@ class WocCtl {
         if (ok) this._ask('hud_map_when', when);
         return ok;
     }
+    /**
+     * 0.36: the turn card on BMW's own cluster view (the theme off, or the map not in it): 'off' | 'bottom' |
+     * 'top'. The render keeps it; only to a render whose status has turn_card, only a value it does not show already.
+     */
+    turnCardMode(mode) {
+        if (TURN_CARDS.indexOf(mode) < 0) return false;
+        const now = this.shown('turn_card');
+        if (TURN_CARDS.indexOf(now) < 0 || now === mode) return false;
+        const ok = this._render({ cmd: 'turn_card', mode }, 'turn card on BMW\'s view: ' + mode);
+        if (ok) this._ask('turn_card', mode);
+        return ok;
+    }
     /** BMW's own turn box hidden (the render keeps it). */
     guide(hide) { const v = hide ? 1 : 0; const ok = this._render({ cmd: 'guide', hide: v }, 'BMW\'s turn box ' + (v ? 'hidden' : 'shown')); if (ok) this._ask('hide_bmw_guidance', v); return ok; }
     /** The copy of CarPlay's screen: field 'mode' (off | carplay), 'crop', 'zoom', 'shift' or 'fps'. */
@@ -676,6 +712,98 @@ class WocCtl {
         this.statusAskAt = mono();
         return this._patch({ cmd: 'status' }, 'status asked');
     }
+    /* ---------------- 0.36: the logs service (Maps on cluster's «save logs», its page for a phone) ---------------- */
+    /**
+     * «Сохранить журналы карты»: { ok, why, n }. Connects to the logs service (which starts it) and sends {"cmd":"save"}
+     * once; the socket stays while «Карта › Ещё» is seen (the service answers a phone while a client is there, and 15 min
+     * after a save).
+     */
+    saveLogs() {
+        const c = this.can('logs');
+        if (!c.ok || this.closed) return c;
+        const lg = this.lg;
+        lg.at = mono(); lg.err = null;
+        if (!lg.sock) this._logsOpen();
+        if (!lg.sock) return { ok: false, why: 'noLogs', n: null };
+        const l = line({ cmd: 'save' });
+        try { lg.sock.write(l); } catch (e) { return { ok: false, why: 'noLogs', n: null }; }
+        if (this.counts.sent.length < 400) this.counts.sent.push('logs ' + l.trim());
+        this.log.info('map: logs save asked');
+        this._changed();
+        return { ok: true, why: null, n: null };
+    }
+    /**
+     * What the logs service said last: { url (null: no address on the car's hotspot), saving, error, saved, n, at, asked }
+     * or null (never asked, or the address too old to be of use); err: 'noLogs' (no such service: an older Maps on
+     * cluster) | 'noAnswer'.
+     */
+    logs() {
+        const lg = this.lg;
+        if (lg.err) return { err: lg.err, asked: lg.at };
+        if (!lg.st) return lg.sock ? { connecting: true, asked: lg.at } : null;
+        if (!lg.sock && Date.now() - lg.st.at > T.LOGS_URL_MS) return null;
+        return Object.assign({ asked: lg.at, held: !!lg.sock }, lg.st);
+    }
+    _logsOpen() {
+        const lg = this.lg;
+        let sock;
+        try { sock = this.net.connect(this.paths.logs); } catch (e) { lg.err = 'noLogs'; return; }
+        lg.sock = sock;
+        this.counts.logsConnects++;
+        let buf = '', heard = false;
+        sock.setEncoding('utf8');
+        sock.on('error', (e) => { if (lg.sock === sock && !heard) lg.err = e && e.code === 'ENOENT' || e && e.code === 'ECONNREFUSED' ? 'noLogs' : 'noAnswer'; });
+        sock.on('close', () => {
+            if (lg.sock !== sock) return;
+            lg.sock = null;
+            clearTimeout(lg.timer); lg.timer = null;
+            // the service went while it packed (it never quits by itself then): that save did not end as far as we can
+            // see («no answer»), and no «saving» is kept that would hold the button off until the app restarts
+            if (lg.st && lg.st.saving) { lg.st = null; lg.err = lg.err || 'noAnswer'; }
+            if (!heard && !lg.err) lg.err = 'noAnswer';
+            if (lg.err) this.log.info('map: the logs service did not answer (' + lg.err + ')');
+            this._changed();
+        });
+        sock.on('data', (d) => {
+            if (lg.sock !== sock) return;
+            buf += d;
+            let i;
+            while ((i = buf.indexOf('\n')) >= 0) {
+                const ln = buf.slice(0, i); buf = buf.slice(i + 1);
+                let j = null;
+                try { j = JSON.parse(ln); } catch (e) { j = null; }
+                if (j && typeof j === 'object' && j.ev === 'state') { heard = true; clearTimeout(lg.timer); lg.timer = null; this._logsState(j); }
+            }
+            if (buf.length > MAX_LINE) { buf = ''; try { sock.destroy(); } catch (e) { /* gone */ } }
+        });
+        clearTimeout(lg.timer);
+        lg.timer = setTimeout(() => { lg.timer = null; if (lg.sock === sock && !heard) { lg.err = 'noAnswer'; this._logsClose(); } }, T.LOGS_ASK_MS);
+    }
+    _logsState(j) {
+        const lg = this.lg, list = Array.isArray(j.archives) ? j.archives : [];
+        const first = list[0] && typeof list[0] === 'object' ? list[0] : null;
+        // the address carries the service's token: shown on the screen for the phone, never logged
+        const url = typeof j.url === 'string' && /^http:\/\/[0-9.]{7,15}(:\d{1,5})?\/[0-9a-f]{0,64}\/?$/.test(j.url) ? j.url : null;
+        const st = { url, saving: j.saving === true, error: str(j.error, 24) || null, saved: str(j.saved, 64) || null, n: list.length,
+            size: first && num(first.size) !== null ? first.size : null, at: Date.now() };
+        if (st.saved && st.saved !== lg.savedSeen && !st.saving) { lg.savedSeen = st.saved; this.log.info('map: logs saved (' + (st.size !== null ? Math.round(st.size / 1024) + ' KB' : '?') + ')'); }
+        if (st.error && !st.saving && (!lg.st || lg.st.error !== st.error)) this.log.info('map: logs not saved (' + st.error + ')');
+        lg.st = st;
+        this._changed();
+    }
+    _logsClose() {
+        const lg = this.lg;
+        clearTimeout(lg.timer); lg.timer = null;
+        // left while it packed: how that save ends is not ours to see; no «saving» kept that would hold the button off
+        // (also with the socket gone already)
+        if (lg.st && lg.st.saving) lg.st = null;
+        const s = lg.sock;
+        if (!s) return;
+        lg.sock = null;
+        this._end(s);
+        this._changed();
+    }
+
     /** «Вернуть карту на HUD» / «Перезапустить CarPlay», after the owner's «Да»: every rule again first. */
     restart() {
         const c = this.can('restart');
@@ -850,10 +978,10 @@ class WocCtl {
     close() {
         if (this.closed) return;
         this.closed = true;
-        [this.ctl.timer, this.pt.timer, this.pt.peekTimer, this.rsTimer, this.rsEnd, this.msgTimer].forEach((t) => clearTimeout(t));
+        [this.ctl.timer, this.pt.timer, this.pt.peekTimer, this.rsTimer, this.rsEnd, this.msgTimer, this.lg.timer].forEach((t) => clearTimeout(t));
         clearInterval(this.rsWatch);
-        [this.ctl.sock, this.pt.sock].forEach((s) => { if (s) { try { s.destroy(); } catch (e) { /* gone */ } } });
-        this.ctl.sock = null; this.pt.sock = null;
+        [this.ctl.sock, this.pt.sock, this.lg.sock].forEach((s) => { if (s) { try { s.destroy(); } catch (e) { /* gone */ } } });
+        this.ctl.sock = null; this.pt.sock = null; this.lg.sock = null;
         if (this.spd.sub) { this._quiet(this.spd.sub); this.spd.sub = null; }
     }
 }
@@ -868,4 +996,5 @@ WocCtl.lostOf = lostOf;
 WocCtl.T = T;
 WocCtl.PATHS = PATHS;
 WocCtl.CROPS = CROPS;
+WocCtl.TURN_CARDS = TURN_CARDS;
 module.exports = WocCtl;

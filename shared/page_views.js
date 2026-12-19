@@ -16,13 +16,11 @@ const sensors = require('./sensors');
 const badges = require('./badges');
 const visible = require('./visible');
 const previews = require('./previews');
+const S = require('./page_style');
 
 const L = PT.L;
-const X = 292, X1 = 1584, BW = X1 - X;          // the body
-const C = {
-    text: '#eef2f8', dim: '#8a96a8', label: '#7d899c', line: '#ffffff14', blue: '#2b7fff', blueHi: '#5aa2ff', live: '#7fd3a0',
-    amber: '#f0a830', off: '#c3cad6',
-};
+const X = S.X, X1 = S.X1, BW = S.BW;            // the body
+const C = S.C;
 const WARN_KEYS = ['warnOil', 'warnCoolant', 'warnBoost'];
 const A = (c, a) => c + ('0' + Math.round(a * 255).toString(16)).slice(-2);
 
@@ -37,7 +35,7 @@ function engOf(p, v, need) {
 function engChips(p, cv, x, y, v, need) {
     const ids = ['cluster', 'hud'].filter((id) => p.E[id] && p.E[id].hud && (!need || p.item(p.E[id], need)));
     if (ids.length < 2) return x;
-    return p.chips(cv, x, y, ids.map((id) => ({ text: id === 'cluster' ? L('Cluster') : L('HUD'), on: v.eng === id, run: () => { v.eng = id; v.lay = null; v.slot = null; p.kick(); }, key: 'eng:' + id })));
+    return S.seg(p, cv, x, y, ids.map((id) => ({ text: id === 'cluster' ? L('Cluster') : L('HUD'), on: v.eng === id, run: () => { v.eng = id; v.lay = null; v.slot = null; p.kick(); }, key: 'eng:' + id })));
 }
 function us(p, kind) { return sensors.imperial((k) => p.sget(k), kind); }
 /** A warning limit in the display's units: "130 °C", "266 °F", "1,2 бар", "off". */
@@ -88,14 +86,22 @@ const modes = {
         p.toggleRow(cv, X, 124, 820, L('Change the theme with the drive mode'), by, () => p.setByMode(e, !by), 'set:byMode');
         const y = 208;
         const cell = (x, w, title, key, lit) => {
-            const val = p.get(e, key);
+            const val = p.get(e, key), bold = { font: 'bold', literal: true };
             p.glass(cv, x, y, w, 210, lit);
-            p.tx(cv, title, x + 16, y + 32, 22, '#ffffff', { font: 'bold', maxW: w - (lit ? 110 : 32) });
-            if (lit) p.tx(cv, L('now'), x + w - 16, y + 32, 20, C.blueHi, { align: 'right', font: 'bold', maxW: 90 });
+            // 0.36.0: a cell too narrow for its title and «сейчас» side by side (six cells: SPORT INDIVIDUAL and a plug-in
+            // hybrid's two) has «сейчас» under its picture
+            const beside = !lit || cv.textWidth(title, 20, bold) <= w - 110;
+            p.tx(cv, title, x + 16, y + 32, 22, '#ffffff', { font: 'bold', maxW: w - (lit && beside ? 110 : 32) });
             const pw = Math.min(280, w - 24), ph = pw * 0.375;
-            p.picture(cv, e, val === 'same' ? 'same' : val, 'small', x + (w - pw) / 2, y + 46, pw, ph);
-            const name = val === 'same' ? L('Same as the drive mode') : p.themeName(e, val);
-            p.tx(cv, name, x + w / 2, y + 192, 24, C.text, { align: 'center', font: 'bold', maxW: w - 24 });
+            if (lit && beside) p.tx(cv, L('now'), x + w - 16, y + 32, 20, C.blueHi, { align: 'right', font: 'bold', maxW: 90 });
+            else if (lit) p.tx(cv, L('now'), x + w / 2, y + 46 + ph + 24, 20, C.blueHi, { align: 'center', font: 'bold', maxW: w - 24 });
+            // 0.36.0: SPORT INDIVIDUAL's «Как в SPORT» shows SPORT's theme (HYBRID / ELECTRIC's "same" stays a plain card)
+            p.picture(cv, e, val === 'same' ? (key === 'inSportInd' ? p.get(e, 'inSport') || 'same' : 'same') : val, 'small', x + (w - pw) / 2, y + 46, pw, ph);
+            const name = val === 'same' ? p.sameLabel(key) : p.themeName(e, val);   // 0.36.0: SPORT INDIVIDUAL's «Как в SPORT»
+            // 0.36.0: a name too wide even at 20 px in two lines (a narrow cell's «Как в обычном режиме»)
+            const two = cv.textWidth(name, 20, bold) > w - 24 ? p.wrap(cv, name, 20, w - 24, 'bold') : null;
+            if (two && two.length === 2) two.forEach((t, i) => p.tx(cv, t, x + w / 2, y + 166 + i * 26, 20, C.text, { align: 'center', font: 'bold', maxW: w - 24 }));
+            else p.tx(cv, name, x + w / 2, y + 192, 24, C.text, { align: 'center', font: 'bold', maxW: w - 24 });
             cv.target(x, y, w, 210, () => p.open({ v: 'gallery', eng: e.id, key, from: 'modes' }), 'mode:' + key, 16);
         };
         if (by) {
@@ -103,7 +109,11 @@ const modes = {
             const now = p.nowKey(e);
             list.forEach((m, i) => cell(X + i * (w + gap), w, m[1], m[0], m[0] === now));
         } else cell(X, 400, L('Always'), 'hudLayout', false);
-        p.note(cv, X, y + 250, L('The arrows on the main screen change the theme of the current mode. SPORT+ counts as SPORT.'), BW);
+        // 0.36.0: SPORT INDIVIDUAL takes SPORT's theme until it has its own (in SPORT INDIVIDUAL the arrows give it one);
+        // its cell waits for the car to say the mode once (kept on the flash from then on): said here, not only in the notes
+        const ind = by && p.item(e, 'inSportInd') && !p.sportIndCell(e);
+        p.note(cv, X, y + 250, L('The arrows on the main screen change the theme of the current mode. SPORT+ counts as SPORT; SPORT INDIVIDUAL shows SPORT\'s theme until it has its own.') +
+            (ind ? ' ' + L('The SPORT INDIVIDUAL cell appears once the car reports that mode.') : ''), BW, { lines: 2 });
     },
 };
 
@@ -165,8 +175,7 @@ const readouts = {
         if (!resetAt && under + 52 <= bottom - 12) resetAt = [X, under];
         // the sensors for the cell picked, right
         const px = X + lw + 16, pw = X1 - px, py = 124, ph = bottom - 12 - py;
-        cv.card(px, py, pw, ph, 16, [[0, '#ffffff0b'], [1, '#ffffff03']]);
-        cv.strokeRoundRect(px, py, pw, ph, 16, 1, C.line);
+        S.card(cv, px, py, pw, ph, false);
         const n = slots.findIndex((s) => s.id === v.slot) + 1, cur = h.slotSensor(lay, v.slot, slots);
         if (!two) p.label(cv, px + 20, py + 34, L('CELL {0}: PICK A SENSOR', n), pw - 40);
         if (two) {
@@ -273,20 +282,10 @@ const clusterLook = {
         let y = 56;
         const model = p.get(e, 'badge'), shown = badges.text(model, p.get(e, 'badgeBMW') === true);
         y = p.pickRow(cv, X, y, cw, L('Badge'), shown || L('none'), () => p.open({ v: 'badge' }), 'open:badge');
-        const map = p.get(e, 'mapInTheme') === true;
-        y = p.toggleRow(cv, X, y, cw, L('Map in the theme'), map, () => p.set(e, 'mapInTheme', !map), 'set:mapInTheme');
-        const m = p.mapInfo();
-        p.tx(cv, map ? m.text : PT.wazeText('off'), X + 20, y + 22, 22, map ? (!m.ok ? C.amber : m.up ? C.live : C.dim) : C.dim, { maxW: cw - 20 });
-        y += 44;
-        // 0.30.0: the map darker at night (100 / 80 / 60 %), only while the map is on
-        if (map && p.item(e, 'mapNight')) {
-            const mn = p.get(e, 'mapNight'), MN = [[100, '100 %'], [80, '80 %'], [60, '60 %']], lbl = (MN.find((o) => o[0] === mn) || MN[0])[1];
-            y = p.pickRow(cv, X, y, cw, L('Map at night'), lbl, () => p.pick({ title: L('Map at night'), options: MN, value: mn, set: (x) => p.set(e, 'mapNight', x) }), 'set:mapNight');
-        }
-        // 0.32: «Карта ›», the map's own view (page_map.js: where it shows, the HUD map, the copy, CarPlay's patch)
-        if (p.mapPage) y = p.pickRow(cv, X, y, cw, L('Map'), '', () => p.open({ v: 'map' }), 'open:map');
+        // 0.36: the map's rows («Карта в теме», «Карта ночью», «Карта ›») live in «Карта» alone (page_map.js), the main
+        // screen's card opens it; here only where its window is
         y = p.note(cv, X, y + 10, L('The map window is in themes: {0}.', names(p, e, layoutsWith(p, e, 'map'))), cw);
-        p.note(cv, X, y + 6, L('The map comes from the Maps on cluster app.'), cw);
+        p.note(cv, X, y + 6, L('The map itself: the Map card on the main screen.'), cw);
         // right: what else the theme draws
         let ry = 56;
         const tog = (key, text, val, set) => { ry = p.toggleRow(cv, rx, ry, cw, text, val, set, 'set:' + key); };
@@ -331,8 +330,9 @@ const badge = {
         // right: what shows, the lettering, none, where
         const rx = X + lw + 24, rw = X1 - rx, shown = badges.text(model, p.get(e, 'badgeBMW') === true);
         p.label(cv, rx, 76, L('SHOWN ON THE CLUSTER'), rw);
-        cv.card(rx, 88, rw, 110, 16, [[0, '#000000'], [1, '#05070a']]);
-        cv.strokeRoundRect(rx, 88, rw, 110, 16, 1, C.line);
+        // the cluster's own black, flat, with a card's hairline
+        cv.roundRect(rx, 88, rw, 110, 16, '#000000');
+        cv.strokeRoundRect(rx, 88, rw, 110, 16, 1, C.border);
         p.tx(cv, shown || L('No badge'), rx + rw / 2, 156, shown ? 34 : 24, shown ? '#ffffff' : C.dim, { align: 'center', font: 'bold', maxW: rw - 24 });
         let y = 210;
         const lett = p.get(e, 'badgeBMW') === true;
@@ -361,9 +361,7 @@ function badgePlace(e, name) {
         return (cy < 360 ? 't' : 'b') + (cx < 640 ? 'l' : cx > 1280 ? 'r' : 'c');
     } catch (err) { return null; }
 }
-function checkMark(cv, x, y, c) { cv.line(x - 10, y, x - 3, y + 7, 3.5, c); cv.line(x - 3, y + 7, x + 10, y - 8, 3.5, c); }
-/** "›" as two lines (the atlases have no arrows), as page.js chevron(). */
-function chevron(cv, x, y, c) { cv.line(x - 4, y - 8, x + 4, y, 3, c); cv.line(x + 4, y, x - 4, y + 8, 3, c); }
+const checkMark = S.check, chevron = S.chevronSmall;      // ✓ and the small › (page_style.js)
 
 /* ---------------- P4 HUD look ---------------- */
 const COLOURS = () => [
@@ -421,7 +419,6 @@ const position = {
         const other = size[0] !== design[0] || size[1] !== design[1];
         return [L('Dashed: the part of the HUD you can see (roughly).')].concat(other ? [L('Grey: BMW\'s icons, always on top.')] : [], [L('Each press moves the HUD at once.')]).join(' ');
     },
-    open(p) { p.status.mark('positionSeen'); },
     /**
      * The whole HUD on black, the part seen through the windshield dashed, the layout where it sits now; the move pad and
      * the size. The frame is the HUD's real size from cluster-render's hello (an F-series HUD: 480x240, its window and
@@ -436,7 +433,7 @@ const position = {
         const other = W !== design[0] || H !== design[1], key = W + 'x' + H;
         const k0 = Math.min(0.9, (bottom - 96) / 480), k = Math.min(800 * k0 / W, 480 * k0 / H);
         const bw = W * k, bh = H * k, bx = CX, by = 84;
-        cv.card(bx - 10, by - 10, bw + 20, bh + 20, 18, [[0, '#ffffff0b'], [1, '#ffffff03']]);
+        S.card(cv, bx - 10, by - 10, bw + 20, bh + 20, false);
         cv.roundRect(bx, by, bw, bh, 10, '#000000');
         // the layout's box centre (target px), its scale and the move applied: a target point P shows at c + s (P - c) + t
         const b = pi.box, cx = b.w ? b.x + b.w / 2 : W / 2, cy = b.h ? b.y + b.h / 2 : H / 2, s = pi.scale;
@@ -504,8 +501,7 @@ function dashed(cv, x, y, w, h, c) {
     for (let t = 0; t < h; t += d + g) { const l = Math.min(d, h - t); cv.fillRect(x, y + t, 2, l, c); cv.fillRect(x + w - 2, y + t, 2, l, c); }
 }
 function padBtn(p, cv, x, y, s, what, run, key) {
-    cv.card(x, y, s, s, 16, [[0, '#ffffff12'], [1, '#ffffff06']]);
-    cv.strokeRoundRect(x, y, s, s, 16, 1, C.line);
+    S.card(cv, x, y, s, s, false);
     const cx = x + s / 2, cy = y + s / 2, a = 13, c = '#ffffff';
     if (what === 'up') cv.quad([[cx, cy - a], [cx + a, cy + a * 0.7], [cx, cy + a * 0.7], [cx - a, cy + a * 0.7]], c);
     else if (what === 'down') cv.quad([[cx, cy + a], [cx - a, cy - a * 0.7], [cx, cy - a * 0.7], [cx + a, cy - a * 0.7]], c);
@@ -578,14 +574,15 @@ const gmeter = {
         const src = (p.E.cluster && p.E.cluster.hud) || (p.E.hud && p.E.hud.hud);
         const g = src && src.gState ? src.gState() : null, lw = 820, hw = (lw - 12) / 2;
         let y = 56;
-        // 0.34.0: Track's G-ball (the cluster's own c_gBall): in SPORT / always / never, and a note on what happens now
+        // 0.34.0: Track's G-ball (the cluster's own c_gBall): 0.36.0 SPORT and SPORT+ / any SPORT / always / never, and a note on what happens now
         const ce = p.E.cluster && p.E.cluster.hud && p.item(p.E.cluster, 'gBall') ? p.E.cluster : null;
         if (ce) {
             const cur = p.get(ce, 'gBall');
             p.glass(cv, X, y, lw, 68, false);
             p.tx(cv, L('G-ball'), X + 20, y + 42, 24, C.text, { maxW: 210 });
-            p.chips(cv, X + 240, y + 8, [['sport', L('in SPORT')], ['always', L('always')], ['never', L('never')]].map((o) => (
-                { text: o[1], on: o[0] === cur, run: () => p.set(ce, 'gBall', o[0]), key: 'opt:gBall:' + o[0] })), { gap: 8 });
+            // 0.36.0: four chips in the 580 px right of the name (pad 28: «SPORT и SPORT+ · любой SPORT · всегда · никогда» 564 px)
+            p.chips(cv, X + 240, y + 8, [['sportplus', L('SPORT and SPORT+')], ['sport', L('any SPORT')], ['always', L('always')], ['never', L('never')]].map((o) => (
+                { text: o[1], on: o[0] === cur, run: () => p.set(ce, 'gBall', o[0]), key: 'opt:gBall:' + o[0] })), { gap: 8, pad: 28 });
             y = p.note(cv, X, 150, gBallNote(p, ce), lw, { lines: 2 }) - 14;
         }
         // the scale and the trail: a list each, side by side (room for the G-ball's row)
@@ -625,8 +622,10 @@ const gmeter = {
 };
 /**
  * 0.34.0: the G-ball's note (the cluster's engine, hud.js gBallState()): the first that holds of never, always out of
- * Track, always, SPORT's theme not Track, a mode the car sends that we don't know, no mode from the car yet, SPORT now,
- * else the mode now (COMFORT, also for one not known; ECO PRO) and what SPORT will do.
+ * Track, always, the theme not Track (0.36.0: with the car in a SPORT, the theme for that mode by its name, so SPORT
+ * INDIVIDUAL's own theme counts; else SPORT's), a mode the car sends that we don't know, no mode from the car yet;
+ * 0.36.0: SPORT INDIVIDUAL under «SPORT и SPORT+» (no ball, and how to have it), a SPORT with the ball (its name: SPORT
+ * PLUS, SPORT INDIVIDUAL under «любой SPORT»), else the mode now by its name (the car's, not the demo's) and where the ball shows.
  */
 function gBallNote(p, ce) {
     const st = ce.hud.gBallState ? ce.hud.gBallState() : null;
@@ -634,11 +633,15 @@ function gBallNote(p, ce) {
     if (st.set === 'never') return L('Track as before: music or the trip.');
     if (st.set === 'always' && st.theme !== 'track') return L('The ball is only in the Track theme. Now: {0}.', p.themeName(ce, st.theme || 'off'));
     if (st.set === 'always') return L('The ball is in Track always, instead of music and the trip.');
-    if (st.sportTheme !== 'track') return L('In SPORT your theme is {0}: the ball is only in Track.', p.themeName(ce, st.sportTheme || 'off'));
+    const name = st.name || (st.mode === 'eco' ? 'ECO PRO' : st.mode === 'sport' ? 'SPORT' : 'COMFORT');
+    const sportNow = st.mode === 'sport', theme = sportNow ? st.modeTheme : st.sportTheme;     // a mode in gBallState only once the car said it
+    if (theme !== 'track') return L('In {0} your theme is {1}: the ball is only in Track.', sportNow ? name : 'SPORT', p.themeName(ce, theme || 'off'));
     if (!st.seen && st.raw) return L('The car sends a drive mode we do not know. If there is no ball in SPORT, pick "always".');
     if (!st.seen) return L('The car has not said its drive mode yet. If there is no ball in SPORT, pick "always".');
-    if (st.mode === 'sport') return L('SPORT now: the ball is in Track instead of music and the trip.');
-    return L('{0} now. The ball shows in Track in SPORT; if not, pick "always".', st.mode === 'eco' ? 'ECO PRO' : 'COMFORT');
+    if (st.mode === 'sport' && st.set === 'sportplus' && st.variant === 'individual') return L('{0} now: no ball, Track shows music or the trip. For the ball here too, pick "any SPORT".', name);
+    if (st.mode === 'sport') return L('{0} now: the ball is in Track instead of music and the trip.', name);
+    if (st.set === 'sportplus') return L('{0} now. The ball shows in Track in SPORT and SPORT+; if not, pick "always".', name);
+    return L('{0} now. The ball shows in Track in SPORT; if not, pick "always".', name);
 }
 /** The page's copy of the G-meter shader (shaders.js gmeter): bezel, rings, envelope, trail, dot. */
 function gPreview(p, cv, cx, cy, r, g) {
@@ -775,17 +778,20 @@ function alertsState(p) {
     const on = h.alertsDemoPlaying();
     return { h, on, why: on ? null : h.alertsDemoBlocked(), left: on ? h.alertsDemoLeft() : 0, step: on ? h.alertsDemoStep() : null, ended: h.alertsDemoEnded() };
 }
-/** Every demo stops (the drive's on each display, BMW's warnings on the cluster): one at a time. */
+/** Every demo stops (the drive's on each display, BMW's warnings and the cameras' show on the cluster): one at a time. */
 function stopDemos(p) {
     p.live.forEach((e) => {
         if (e.hud.demoPlaying && e.hud.demoPlaying()) e.hud.stopDemo();
         if (e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying()) e.hud.stopAlertsDemo();
+        if (e.hud.camsDemoPlaying && e.hud.camsDemoPlaying()) e.hud.stopCamsDemo();
     });
 }
+/** page_cams.js (loaded with care, as page.js does: a broken file never stops «Демо»; then no column «КАМЕРЫ»). */
+function camsPage() { try { return require('./page_cams'); } catch (e) { return null; } }
 const ENDED_MS = 60000;         // "Stopped: ..." stays this long after the show stopped by itself
 /** Why the BMW warnings demo can't start, in the page's words. */
 function alertsWhy(p, why) {
-    if (why === 'nocluster') return p.E.cluster && !p.E.cluster.hud ? L('Cluster did not start: details in More › Checks') : L('BMW warnings show on the cluster only');
+    if (why === 'nocluster') return p.E.cluster && !p.E.cluster.hud ? L('Cluster did not start: details in More › About') : L('BMW warnings show on the cluster only');
     if (why === 'moving') return L('Stop the car to play the demo');
     if (why === 'notP') return L('Put the lever in P and stop');
     if (why === 'off') return L('Turn on a theme on the cluster first');
@@ -812,7 +818,8 @@ function alertsStopped(e) {
     if (k === 'alertsOff') return L('Stopped: BMW warnings inside the theme went off');
     return '';
 }
-const CW = 610, XR = X + 658;                    // two columns: the drive at X, BMW's warnings at XR (950)
+// two columns: the drive at X, BMW's warnings at XR (950); the cameras' show under the drive (0.36, page_cams.js demoBlock)
+const CW = 610, XR = X + 658, CAMS_Y = 360;
 const demo = {
     title: () => L('Demo'),
     hint: () => '',
@@ -859,8 +866,12 @@ const demo = {
             else if (stopped) p.note(cv, XR, 218, stopped, CW, { size: 24, color: C.amber, lines: 2 });
         }
         p.note(cv, XR, 286, L('About a minute: a collision, a pedestrian, an animal, the wheel and BMW messages, as the theme draws them. On the cluster only, parked with the lever in P.'), CW);
+        // the cameras' show on the cluster (under the drive; 0.36, moved here from «Камеры»)
+        const pc = camsPage();
+        let cams = false;
+        if (pc && typeof pc.demoBlock === 'function') { try { cams = !!pc.demoBlock(p, cv, X, CAMS_Y, CW); } catch (e) { cams = false; } }
         // (the "demo" setting, made-up data for the bench, is hidden since 0.30.0: off by default, no row here)
-        if ((playing || a.on) && !p._demoTimer) p._demoTimer = setTimeout(() => { p._demoTimer = null; p.kick(); }, 1000);
+        if ((playing || a.on || cams) && !p._demoTimer) p._demoTimer = setTimeout(() => { p._demoTimer = null; p.kick(); }, 1000);
     },
 };
 
@@ -897,10 +908,11 @@ function tiles(p) {
     const tr = p.sget('gTrail'), gb = c && p.item(c, 'gBall') ? p.get(c, 'gBall') : null;
     // 0.34.0: with the cluster's engine the G-ball's choice first (the trail is in the view)
     const range = L('range {0} g', PT.num(p.sget('gRange'), 1));
-    const gval = gb ? [gb === 'always' ? L('ball always') : gb === 'never' ? L('no ball') : L('ball in SPORT'), range].join(' · ') : range + ' · ' + (tr ? L('trail {0} s', tr) : L('no trail'));
+    const ball = gb === 'always' ? L('ball always') : gb === 'never' ? L('no ball') : gb === 'sport' ? L('ball in any SPORT') : L('ball in SPORT and SPORT+');   // 0.36.0
+    const gval = gb ? [ball, range].join(' · ') : range + ' · ' + (tr ? L('trail {0} s', tr) : L('no trail'));
     out.push({ id: 'gmeter', icon: 'gmeter', title: L('G-meter'), value: gval, run: () => p.open({ v: 'gmeter' }) });
     out.push({ id: 'car', icon: 'car', title: L('Car and units'), value: [p.sget('units') === 'us' ? L('mph') : L('km/h'), L('tank {0} L', p.sget('tankLitres'))].join(' · '), run: () => p.open({ v: 'car' }) });
-    out.push({ id: 'demo', icon: 'play', title: L('Demo'), value: L('a drive and BMW warnings, while parked'), run: () => p.open({ v: 'demo' }) });
+    out.push({ id: 'demo', icon: 'play', title: L('Demo'), value: L('a drive, BMW warnings and cameras, while parked'), run: () => p.open({ v: 'demo' }) });
     return out;
 }
 

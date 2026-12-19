@@ -1834,5 +1834,9 @@
   "5 km/h": "5 км/ч",
   "10 km/h": "10 км/ч",
   "Cluster: G-ball in Track": "Приборы: шар перегрузок в Track",
-  "In SPORT": "В SPORT"
+  "In SPORT": "В SPORT",
+  "In SPORT and SPORT+": "В SPORT и SPORT+",
+  "In any SPORT": "В любом SPORT",
+  "Cluster: In Sport Individual": "Приборы: в режиме SPORT INDIVIDUAL",
+  "Same as SPORT": "Как в SPORT"
 }

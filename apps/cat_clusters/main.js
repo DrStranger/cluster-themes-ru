@@ -72,7 +72,8 @@ const ENGINES = {
     cluster: {
         name: 'Cluster', prefix: 'c_', dir: 'panel', hello: 'cat_clusters', tag: '[cluster]',
         own: ['on', 'hudLayout', 'byMode', 'inComfort', 'inSport', 'inEco', 'inHybrid', 'inElectric', 'showBoost', 'mapInTheme',
-            'bmwAlerts', 'keepStrip', 'cameraNotch', 'nightDim', 'badge', 'badgeBMW', 'mapNight', 'gBall'],   // gBall: 0.34.0, Track's G-ball (c_gBall)
+            'bmwAlerts', 'keepStrip', 'cameraNotch', 'nightDim', 'badge', 'badgeBMW', 'mapNight', 'gBall',   // gBall: 0.34.0, Track's G-ball (c_gBall)
+            'inSportInd'],                 // 0.36.0: SPORT INDIVIDUAL's own theme (c_inSportInd, "same": SPORT's)
     },
     hud: {
         name: 'HUD', prefix: 'h_', dir: 'hud', hello: 'cat_clusters_hud', tag: '[hud]',
@@ -164,6 +165,8 @@ let hudExtras = null;
 let runs = null;
 /** Maps on cluster's link (shared/woc_ctl.js, 0.32) for the page's «Карта»; null when it did not start (the card says so). */
 let woc = null;
+/** 0.36: the Store's updater link (shared/store_link.js) for «Карта › Ещё»'s update of Maps on cluster; null: none. */
+let updater = null;
 /**
  * Both engines, made once per process: by background() when the car starts the app (app.json "autostart"), or by
  * start() when it was opened first. Returns [{ id, name, hud, settings, cfg }] in ORDER for the page; hud is null for
@@ -232,6 +235,8 @@ function startEngines(base) {
         } else {
             const hooks = recorder.hooks();
             engines.forEach((en) => { if (en.hud) en.hud.recHooks = hooks; });
+            // the route's next turn for the turn columns (0.36): the same status as the cameras' route gate
+            if (typeof recorder.setTurnSource === 'function') recorder.setTurnSource(() => { const h = engines[0] && engines[0].hud; return h && h.waze ? h.waze.turnNow() : null; });
         }
     } catch (err) {
         base.log.error('[rec] recorder failed to start: ' + (err && err.stack || err));
@@ -264,8 +269,10 @@ function startEngines(base) {
     // Required here, not at the top: a broken module never stops the engines.
     try {
         const Cams = require('./cams');
+        // the route's next turn for the matcher's route gate (0.36): Maps on cluster's status, the cluster's waze.js
         cams = new Cams({ hub, settings: base.settings, dataDir: base.dataDir, appDir: __dirname, version: (base.spec && base.spec.version) || '',
-            log: tagged(base.log, '[cams]'), position, uplink: link && link.up ? link.up : null, countries: require('./cams_countries') });
+            log: tagged(base.log, '[cams]'), position, uplink: link && link.up ? link.up : null, countries: require('./cams_countries'),
+            route: () => { const h = engines[0] && engines[0].hud; return h && h.waze ? h.waze.turnNow() : null; } });
         if (cams.broken) { base.log.error('[cams] the camera service failed to start'); cams = null; }
     } catch (err) {
         base.log.error('[cams] the camera service failed to start: ' + (err && err.stack || err));
@@ -300,7 +307,8 @@ function startEngines(base) {
     // stops the engines. Its log lines start with 'sig ' (the plain log, no tag in front).
     try {
         const SigProbe = require('./sig_probe');
-        probe = new SigProbe({ hub, settings: base.settings, dataDir: base.dataDir, version: (base.spec && base.spec.version) || '', log: base.log });
+        probe = new SigProbe({ hub, settings: base.settings, dataDir: base.dataDir, version: (base.spec && base.spec.version) || '', log: base.log,
+            modeName: HudApp.driveModeLabel });   // 0.36.0: the drive mode row's name beside the raw value
         if (probe.broken) { base.log.error('[sig] signal probe failed to start'); probe = null; }
     } catch (err) {
         base.log.error('[sig] signal probe failed to start: ' + (err && err.stack || err));
@@ -394,6 +402,20 @@ function startEngines(base) {
         base.log.error('[map] the map link failed to start: ' + (err && err.stack || err));
         woc = null;
     }
+    // 0.36: the Store's updater for one request, Maps on cluster's update, on the owner's press only, parked by the map
+    // link's rule (shared/store_link.js); idle until «Карта › Ещё» shows, its log lines start with 'store: '
+    if (woc) {
+        try {
+            const StoreLink = require('./store_link');
+            const wc = woc;
+            updater = new StoreLink({ log: base.log, parked: () => wc.parked(), app: { id: (base.spec && base.spec.id) || 'cat_clusters', version: (base.spec && base.spec.version) || '' } });
+            const up = updater;
+            process.on('exit', () => { try { up.close(); } catch (err) { /* exiting anyway */ } });
+        } catch (err) {
+            base.log.error('[map] the Store link failed to start: ' + (err && err.stack || err));
+            updater = null;
+        }
+    }
     // after the engines: the recorder's timer and store (only while "recOn" is on); its open segment is written
     // synchronously at the process's exit
     if (recorder) {
@@ -461,9 +483,11 @@ mgu.run({
         // recorder: «Ещё › Самописец» (null when it did not start: the tile then says so); clock: «Машина и единицы»;
         // sig: the developer details' «Сигналы» tab (null: it says the probe did not start); woc: «Карта» (Maps on
         // cluster's sockets, null: the card says it has no link); cams: the speed cameras' display (cams_show.js: the
-        // card «Камеры», its views, «Подробности»; null: «не запустились»), set before start()
+        // card «Камеры», its views, «Подробности»; null: «не запустились»), set before start(); updater (0.36): «Карта ›
+        // Ещё»'s update of Maps on cluster through the Store (null: the row is not there), set before start() as well
         const page = new Page(ctx, list, { recorder, clock, sig: probe, woc });
         page.cams = camsShow;
+        page.updater = updater;
         page.start();
     },
 });

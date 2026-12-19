@@ -82,6 +82,12 @@
  *  35. (0.33.0) The cameras' GPS watch breaker (<data>/.cams-poswatch, shared/position.js): of this version, Positioning
  *      and GPSData not watched (one line); another version's or none: watched; recording off and on removes it when it
  *      was why (K-4), never when the recorder's own was; recording off at the start: the file untouched.
+ *  36. (0.36) The turn columns and the car's motion: the recorder's turn source (setTurnSource, waze.js turnNow()) read
+ *      each tick, a sample only for another object (13 fresh bits) or none any more (empty once), none at the start;
+ *      the cells (left 300 m, "1,5 km" 1.5km, "½ mi" 0.5mi, a v2 roundabout, 'none'); a throwing source; off: never
+ *      read; after a sleep sampled again; nav.js missing: the cells stay empty; yaw_dps and indicator held (rule E);
+ *      a 62-column segment of 0.35 parses with this rec_format, a 0.36 one with Receiver 0.32.0's (git show 7d1ddee,
+ *      info when git is not there).
  * Node 8 or later: ES2017 and Node 8 APIs only (it is meant to run under node:8.16.2 too). Data in a temporary folder.
  */
 const fs = require('fs');
@@ -231,9 +237,13 @@ const PINNED = ['speed_kmh', 'rpm', 'g_long', 'g_lat', 'boost_fes_kpa', 'boost_d
     'oil_press_bar', 'boost_target_kpa', 'intake_temp_c', 'charge_air_temp_c', 'exhaust_temp_c', 'battery_v', 'radiator_out_temp_c', 'rear_axle_temp_c',
     'oil_level_l', 'fuel_pct', 'baro_kpa', 'fuel_rail_bar', 'lambda', 'ign_deg', 'knock_deg', 'brake_press_bar', 'rear_torque_nm', 'xdrive_load_pct', 'rev_limit_rpm',
     'lat', 'lon', 'alt_m', 'heading_deg', 'map_status', 'gnss_lat', 'gnss_lon', 'gps_fix', 'gps_dr', 'gnss_heading_raw', 'gnss_speed_raw', 'gnss_height_raw'];
+// appended in 0.36 (format 1 grows only at its end): the route's next turn, then the car's yaw rate and indicators
+const APPENDED = ['turn', 'turn_dist', 'turn_m', 'turn_m_exact', 'turn_step_m', 'turn_age_ms', 'turn_exit_deg', 'turn_angle', 'turn_side', 'route_state',
+    'turn_src', 'turn2', 'turn2_gap_m', 'yaw_dps', 'indicator', 'turn_m_sent', 'turn_m_sent_exact', 'turn_m_sent_age_ms'];
+const ALL_KEYS = PINNED.concat(APPENDED);
 const DEC = { speed_kmh: 1, rpm: 0, g_long: 3, g_lat: 3, boost_fes_kpa: 1, boost_dme_kpa: 1, ambient_temp_c: 1, awd_rear_pct: 1, tyre_press_fl_bar: 2,
     oil_press_bar: 2, battery_v: 2, oil_level_l: 2, baro_kpa: 1, lambda: 3, ign_deg: 1, knock_deg: 1, brake_press_bar: 1, lat: 6, lon: 6, alt_m: 1,
-    heading_deg: 1, gnss_lat: 6, gnss_lon: 6 };
+    heading_deg: 1, gnss_lat: 6, gnss_lon: 6, turn_m: 4, turn_step_m: 4, yaw_dps: 2 };
 const UDS = { boost_dme_kpa: ['boost', null], gearbox_oil_temp_c: ['gearboxOil', 5000], oil_press_bar: ['oilPressure', 2000], boost_target_kpa: ['boostTarget', 2000],
     intake_temp_c: ['intake', 2000], charge_air_temp_c: ['chargeAirTemp', 5000], exhaust_temp_c: ['exhaustTemp', 5000], battery_v: ['batteryVoltage', 10000],
     radiator_out_temp_c: ['radiatorOutTemp', 10000], rear_axle_temp_c: ['rearAxleTemp', 10000], oil_level_l: ['oilLevel', 60000], fuel_pct: ['fuelPct', 10000],
@@ -241,11 +251,15 @@ const UDS = { boost_dme_kpa: ['boost', null], gearbox_oil_temp_c: ['gearboxOil',
     brake_press_bar: ['brakePressure', 0], rear_torque_nm: ['rearTorque', 0], xdrive_load_pct: ['xdriveClutchLoad', 0], rev_limit_rpm: ['revLimit', 0] };
 
 function checkColumns() {
-    ok(JSON.stringify(F.KEYS) === JSON.stringify(PINNED), '1 format 1 column order is pinned (62 data columns)', F.KEYS.join(','));
-    ok(F.COLUMNS.length === 62 && F.FRESH_LEN === 16 && JSON.stringify(F.LEAD_COLS) === '["utc_ms","mono_ms","fresh"]' && JSON.stringify(F.TIME_COLS) === '["utc_ms","mono_ms"]',
-        '1 lead columns utc_ms, mono_ms, fresh; the fresh mask is 16 hex digits');
+    ok(JSON.stringify(F.KEYS.slice(0, 62)) === JSON.stringify(PINNED), '1 format 1 column order is pinned (the 62 data columns of 0.29 .. 0.35 first)', F.KEYS.join(','));
+    ok(JSON.stringify(F.KEYS.slice(62)) === JSON.stringify(APPENDED), '1 0.36 appends 18 columns, in this order: ' + APPENDED.join(' '), F.KEYS.slice(62).join(','));
+    ok(F.COLUMNS.length === 80 && F.FRESH_LEN === 20 && JSON.stringify(F.LEAD_COLS) === '["utc_ms","mono_ms","fresh"]' && JSON.stringify(F.TIME_COLS) === '["utc_ms","mono_ms"]',
+        '1 lead columns utc_ms, mono_ms, fresh; 80 data columns, the fresh mask is 20 hex digits');
     const h = F.header().split(',');
-    ok(h.length === 65 && h[0] === 'utc_ms' && h[1] === 'mono_ms' && h[2] === 'fresh' && h.slice(3).join() === PINNED.join(), '1 the header is the full set (65 names)');
+    ok(h.length === 83 && h[0] === 'utc_ms' && h[1] === 'mono_ms' && h[2] === 'fresh' && h.slice(3).join() === ALL_KEYS.join(), '1 the header is the full set (83 names)');
+    const grp = { yaw_dps: 'fast', indicator: 'state' };
+    const gBad = APPENDED.filter((k) => F.BY_KEY[k].group !== (grp[k] || 'gps') || F.BY_KEY[k].geo);
+    ok(!gBad.length, '1 the turn columns are group gps (kept out of RaceBox files), yaw_dps fast, indicator state; none marked geo', gBad.join());
     const bad = F.COLUMNS.filter((c) => !F.COL_RE.test(c.key) || F.TYPES.indexOf(c.type) < 0 || !(c.dec >= 0 && c.dec <= 6 && Math.floor(c.dec) === c.dec) ||
         (c.type !== 'num' && c.dec !== 0) || F.GROUPS.indexOf(c.group) < 0 || typeof c.unit !== 'string' || !c.label || !/[а-яё]/i.test(c.ru));
     ok(!bad.length, '1 every column: a valid key, type, decimals (0 for int and text), group, unit, English and Russian label', bad.map((c) => c.key).join());
@@ -261,13 +275,15 @@ function checkColumns() {
     });
     ok(!udsBad.length, '1 engine-unit columns carry their hook id and the recorder\'s pace', udsBad.map((c) => c.key).join());
     const types = { gear: 'int', vstate: 'int', gps_fix: 'int', gps_dr: 'int', gnss_heading_raw: 'int', gnss_speed_raw: 'int', gnss_height_raw: 'int',
-        lever: 'text', program: 'text', drive_mode: 'text', map_status: 'text' };
-    ok(F.COLUMNS.every((c) => (types[c.key] || 'num') === c.type), '1 types: 7 int, 4 text, the rest num');
+        lever: 'text', program: 'text', drive_mode: 'text', map_status: 'text',
+        turn: 'text', turn_dist: 'text', turn_m_exact: 'int', turn_age_ms: 'int', turn_exit_deg: 'int', turn_angle: 'int', turn_side: 'text', route_state: 'text',
+        turn_src: 'text', turn2: 'text', indicator: 'text', turn_m_sent_exact: 'int', turn_m_sent_age_ms: 'int' };
+    ok(F.COLUMNS.every((c) => (types[c.key] || 'num') === c.type), '1 types: 13 int, 11 text, the rest num');
     ok(F.KEYS.every((k, i) => F.INDEX[k] === i && F.BY_KEY[k] === F.COLUMNS[i]), '1 BY_KEY / INDEX agree with COLUMNS');
     let frozen = Object.isFrozen(F.COLUMNS) && F.COLUMNS.every(Object.isFrozen) && Object.isFrozen(F.BY_KEY) && Object.isFrozen(F.KEYS) && Object.isFrozen(F.INDEX);
     try { F.COLUMNS[0].dec = 5; } catch (e) { /* strict: throws */ }
     try { F.COLUMNS.push({ key: 'x' }); } catch (e) { /* strict: throws */ }
-    frozen = frozen && F.COLUMNS[0].dec === 1 && F.COLUMNS.length === 62;
+    frozen = frozen && F.COLUMNS[0].dec === 1 && F.COLUMNS.length === 80;
     ok(frozen, '1 COLUMNS, its entries, KEYS, BY_KEY and INDEX are frozen (no one can change the contract at run time)');
     ok(F.CAR_RE.test('car-3f9a2c') && !F.CAR_RE.test('Car-1') && !F.CAR_RE.test('-car') && !F.CAR_RE.test('car_1') && !F.CAR_RE.test('a'.repeat(33)),
         '1 CAR_RE');
@@ -323,16 +339,16 @@ function checkFresh() {
     const n = F.COLUMNS.length;
     const none = F.freshHex([], n), all = F.freshHex(F.COLUMNS.map(() => true), n);
     const only = (i) => { const f = []; f[i] = 1; return F.freshHex(f, n); };
-    ok(none === '0000000000000000' && all === '3fffffffffffffff', '3 width 16: none ' + none + ', all 62 ' + all);
-    ok(only(0) === '0000000000000001' && only(1) === '0000000000000002' && only(4) === '0000000000000010' && only(61) === '2000000000000000',
-        '3 bit i = column i, most significant digit first (bit 0 speed_kmh is the last digit\'s 1)', only(0) + ' ' + only(61));
+    ok(none === '00000000000000000000' && all === 'ffffffffffffffffffff', '3 width 20: none ' + none + ', all 80 ' + all);
+    ok(only(0) === '00000000000000000001' && only(1) === '00000000000000000002' && only(4) === '00000000000000000010' && only(61) === '00002000000000000000' &&
+        only(79) === '80000000000000000000', '3 bit i = column i, most significant digit first (bit 0 speed_kmh is the last digit\'s 1)', only(0) + ' ' + only(61) + ' ' + only(79));
     const rnd = prng(3);
     let bad = 0;
     for (let k = 0; k < 2000; k++) {
         const f = F.COLUMNS.map(() => rnd() < 0.4);
         const hex = F.freshHex(f, n);
         const back = F.freshBits(hex, n);
-        if (hex.length !== 16 || !F.FRESH_RE.test(hex) || back.some((b, i) => b !== f[i]) || parseInt(hex.slice(-7), 16) !== f.slice(0, 28).reduce((s, b, i) => s + (b ? Math.pow(2, i) : 0), 0)) bad++;
+        if (hex.length !== 20 || !F.FRESH_RE.test(hex) || back.some((b, i) => b !== f[i]) || parseInt(hex.slice(-7), 16) !== f.slice(0, 28).reduce((s, b, i) => s + (b ? Math.pow(2, i) : 0), 0)) bad++;
     }
     ok(!bad, '3 2000 random masks round trip (and read as a hex number, bit i is column i)', String(bad));
     ok(!F.freshHas('xyz', 0) && !F.freshHas(null, 0) && !F.freshHas('1', -1) && !F.freshHas('1', 4) && F.freshHas('1', 0) && !F.freshHas('1'.repeat(40), 0) &&
@@ -1453,6 +1469,12 @@ function checkDecoders() {
         [IF.CDS2, 'statusLongitudinalAccelerationMassCenter', { longitudinalAccelerationCentreOfGravity: g(0.5) }, { g_long: 0.5 }],
         [IF.CDS2, 'statusLateralAccelerationMassCenter', { lateralAccelerationCentreOfGravity: g(-0.25) }, { g_lat: -0.25 }],
         [IF.CDS2, 'statusLongitudinalAccelerationMassCenter', { longitudinalAccelerationCentreOfGravity: 65535 }, { g_long: null }],
+        [IF.CDS2, 'statusYawVelocityVehicle', { yawVelocityVehicle: 32768 }, { yaw_dps: 0 }], [IF.CDS2, 'statusYawVelocityVehicle', { yawVelocityVehicle: 34768 }, { yaw_dps: 10 }],
+        [IF.CDS2, 'statusYawVelocityVehicle', { yawVelocityVehicle: 30768 }, { yaw_dps: -10 }], [IF.CDS2, 'statusYawVelocityVehicle', { yawVelocityVehicle: 65535 }, { yaw_dps: null }],
+        [IF.CDS2, 'statusYawVelocityVehicle', {}, { yaw_dps: null }],
+        [IF.CDS2, 'statusIndicate', 2, { indicator: 2 }], [IF.CDS2, 'statusIndicate', { indicateLeft: 1, indicateRight: 0 }, { indicator: '1:0' }],
+        [IF.CDS2, 'statusIndicate', { on: true, side: { left: false, right: 2.6, name: 'RIGHT' }, deep: { a: { b: 7 } }, txt: 'x' }, { indicator: '1:0:3' }],
+        [IF.CDS2, 'statusIndicate', { name: 'OFF' }, { indicator: null }], [IF.CDS2, 'statusIndicate', null, { indicator: null }],
         [IF.FES, 'statusSwitchDriveDynamicSport2', { displayBoostPressure: 120 }, { boost_fes_kpa: 120 }], [IF.FES, 'statusSwitchDriveDynamicSport2', { displayBoostPressure: 255 }, { boost_fes_kpa: null }],
         [IF.FES, 'statusActualValueTorque2', { actualValueTorqueCrankshaft: 2847 }, { torque_nm: 400 }], [IF.FES, 'statusActualValueTorque2', { actualValueTorqueCrankshaft: 1047 }, { torque_nm: -500 }],
         [IF.FES, 'statusActualValueTorque2', { actualValueTorqueCrankshaft: 4095 }, { torque_nm: null }],
@@ -1534,9 +1556,12 @@ function checkDecoders() {
     // every column has a source; every decoder fills only its interface's columns
     const filled = {};
     Object.keys(RecSignals.IFACE_COLS).forEach((i) => RecSignals.IFACE_COLS[i].forEach((c) => { filled[c] = (filled[c] || 0) + 1; }));
-    const noSource = F.COLUMNS.filter((c, i) => !filled[i] && !c.uds);
+    // the turn and sent columns (0.36) come from the recorder's turn source (turnTick), not an interface
+    const TS = RecSignals.TURN_KEYS.concat(RecSignals.SENT_KEYS || []);
+    const noSource = F.COLUMNS.filter((c, i) => !filled[i] && !c.uds && TS.indexOf(c.key) < 0);
     const twice = F.COLUMNS.filter((c, i) => filled[i] > 1);
-    ok(!noSource.length && !twice.length, '17 every column has one interface or an engine-unit hook as its source', noSource.map((c) => c.key).concat(twice.map((c) => c.key + 'x2')).join());
+    ok(!noSource.length && !twice.length && TS.every((k) => !filled[F.INDEX[k]] && !F.BY_KEY[k].uds),
+        '17 every column has one interface, an engine-unit hook or (the 13 turn and 3 sent columns) the turn source as its source', noSource.map((c) => c.key).concat(twice.map((c) => c.key + 'x2')).join());
     // fuzz: random structs never throw, give only their interface's columns, values of the column's type
     const rnd = prng(17);
     const odd = [NaN, Infinity, -Infinity, -0, 0, 1, 255, 4095, 65535, 65532, 2147483647, 4294967295, 1e300, -1e300, 0.5, '', 'x', 'SPORT', '=1+2', null, undefined, true, false, {}, [], [1, 2], { name: 'X' }, { value: 3 }];
@@ -1546,7 +1571,7 @@ function checkDecoders() {
         'valueDistributionLongitudinalTorqueRearAxisFrontAxis', 'qualifierValueDistributionLongitudinalTorqueRearAxisFrontAxis', 'fluidLevelFuelTank', 'range', 'mileageKilometre',
         'unitOfMeasurementAirPressure', 'unitOfMeasurementTemperature', 'displayProgramGearbox', 'actualValuePressureTyreFLH', 'actualValueTemperatureTyreRRH', 'temperatureExterior',
         'statusConditionVehicle', 'coordinatesValid', 'heightValid', 'latitude', 'longitude', 'height', 'heading', 'status', 'statusGPSLatitudeCAN', 'statusGPSLongitudeCAN',
-        'statusQualityPositionGPSCAN', 'statusHeadingGPSCAN', 'speedGPSCAN', 'statusHeightGPSCAN'];
+        'statusQualityPositionGPSCAN', 'statusHeadingGPSCAN', 'speedGPSCAN', 'statusHeightGPSCAN', 'yawVelocityVehicle', 'indicateLeft'];
     let threw = 0, bad = 0, sample = '';
     const fs0 = RecSignals.newState();
     for (let k = 0; k < 20000; k++) {
@@ -1708,10 +1733,10 @@ async function checkTrips() {
         ok(m.map((x) => x.seq).join() === m.map((x, i) => i).join() && m.slice(0, -1).every((x) => x.why === 'time' && x.rows === 600), '20 60 s segments of 600 rows, seq 0, 1, 2, ...',
             JSON.stringify(m.map((x) => [x.seq, x.rows])));
         const all = X.store.added.map(X.parse);
-        ok(all.every((pp) => pp.ok && pp.cols.length === 65 && pp.rows.length === pp.meta.rows && pp.meta.cols === 65 && Number(pp.rows[0][1]) === pp.meta.mono0 &&
+        ok(all.every((pp) => pp.ok && pp.cols.length === 83 && pp.rows.length === pp.meta.rows && pp.meta.cols === 83 && Number(pp.rows[0][1]) === pp.meta.mono0 &&
             Number(pp.rows[pp.rows.length - 1][1]) === pp.meta.mono1 && pp.meta.app === '0.29.0' && pp.meta.node === process.version && pp.meta.boot === '6f1c0a52-8d1e-4c33-9a43-1b2e3f4a5b6c' &&
             pp.meta.tz_min === 180 && pp.meta.clock === 'ok') && !all.some((pp) => pp.warnings.length),
-            '20 every segment parses clean: 65 columns, rows, mono0 / mono1, app, node, boot, tz_min', JSON.stringify(all.map((pp) => pp.error || pp.warnings)).slice(0, 300));
+            '20 every segment parses clean: 83 columns, rows, mono0 / mono1, app, node, boot, tz_min', JSON.stringify(all.map((pp) => pp.error || pp.warnings)).slice(0, 300));
         ok(all.every((pp) => pp.rows.every((r) => Number(r[0]) - Number(r[1]) === pp.meta.off_ms)), '20 utc_ms = mono_ms + off_ms on every row');
         X.rec.stop();
     }
@@ -3357,6 +3382,189 @@ function timing() {
         ((d[0] * 1e9 + d[1]) / 1e6).toFixed(1) + ' ms -> ' + Math.round(gz.length / 1024) + ' KB; parse ' + ((d2[0] * 1e9 + d2[1]) / 1e6).toFixed(1) + ' ms (' + p.rows.length + ' rows)');
 }
 
+/* ---------------- 36. the turn columns, yaw and indicators (0.36) ---------------- */
+
+async function checkTurn() {
+    const TK = RecSignals.TURN_KEYS, SK = RecSignals.SENT_KEYS || [];
+    const Nav = require(path.join(SHARED, 'nav.js'));
+    ok(TK.join() === APPENDED.slice(0, 13).join() && RecSignals.hasNav(), '36 the 13 turn columns in the file\'s order; rec_signals has nav.js (./nav, guarded)', TK.join());
+    ok(SK.join() === APPENDED.slice(15).join(), '36 the 3 sent columns (Maps on cluster 0.20\'s own metres as sent) last, in the file\'s order', SK.join());
+    let cur = null, calls = 0;
+    const X = await mkRec();
+    X.rec.setTurnSource(() => { calls++; if (cur === 'throw') throw new Error('turn source broke'); return cur; });
+    X.drive(3000, 50);                                   // a trip open, no turn yet
+    const rowsOf = () => { X.rec._cut('cut'); const p = X.parse(lastSeg(X)); return p; };
+    const bitsAt = (p, row) => F.freshBits(p.rows[row][2], F.COLUMNS.length);
+    const turnBits = (p, row) => TK.filter((k) => bitsAt(p, row)[F.INDEX[k]]).length;
+    const sentBits = (p, row) => SK.filter((k) => bitsAt(p, row)[F.INDEX[k]]).length;
+    const cells = (p, row) => TK.map((k) => k + '=' + cellAt(p, row, k)).join(' ');
+    const sent = (p, row) => SK.map((k) => k + '=' + cellAt(p, row, k)).join(' ');
+    let p = rowsOf();
+    ok(calls >= 25 && p.rows.every((r, i) => turnBits(p, i) === 0 && TK.every((k) => cellAt(p, i, k) === '')), '36 the source read each tick; null from the start: no sample, empty cells, no fresh bit', calls + ' calls');
+    // a v1 left in 300 m (Maps on cluster 0.19): one sample, then held without bits while it is the same object
+    const at0 = X.c.now();
+    cur = { turn: 'left', turn_exit_deg: NaN, turn_dist: '300 m', turn_src: 'carplay', turn_age_ms: 40, at: at0 - 500 };
+    X.drive(1000, 50);
+    p = rowsOf();
+    const first = p.rows.findIndex((r, i) => turnBits(p, i) > 0);
+    ok(first === 0 && turnBits(p, 0) === 13 && sentBits(p, 0) === 3 && p.rows.slice(1).every((r, i) => turnBits(p, i + 1) === 0 && sentBits(p, i + 1) === 0),
+        '36 a new object: one sample, all 13 + 3 fresh bits; the same object on the next ticks: no bit', p.rows.map((r, i) => turnBits(p, i) + sentBits(p, i)).join(' '));
+    ok(cells(p, 0) === 'turn=left turn_dist=300m turn_m=300.0000 turn_m_exact=0 turn_step_m=50.0000 turn_age_ms=640 turn_exit_deg= turn_angle= turn_side= route_state= turn_src=carplay turn2= turn2_gap_m=' &&
+        p.rows.every((r, i) => cells(p, i) === cells(p, 0)), '36 the left: kind, text 300m, 300 m, not exact, step 50, age 40 + the file\'s 600 ms at the next tick, carplay; held on every row', cells(p, 0));
+    ok(sent(p, 0) === SK.map((k) => k + '=').join(' '), '36 Maps on cluster 0.19 (no own metres): the sent columns empty', sent(p, 0));
+    // the shown texts as cells; a v2 roundabout where traffic keeps left, its next turn
+    const sample = (w) => { cur = w; X.drive(200, 50); const q = rowsOf(); return q; };
+    const forms = [['1,5 km', '1.5km', '1500.0000', '100.0000'], ['\u00bd mi', '0.5mi', '804.6720', '402.3360'], ['1\u00bd mi', '1.5mi', '2414.0160', '402.3360'],
+        ['300 yd', '300yd', '274.3200', '45.7200'], ['200\u00a0m', '200m', '200.0000', '50.0000'], ['abc', 'abc', '', ''], ['', '', '', '']];
+    const fw = [];
+    forms.forEach((f) => {
+        const q = sample({ turn: 'right', turn_dist: f[0], turn_src: 'bmw', turn_age_ms: 0, at: X.c.now() });
+        const got = [cellAt(q, 0, 'turn_dist'), cellAt(q, 0, 'turn_m'), cellAt(q, 0, 'turn_step_m'), cellAt(q, 0, 'turn_m_exact')];
+        if (got.join('|') !== [f[1], f[2], f[3], f[2] ? '0' : ''].join('|')) fw.push(f[0] + ' -> ' + got.join('|'));
+    });
+    ok(!fw.length, '36 the shown text as a cell (no spaces, 1,5 -> 1.5, \u00bd -> 0.5, 1\u00bd -> 1.5), its metres and step; no number: empty metres, step and exact', fw.join('; '));
+    let q = sample({ turn: 'other', turn_exit_deg: 0, turn_dist: '80 m', turn_src: 'carplay', turn_age_ms: 10, at: X.c.now(), turn_v: 2, turn_kind: 'roundabout', turn_m: 77,
+        turn_m_exact: 1, turn_m_age_ms: 300, turn_angle: -90, turn_side: 'left', route_state: 'guiding', turn2: 'right', turn2_gap_m: 140 });
+    ok(cells(q, 0) === 'turn=roundabout turn_dist=80m turn_m=80.0000 turn_m_exact=0 turn_step_m=10.0000 turn_age_ms=110 turn_exit_deg=-90 turn_angle=-90 turn_side=left route_state=guiding turn_src=carplay turn2=right turn2_gap_m=140',
+        '36 Maps on cluster 0.20 (turn format 2): its kind, angle, side, state and next turn; the metres the shown text\'s (WOC_OWN_M off)', cells(q, 0));
+    ok(sent(q, 0) === 'turn_m_sent=77 turn_m_sent_exact=1 turn_m_sent_age_ms=400' && sentBits(q, 0) === 3,
+        '36 ... and its own metres as sent, whatever the gate takes: 77 m, exact, 300 ms + the file\'s 100 (the server\'s replay measures them)', sent(q, 0));
+    const sentOf = (x) => sent(sample(Object.assign({ turn: 'right', turn_exit_deg: 0, turn_dist: '300 m', turn_src: 'bmw', turn_age_ms: 20, at: X.c.now(), turn_v: 2, turn_kind: 'right',
+        turn_m: 287, turn_m_exact: 0, turn_m_age_ms: -1, turn_angle: 90, turn_side: 'right', route_state: 'guiding', turn2: 'none', turn2_gap_m: -1 }, x)), 0);
+    const sv = [sentOf({}), sentOf({ turn_m: -1 }), sentOf({ turn_v: 1 })];
+    ok(sv[0] === 'turn_m_sent=287 turn_m_sent_exact=0 turn_m_sent_age_ms=120' && sv[1] === SK.map((k) => k + '=').join(' ') && sv[2] === sv[1],
+        '36 the sent columns: worked out from the shown value (exact 0), no value age: turn_age_ms; turn_m -1 or turn_v under 2: empty', sv.join(' | '));
+    {
+        // the gate's m and step back from the cells to the bit (the server's replay reads them with cellNumber)
+        const texts = [];
+        for (let i = 0; i <= 1000; i += 7) texts.push(i + ' m');
+        for (let i = 1; i <= 999; i += 3) texts.push((i / 10).toFixed(1).replace('.', ',') + ' km', (i / 10).toFixed(1) + ' mi', (i / 100).toFixed(2) + ' km', (i / 100).toFixed(2) + ' mi');
+        for (let i = 1; i <= 120; i++) texts.push(i + ' km', i + ' mi', (i * 10) + ' yd', (i * 50) + ' ft');
+        ['\u00bd', '\u00bc', '\u00be'].forEach((fr) => { for (let i = 0; i < 12; i++) texts.push((i || '') + fr + ' mi'); });
+        texts.push('16,1 km', '0.3 mi', '320 yd', '250 ft');
+        const rs = new RecSignals({});
+        const bad = [];
+        texts.forEach((t, i) => {
+            const w = { turn: 'left', turn_dist: t, turn_src: 'carplay', turn_age_ms: 0, at: 1000 };
+            rs.turnTick(w, 1000 + i, i);
+            const r = Nav.routeOf(w, 1000 + i);
+            const m = F.cellNumber(rs.cell[F.INDEX.turn_m]), st = F.cellNumber(rs.cell[F.INDEX.turn_step_m]);
+            if (!r || m !== r.m || st !== r.step) bad.push(t + ': ' + (r && r.m) + '/' + (r && r.step) + ' -> ' + m + '/' + st);
+        });
+        ok(texts.length > 1500 && !bad.length, '36 the gate\'s metres and step back from the turn_m / turn_step_m cells to the bit (' + texts.length +
+            ' texts: m, km and mi with 1 or 2 decimals, yd, ft, fractions; 0.3 mi = 482.8032 m): the server\'s replay gives the gate what it had', bad.slice(0, 4).join('; '));
+    }
+    q = sample({ turn: 'none', turn_dist: '', turn_exit_deg: 0, turn_age_ms: -1, turn_src: '', at: X.c.now() });
+    ok(cells(q, 0) === 'turn=none ' + TK.slice(1).map((k) => k + '=').join(' ') && turnBits(q, 0) === 13 && sent(q, 0) === SK.map((k) => k + '=').join(' ') && sentBits(q, 0) === 3,
+        '36 the status says no turn: \'none\', the rest empty', cells(q, 0) + ' ' + sent(q, 0));
+    // gone: one empty sample, then nothing; a throwing source: the same, one log line
+    cur = { turn: 'left', turn_dist: '300 m', turn_src: 'carplay', turn_age_ms: 0, at: X.c.now() };
+    X.drive(300, 50);
+    cur = null;
+    X.drive(500, 50);
+    q = rowsOf();
+    const goneRow = q.rows.findIndex((r, i) => i > 0 && turnBits(q, i) > 0);
+    ok(goneRow > 0 && turnBits(q, goneRow) === 13 && sentBits(q, goneRow) === 3 && TK.concat(SK).every((k) => cellAt(q, goneRow, k) === '') &&
+        q.rows.slice(goneRow + 1).every((r, i) => turnBits(q, goneRow + 1 + i) === 0),
+        '36 the source gives null: one sample, every turn cell empty, then no bit', q.rows.map((r, i) => turnBits(q, i)).join(''));
+    cur = { turn: 'left', turn_dist: '300 m', turn_src: 'carplay', turn_age_ms: 0, at: X.c.now() };
+    X.drive(300, 50);
+    cur = 'throw';
+    const before = X.log.lines ? X.log.lines.length : 0;
+    X.drive(500, 50);
+    q = rowsOf();
+    const thr = q.rows.findIndex((r, i) => i > 0 && turnBits(q, i) > 0);
+    const lines = (X.log.lines || []).slice(before).filter((l) => /turn/.test(l));
+    ok(thr > 0 && TK.every((k) => cellAt(q, thr, k) === '') && !q.rows.slice(thr + 1).some((r, i) => turnBits(q, thr + 1 + i)) && X.rec.trip && lines.length <= 1,
+        '36 a throwing source: as none (one empty sample), the recorder goes on, at most one log line', JSON.stringify(lines));
+    // yaw and the indicators (CDS2, rule E): notified -> fresh and held
+    X.d(IF.CDS2, 'statusYawVelocityVehicle', { yawVelocityVehicle: 32768 + 2468 });
+    X.d(IF.CDS2, 'statusIndicate', { indicateLeft: 1, indicateRight: 0 });
+    X.drive(500, 50);
+    q = rowsOf();
+    const yi = q.rows.findIndex((r, i) => bitsAt(q, i)[F.INDEX.yaw_dps]);
+    ok(yi >= 0 && cellAt(q, yi, 'yaw_dps') === '12.34' && cellAt(q, yi, 'indicator') === '1:0' && bitsAt(q, yi)[F.INDEX.indicator] &&
+        q.rows.every((r, i) => i < yi || (cellAt(q, i, 'yaw_dps') === '12.34' && cellAt(q, i, 'indicator') === '1:0')), '36 yaw_dps (x 0.005 - 163.84, 12.34) and indicator (1:0): fresh once, held after (rule E)',
+        cellAt(q, Math.max(0, yi), 'yaw_dps') + ' ' + cellAt(q, Math.max(0, yi), 'indicator'));
+    X.d(IF.CDS2, 'statusYawVelocityVehicle', { yawVelocityVehicle: 65535 });
+    X.drive(300, 50);
+    q = rowsOf();
+    ok(cellAt(q, q.rows.length - 1, 'yaw_dps') === '' && cellAt(q, q.rows.length - 1, 'indicator') === '1:0', '36 yaw 65535: no value (empty); the indicators still held');
+    ok(RecSignals.CORE.some((w) => w[0] === IF.CDS2 && w[2].indexOf('statusYawVelocityVehicle') >= 0 && w[2].indexOf('statusIndicate') >= 0) &&
+        typeof APP_SIGNALS[IF.CDS2] === 'object' && /s/.test(APP_SIGNALS[IF.CDS2].statusYawVelocityVehicle) && /s/.test(APP_SIGNALS[IF.CDS2].statusIndicate),
+        '36 CDS2 statusYawVelocityVehicle and statusIndicate in the recorder\'s CDS2 watch, both in app.json (the probe asks for them too: no new subscription)');
+    X.rec.stop();
+    // off: the source never read; a sleep (clearAll): sampled again
+    {
+        let n = 0;
+        const Y = await mkRec({ values: { recOn: false } });
+        Y.rec.setTurnSource(() => { n++; return null; });
+        Y.drive(2000, 50);
+        ok(n === 0, '36 recording off: the turn source never read', String(n));
+        Y.rec.stop();
+        const Z = await mkRec();
+        const w = { turn: 'right', turn_dist: '200 m', turn_src: 'bmw', turn_age_ms: 0, at: Z.c.now() };
+        Z.rec.setTurnSource(() => w);
+        Z.drive(1000, 50);
+        Z.rec.sig.clearAll();
+        Z.drive(300, 50);
+        Z.rec._cut('cut');
+        const pz = Z.parse(lastSeg(Z));
+        const ns = pz.rows.filter((r, i) => TK.filter((k) => F.freshBits(r[2], F.COLUMNS.length)[F.INDEX[k]]).length === 13).length;
+        ok(ns === 2 && cellAt(pz, pz.rows.length - 1, 'turn') === 'right', '36 after everything was emptied (a sleep, back on): the same object sampled again', String(ns));
+        Z.rec.stop();
+    }
+    // recorder.js: each method under its own doc (setTurnSource's line above it, addRun's block above addRun)
+    {
+        const src = fs.readFileSync(path.join(SHARED, 'recorder.js'), 'utf8');
+        ok(/\/\*\* The route's next turn[^\n]*\*\/\n\s*setTurnSource\(fn\)/.test(src) && /\/\*\*\n\s*\* A finished run \(shared\/runs\.js onRun\)[^/]*\*\/\n\s*addRun\(run\) \{/.test(src),
+            '36 recorder.js: setTurnSource\'s doc right above it, addRun\'s doc block right above addRun');
+    }
+    // no nav.js: the turn columns stay empty (the recorder goes on)
+    {
+        // a fresh rec_signals whose require('./nav') throws (nav.js's cache entry a module that cannot be read)
+        const rsPath = require.resolve(path.join(SHARED, 'rec_signals.js')), navPath = require.resolve(path.join(SHARED, 'nav.js'));
+        const saved = require.cache[rsPath], navSaved = require.cache[navPath];
+        const broken = { id: navPath, filename: navPath, loaded: true, children: [], paths: [] };
+        Object.defineProperty(broken, 'exports', { get() { throw new Error('no nav'); } });
+        delete require.cache[rsPath];
+        require.cache[navPath] = broken;
+        let RS2 = null, why = '';
+        try { RS2 = require(rsPath); } catch (e) { why = String(e && e.message || e); } finally {
+            require.cache[rsPath] = saved;
+            if (navSaved) require.cache[navPath] = navSaved; else delete require.cache[navPath];
+        }
+        const r2 = RS2 ? new RS2({}) : null;
+        const got = r2 ? r2.turnTick({ turn: 'left', turn_dist: '300 m', turn_age_ms: 0, at: 0 }, 0, 0) : null;
+        ok(RS2 && !RS2.hasNav() && got === false && TK.every((k) => r2.cell[F.INDEX[k]] === '') && r2.takeFresh() === F.freshHex([], F.COLUMNS.length),
+            '36 nav.js missing: rec_signals loads, the turn cells stay empty, no bit', why);
+    }
+    // a 0.35 segment (62 columns) parses with this file; a 0.36 one with Receiver 0.32.0's parser
+    {
+        const line62 = F.rowLine(1765800000000, 5000, F.freshHex([1], 62), PINNED.map((k, i) => (i === 0 ? '50.0' : '')));
+        const t62 = F.metaLine({ v: 1, car: 'car-abc123', trip: TRIP, seq: 0 }) + '\n' + F.segmentBody(PINNED, [line62]);
+        const p62 = F.parseSegment(t62);
+        ok(p62.ok && p62.cols.length === 65 && !p62.warnings.length && p62.rows[0][3] === '50.0', '36 a 0.35 segment (62 data columns) parses clean with 0.36\'s rec_format', JSON.stringify(p62.errors));
+        let Old = null, why = '';
+        try {
+            const src = childProcess.execFileSync('git', ['-C', ROOT, 'show', '7d1ddee:shared/rec_format.js'], { stdio: ['ignore', 'pipe', 'ignore'] });
+            const f = path.join(TMP, 'rec_format_0320.js');
+            fs.writeFileSync(f, src);
+            Old = require(f);
+        } catch (e) { why = String(e && e.code || e && e.message || e).slice(0, 60); }
+        if (!Old) console.log('info 36 Receiver 0.32.0\'s parser: git show 7d1ddee not here (' + why + '): skipped');
+        else {
+            const ex = { turn: 'left', turn_dist: '1.5km', turn_m: '1500.0000', turn_step_m: '100.0000', yaw_dps: '-1.25', indicator: '1:0', speed_kmh: '50.0', turn_m_sent: '1497',
+                turn_m_sent_exact: '1', turn_m_sent_age_ms: '420' };
+            const cellsAll = F.COLUMNS.map((c) => ex[c.key] || '');
+            const t80 = F.metaLine({ v: 1, car: 'car-abc123', trip: TRIP, seq: 0, cols: 83, rows: 1 }) + '\n' + F.segmentBody(F.KEYS, [F.rowLine(1765800000000, 5000, F.freshHex(F.COLUMNS.map(() => 1), 80), cellsAll)]);
+            const po = Old.parseSegment(t80);
+            ok(Old.COLUMNS.length === 62 && po.ok && po.cols.length === 83 && !po.warnings.length && po.rows[0].slice(3).join() === cellsAll.join(),
+                '36 a 0.36 segment (80 data columns) parses clean with Receiver 0.32.0\'s rec_format (the 18 as columns added later)', JSON.stringify(po.errors.concat(po.warnings)));
+        }
+    }
+}
+
 /* ---------------- main ---------------- */
 
 async function main() {
@@ -3396,6 +3604,7 @@ async function main() {
         await checkRuns();
         await checkLinkOutside();
         await checkCamsBreaker();
+        await checkTurn();
         checkNode8();
         timing();
         await timingRec();

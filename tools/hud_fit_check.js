@@ -33,6 +33,23 @@
  *   4. Units: the client's parseTargets, derived fonts (glyph set, cell height, tabular digits), a baked file winning,
  *      capHeight / minPx, the palette's ink, the proportional geometry, the fit moving a stacked label and value apart
  *      and growing a small nav, a nav's "nearOnly" asking the directions with near.
+ *   5. (0.36.0) The cluster themes' map windows: Track, GT3, Sport, M view and Vector open and close theirs without a
+ *      rebuild ("mapLive": no widget toggled on mapUp, an image widget that swaps with the map on a layer of its own, no
+ *      framed box that comes and goes, none filled over the hole); M builds again (both its versions at once would not fit).
+ *      On the engine (cluster-render faked): GT3 and Sport built with the map down, the map up and down again: no
+ *      rebuild, the same layers, the hole cut and closed, the no-map parts hidden and the map parts shown and back; at
+ *      most 8 layers a connection with the DEMO tag and "Map at night" 80 %, at most 10 MiB of pixel memory.
+ *   6. (0.36.0) The drive mode in every {{mode}} / {{modeS}} text box, both targets: the longest name fits its box in
+ *      the font it is drawn in ("fit" as the engine picks it, never cut by "ellipsis"), every character in that font;
+ *      {{modeS}} (SPORT+, SPORT IND, ECO PRO IND...) only where the full name does not fit. The names are the engine's
+ *      own when it resolves {{modeS}}, else the expected ones (skip line). 6b: every text with a unit ({{u:...}}) drawn as
+ *      itself in metric and in US units (Ribbon's average said «km-h»).
+ *   7. (0.36.0) The layouts' notes ("_about") name no generator script or file under design/ that is not in the
+ *      repository (panel track.json: its generator's move is checked elsewhere).
+ *   8. (0.36.0) Every cluster font is drawn by a layout or named by the engine, and tools/bake_fonts.py bakes exactly
+ *      the cluster fonts there are (m_val and m_unit were neither).
+ *   9. (0.36.0) The gallery pictures (tools/previews.py), both targets and the 480x240 HUD: one for every theme,
+ *      shot in metric units ("units": "metric"), its big and small pictures whole.
  * Also run node tools/shader_budget.js and the ES2017 check on the car files.
  *
  * It loads shared/ from the repo as the car does: "./kit/<x>" asked by a file in shared/ is kit/runtime/<x>.js, and a
@@ -531,21 +548,323 @@ function units() {
     ok(JSON.stringify(asked) === '["near","route","off","near"]', 'nav "nearOnly": the directions asked with near instead of route', JSON.stringify(asked));
 }
 
+/* ---------------- 5. the cluster themes' map windows (0.36.0) ---------------- */
+
+const PANEL_DIR = path.join(APP, 'panel', 'layouts');
+const readPanel = (name) => readJson(path.join(PANEL_DIR, name + '.json'));
+const panelNames = () => fs.readdirSync(PANEL_DIR).filter((f) => /^[a-z0-9_-]+\.json$/.test(f)).map((f) => f.replace(/\.json$/, '')).sort();
+const J = (x) => JSON.stringify(x);
+const swOf = (w) => [].concat(w.showWhen === undefined ? [] : w.showWhen);
+const mapSw = (w) => swOf(w).filter((s) => s === 'mapUp' || s === '!mapUp');
+// the themes that open their window without a rebuild, and the one that builds again
+const LIVE = ['gt3', 'mview', 'sport', 'track', 'vector'], REBUILT = ['m'];
+
+function mapWindows() {
+    console.log('# 5. (0.36.0) the cluster themes\' map windows');
+    const windows = panelNames().filter((n) => n !== 'mapcal' && readPanel(n).widgets.some((w) => w.holeWhen === 'mapUp'));
+    ok(J(windows) === J(LIVE.concat(REBUILT).sort()), 'the themes with a map window: ' + LIVE.join(', ') + ' without a rebuild, ' + REBUILT.join(', ') + ' built again', J(windows));
+    LIVE.forEach((name) => {
+        const L = readPanel(name), bad = [];
+        if (L.mapLive !== true) bad.push('"mapLive" is not true');
+        L.widgets.forEach((w) => {
+            if (typeof w.toggle === 'string' && w.toggle.indexOf('mapUp') >= 0) bad.push(w.id + ': toggle ' + w.toggle + ' (a rebuild)');
+            // a packed sheet is drawn once: an image widget hidden by "showWhen" stays drawn unless it is a layer of its own
+            if (mapSw(w).length && IMAGE_TYPES[w.type] && w.type !== 'text' && w.type !== 'nav' && w.own !== true) bad.push(w.id + ': ' + w.type + ' with showWhen ' + J(w.showWhen) + ' in a packed sheet (no "own")');
+            // the frame's boxes are sent once: none may come and go with the map, and none filled may lie over the hole
+            // (shaders.js BOXES draws them over it: Track's see-through ones, "fill" alpha 0, only outline its window)
+            if (w.type === 'boxes') {
+                const clear = Array.isArray(w.fill) && w.fill[3] === 0;
+                (w.boxes || []).forEach((b) => {
+                    if (typeof b.toggle === 'string' && b.toggle.indexOf('mapUp') >= 0) bad.push(w.id + '.' + b.id + ': toggle ' + b.toggle);
+                    if (!clear && Array.isArray(w.hole) && hit(b, [w.hole[0], w.hole[1], w.hole[0] + w.hole[2], w.hole[1] + w.hole[3]])) bad.push(w.id + '.' + b.id + ': a filled box over the map hole');
+                });
+            }
+        });
+        ok(!bad.length, name + ': opens and closes its window without a rebuild ("mapLive", nothing toggled on mapUp, an image widget that swaps on a layer of its own, no framed box that swaps, none filled over the hole)', bad.join('; '));
+    });
+    REBUILT.forEach((name) => ok(readPanel(name).mapLive !== true, name + ': built again when the map comes or goes (no "mapLive")'));
+    // GT3's gear box: a layer of its own over the frame (the same box, the frame's background), hidden while the map shows
+    const G = readPanel('gt3'), gi = G.widgets.findIndex((w) => w.id === 'gear_frame'), gf = G.widgets[gi], fr = G.widgets[0];
+    const box = gf && gf.boxes && gf.boxes.length === 1 ? gf.boxes[0] : null;
+    ok(!!gf && gi === 1 && fr.id === 'frame' && gf.type === 'boxes' && J(gf.showWhen) === '"!mapUp"' && gf.color === 'bg' && gf.class === fr.class && gf.z === fr.z &&
+        (gf.conn || 0) === (fr.conn || 0) && !gf.hole && !!box && J([box.id, box.x, box.y, box.w, box.h, box.head, box.radius]) === J(['gear_box', 540, 206, 840, 450, 36, 4]) &&
+        box.x - gf.x >= 2 && box.y - gf.y >= 2 && gf.x + gf.w - box.x - box.w >= 2 && gf.y + gf.h - box.y - box.h >= 2 &&
+        J(fr.boxes.map((b) => b.id)) === J(['speed_box', 'rpm_box', 'last_box', 'boost_box', 'shift_box', 'time_box']),
+        'gt3: the gear box (540,206 840x450) on gear_frame right after the frame (same class, z, connection, background), its border inside the layer, hidden while the map shows; the frame keeps the six side boxes', J(gf));
+}
+
+/** A Cat Clusters cluster engine on a faked cluster-render (nav_check.js 9's way): { h, store, lines }. */
+async function clusterEngine(values, made) {
+    const APPJ = spec;
+    const src = fs.readFileSync(path.join(APP, 'main.js'), 'utf8');
+    const fromMain = (name) => {
+        const at = src.indexOf('const ' + name + ' =');
+        let j = src.indexOf('=', at) + 1;
+        while (/\s/.test(src[j])) j++;
+        const open = src[j], close = open === '{' ? '}' : ']';
+        let depth = 0, k = j;
+        for (; k < src.length; k++) {
+            if (src[k] === '/' && src[k + 1] === '/') { k = src.indexOf('\n', k); continue; }
+            if (src[k] === open) depth++; else if (src[k] === close && --depth === 0) break;
+        }
+        return require('vm').runInNewContext('(' + src.slice(j, k + 1) + ')');
+    };
+    const ENG = fromMain('ENGINES'), SK = fromMain('SHARED');
+    const SettingsView = require(path.join(SHARED, 'settings_view.js'));
+    class Store {
+        constructor(schema, vals) { this.byKey = new Map(); schema.forEach((s) => { if (!this.byKey.has(s.key)) this.byKey.set(s.key, s); }); this.values = {}; schema.forEach((s) => { this.values[s.key] = s.default; }); Object.assign(this.values, vals || {}); this.l = []; }
+        get(k) { return this.values[k]; }
+        set(k, v) { this.values[k] = v; this.l.forEach((fn) => fn(k, v)); }
+        onChange(fn) { this.l.push(fn); }
+        item(k) { return this.byKey.get(k); }
+        display(k) { return String(this.values[k]); }
+    }
+    const store = new Store(APPJ.settings, Object.assign({ c_on: true, c_byMode: false, c_mapInTheme: true, demo: 'off' }, values));
+    const settings = new SettingsView(store, { prefix: 'c_', own: ENG.cluster.own, shared: SK });
+    const all = APPJ.config || {}, config = {};
+    Object.keys(all).forEach((k) => { if (!ENG[k]) config[k] = all[k]; });
+    Object.assign(config, all.cluster);
+    // the map's status file and control socket nowhere real (the engine is told when the map is up below)
+    config.waze = Object.assign({}, config.waze, { status: path.join(tmp, 'no-waze-status.json'), control: path.join(tmp, 'no-waze.sock') });
+    const signals = { watch: () => Promise.resolve({ available: false, proxy: null, error: null, shutdown: () => Promise.resolve() }), proxy: () => Promise.reject(new Error('none')),
+        call: () => Promise.reject(new Error('none')), set: () => Promise.reject(new Error('none')), on: () => Promise.resolve(), onAvailable: () => Promise.resolve(), hasNative: () => false };
+    const lines = [];
+    const dataDir = fs.mkdtempSync(path.join(tmp, 'd'));
+    const h = new HudApp({ log: { info: (s) => lines.push(s), warn: (s) => lines.push(s), error: (s) => lines.push('E ' + s), debug() {} }, settings, signals,
+        spec: Object.assign({}, APPJ, { id: 'cat_clusters', config }), dataDir, clock: null });
+    made.push({ h, dataDir });
+    const at = h._clientAt.bind(h);
+    h._clientAt = (i) => { const c = at(i); h.clients.forEach((x) => { if (!x.sock) { x.closed = false; x._open(); } }); return c; };
+    h.client.closed = false; h.client._open();
+    const want = values.c_hudLayout;
+    for (let i = 0; i < 40 && h.activeName !== want; i++) await settle();
+    await settle();
+    return { h, store, lines };
+}
+const settle = () => new Promise((res) => setImmediate(() => setImmediate(() => setImmediate(res))));
+function rmTree(p) {
+    try {
+        if (fs.statSync(p).isDirectory()) { fs.readdirSync(p).forEach((f) => rmTree(path.join(p, f))); fs.rmdirSync(p); } else fs.unlinkSync(p);
+    } catch (e) { /* gone */ }
+}
+
+async function mapLiveEngine() {
+    console.log('# 5b. (0.36.0) GT3 and Sport on the engine: the map up and down without a rebuild');
+    const crc = require(path.join(SHARED, 'cluster_render_client.js')), CR = crc.ClusterRender || crc;
+    const open0 = CR.prototype._open, write0 = CR.prototype._write;
+    CR.prototype._open = function () {
+        if (this.closed || this.sock) return;
+        this.sock = { write() { return true; }, destroy() {}, end() {}, on() {}, once() {}, removeAllListeners() {}, setNoDelay() {} };
+        this.connected = true;
+        setImmediate(() => this._event({ ev: 'hello', backend: 'id7', proto: 1, targets: 'map:1088x480,panel:1920x720,hud:480x240', host_layers: 1, text: 1, canvas: 1, values: 1 }));
+    };
+    CR.prototype._write = function () {};
+    const made = [];
+    try {
+        for (const name of ['gt3', 'sport']) {
+            const E = await clusterEngine({ c_hudLayout: name, c_mapNight: 80 }, made), h = E.h;
+            if (!ok(h.activeName === name && !h.problem && !!h.waze && h.mapLayout === true && h.mapLive === true, name + ': built on the engine, its map window "mapLive"',
+                J([h.activeName, h.problem, !!h.waze, h.mapLayout, h.mapLive]))) continue;
+            let rebuilds = 0;
+            const rb = h._rebuildInner.bind(h);
+            h._rebuildInner = () => { rebuilds++; return rb(); };
+            const holes = [];
+            const hw = h.shown.find((w) => w.holeWhen === 'mapUp' && Array.isArray(w.hole)), hx = h.widgets.get(hw.id);
+            const u0 = hx.c.uniform;
+            hx.c.uniform = function (ref, n, v, o) { if (ref === hx.ref && n === 'u_hole') holes.push(v[2]); return u0.call(this, ref, n, v, o); };
+            h.driveMode = 'comfort';         // a drive mode for the mode texts to show (an empty text reads as hidden below)
+            const refs0 = h._layerRefs().map((r) => r.key).join(' ');
+            const paint = () => h.widgets.forEach((x) => { try { h._update(x, Date.now(), true); } catch (e) { E.lines.push('E paint ' + x.w.id + ': ' + e.message); } });
+            // shown now: a layer of its own by its visibility, a text by what it drew (hud.js _update: "<text>|<role>...")
+            const shownNow = (x) => (x.sheet || x.w.type === 'text' ? String(x.last || '').split('|')[0] !== '' : x.vis !== false);
+            const swapped = h.shown.filter((w) => mapSw(w).length);
+            // texts that are legitimately empty (no shift yet, no verdict) say nothing either way
+            const judged = swapped.filter((w) => !(w.type === 'text' && /lastGears|lastShift|verdict/.test(String(w.text))));
+            const state = (up) => judged.filter((w) => { const x = h.widgets.get(w.id); return !x || shownNow(x) !== (mapSw(w)[0] === (up ? 'mapUp' : '!mapUp')); }).map((w) => w.id);
+            paint();
+            const down0 = state(false);
+            h.waze.up = true; h.waze.onChange(); await settle(); paint();
+            const up = state(true), holeUp = holes.slice(-1)[0];
+            h.waze.up = false; h.waze.onChange(); await settle(); paint();
+            const down = state(false), holeDown = holes.slice(-1)[0];
+            ok(rebuilds === 0 && h._layerRefs().map((r) => r.key).join(' ') === refs0 && holeUp > 0 && holeDown === 0 && holes.length === 2,
+                name + ': the map up and down: no rebuild, the same ' + refs0.split(' ').length + ' layers, the hole cut (' + holeUp + ' px wide) and closed', J({ rebuilds, holes }));
+            ok(!down0.length && !up.length && !down.length && judged.length >= 10,
+                name + ': the ' + judged.length + ' parts that swap with the map: the no-map ones shown and the map ones hidden with it down, the other way round with it up, and back',
+                J({ down0, up, down }));
+            const counts = {};
+            h._layerRefs().forEach((r) => { counts[r.ci] = (counts[r.ci] || 0) + 1; });
+            const most = Math.max.apply(null, Object.keys(counts).map((k) => counts[k]));
+            ok(most <= BUDGET && !!h.widgets.get('demo_tag') && !!h.widgets.get('map_dim') && h.pixelBytes <= 10 * 1048576,
+                name + ': with the DEMO tag and "Map at night" 80 %: at most ' + BUDGET + ' layers a connection (' + Object.keys(counts).sort().map((k) => counts[k]).join(' + ') + '), ' +
+                (h.pixelBytes / 1048576).toFixed(2) + ' MiB of pixel memory (10 at most)', J({ counts, demo: !!h.widgets.get('demo_tag'), dim: !!h.widgets.get('map_dim') }));
+            ok(!E.lines.some((l) => /^E /.test(l)), name + ': no errors logged', E.lines.filter((l) => /^E /.test(l)).slice(0, 2).join(' | '));
+            h._rebuildInner = rb;
+        }
+    } finally {
+        made.forEach((m) => { try { m.h.stop(); } catch (e) { /* stopped */ } rmTree(m.dataDir); });
+        CR.prototype._open = open0; CR.prototype._write = write0;
+    }
+}
+
+/* ---------------- 6. the drive mode in every box (0.36.0) ---------------- */
+
+/** A stand-in for a running engine: the given fields over the engine's own methods, so a token that asks another
+ *  method (the mode names through a helper) gets the engine's, not a TypeError. */
+function asEngine(fields) { return Object.assign(Object.create(HudApp.prototype), fields); }
+
+/** The drive mode names, full ({{mode}}) and short ({{modeS}}): the engine's own, or null while it has no {{modeS}}. */
+function modeNames() {
+    const MODES = ['sport', 'comfort', 'eco'], VARIANTS = [null, 'plus', 'individual', 'adaptive'];
+    const of = (tok) => {
+        const out = [];
+        MODES.forEach((m) => VARIANTS.forEach((v) => {
+            const fake = asEngine({ setting: () => undefined, _us: () => false, driveMode: m, driveVariant: v, car: { data: () => ({}) } });
+            const s = HudApp.prototype._token.call(fake, tok);
+            if (out.indexOf(s) < 0) out.push(s);
+        }));
+        return out;
+    };
+    const full = of('mode'), short = of('modeS');
+    return { full, short: short.some((s) => /\{\{/.test(s)) ? null : short };
+}
+// what the short names are to be (SPORT+, SPORT IND, ECO PRO IND, ADAPTIVE...), while the engine has none yet
+const SHORT_EXPECTED = ['SPORT', 'SPORT+', 'SPORT IND', 'COMFORT', 'COMFORT+', 'COMFORT IND', 'ECO PRO', 'ECO PRO+', 'ECO PRO IND', 'ADAPTIVE'];
+
+function modeBoxes() {
+    console.log('# 6. (0.36.0) the drive mode in every {{mode}} / {{modeS}} box, both targets');
+    const names = modeNames();
+    ok(names.full.length === 10 && names.full.indexOf('ECO PRO INDIVIDUAL') >= 0 && names.full.indexOf('ADAPTIVE') >= 0, 'the full names: ' + names.full.length + ' (ECO PRO INDIVIDUAL the longest kind)', J(names.full));
+    let short = names.short;
+    if (!short) { skip('{{modeS}} in the engine', 'not there yet: the expected short names measured (' + SHORT_EXPECTED.join(', ') + ')'); short = SHORT_EXPECTED; }
+    else ok(short.length === names.full.length && short.every((s, i) => s.length <= names.full[i].length), '{{modeS}}: one short name for each full one, never longer', J(short));
+    const TR = { panel: require(path.join(SHARED, 'hud_text.js')).of('panel'), hud: text };
+    let boxes = 0;
+    ['panel', 'hud'].forEach((t) => {
+        const dir = path.join(APP, t, 'layouts'), tr = TR[t];
+        fs.readdirSync(dir).filter((f) => /\.json$/.test(f)).sort().forEach((f) => {
+            (readJson(path.join(dir, f)).widgets || []).filter((w) => w.type === 'text' && /\{\{modeS?\}\}/.test(String(w.text || ''))).forEach((w) => {
+                boxes++;
+                const isShort = /\{\{modeS\}\}/.test(w.text);
+                // the font the engine draws a text in (hud.js _update: "fit" when too wide or a character is missing)
+                const drawn = (s) => {
+                    const has = (n) => { const g = tr.loadFont(n).metrics.glyphs; return s.split('').every((ch) => ch === ' ' || g[ch]); };
+                    let font = w.font;
+                    if (Array.isArray(w.fit) && (tr.measure(s, font, w.spacing || 0) > w.w || !has(font))) font = w.fit.find((n) => has(n) && tr.measure(s, n, w.spacing || 0) <= w.w) || w.fit[w.fit.length - 1];
+                    // every character drawn as itself, the space too (a font without one folds it: COMFORT?IND)
+                    return { font, px: Math.ceil(tr.measure(s, font, w.spacing || 0)), has: tr.fold(s, font) === s };
+                };
+                const probs = [];
+                let worst = { px: 0, s: '' };
+                (isShort ? short : names.full).forEach((m) => {
+                    const s = w.text.replace(/\{\{modeS?\}\}/, m), d = drawn(s);
+                    if (d.px > worst.px) worst = { px: d.px, s, font: d.font };
+                    if (d.px > w.w) probs.push('«' + s + '» ' + d.px + ' px in ' + d.font);
+                    if (!d.has) probs.push('«' + s + '»: ' + d.font + ' draws «' + tr.fold(s, d.font) + '»');
+                });
+                // the short name only where the full one does not fit
+                if (isShort && names.full.every((m) => { const d = drawn(w.text.replace(/\{\{modeS\}\}/, m)); return d.px <= w.w && d.has; })) probs.push('{{modeS}} where the full name fits');
+                ok(!probs.length, t + '/' + f + ' ' + w.id + ' ' + w.text + ': the longest «' + worst.s + '» ' + worst.px + ' px in ' + w.w + ' (' + worst.font + ')', probs.slice(0, 3).join('; '));
+            });
+        });
+    });
+    ok(boxes >= 17, 'drive mode boxes found: ' + boxes);
+}
+
+/** 6b. Every text with a unit ({{u:...}}), both targets, in metric and in US units: drawn as itself in its font or
+ *  one of its "fit" fonts (Ribbon's average said «km-h»: its font had no /). */
+function unitTexts() {
+    console.log('# 6b. (0.36.0) the units in every text, metric and US, drawn as themselves');
+    const bad = [];
+    let n = 0;
+    ['panel', 'hud'].forEach((t) => {
+        const tr = t === 'hud' ? text : require(path.join(SHARED, 'hud_text.js')).of('panel'), dir = path.join(APP, t, 'layouts');
+        fs.readdirSync(dir).filter((f) => /\.json$/.test(f)).sort().forEach((f) => {
+            (readJson(path.join(dir, f)).widgets || []).filter((w) => w.type === 'text' && /\{\{u:/.test(String(w.text || ''))).forEach((w) => {
+                n++;
+                ['metric', 'us'].forEach((u) => {
+                    const fake = asEngine({ setting: (k) => (k === 'units' ? u : undefined), _us: () => u === 'us', car: { data: () => ({}) } });
+                    const s = String(w.text).replace(/\{\{(u:[a-zA-Z0-9]+)\}\}/g, (all, tok) => HudApp.prototype._token.call(fake, tok)).replace(/\{\{[^}]+\}\}/g, '');
+                    if (![w.font].concat(Array.isArray(w.fit) ? w.fit : []).some((fn) => tr.fold(s, fn) === s)) bad.push(t + '/' + f + ' ' + w.id + ' (' + u + '): «' + s + '» drawn «' + tr.fold(s, w.font) + '»');
+                });
+            });
+        });
+    });
+    ok(n >= 80 && !bad.length, n + ' texts with a unit, each drawn as itself in metric and in US units', bad.slice(0, 4).join('; '));
+}
+
+/* ---------------- 7. the layouts' notes (0.36.0) ---------------- */
+
+function aboutNotes() {
+    console.log('# 7. (0.36.0) the layouts\' notes name no script or file that is not here');
+    const bad = [];
+    let n = 0;
+    ['panel', 'hud'].forEach((t) => {
+        const dir = path.join(APP, t, 'layouts');
+        fs.readdirSync(dir).filter((f) => /\.json$/.test(f)).forEach((f) => {
+            const a = String(readJson(path.join(dir, f))._about || '');
+            n++;
+            (a.match(/\b(?:design|tools|scripts)\/[A-Za-z0-9_./-]*[A-Za-z0-9_]/g) || []).forEach((p) => { if (!fs.existsSync(path.join(ROOT, p))) bad.push(t + '/' + f + ': ' + p); });
+            if (/\bgen_[a-z0-9_]+\.py\b|regenerat/.test(a)) bad.push(t + '/' + f + ': ' + /\bgen_[a-z0-9_]+\.py\b|regenerat\w*/.exec(a)[0]);
+        });
+    });
+    ok(!bad.length && n >= 40, n + ' layout notes: no generator script and no file under design/, tools/ or scripts/ that the repository does not have', bad.slice(0, 4).join('; ') + (bad.length > 4 ? ' (+' + (bad.length - 4) + ')' : ''));
+}
+
+/* ---------------- 8. the cluster fonts (0.36.0) ---------------- */
+
+function clusterFonts() {
+    console.log('# 8. (0.36.0) the cluster fonts: every one drawn, baked exactly');
+    const files = fs.readdirSync(path.join(APP, 'panel', 'fonts')).filter((f) => /\.json$/.test(f)).map((f) => f.replace(/\.json$/, '')).sort();
+    const used = {};
+    panelNames().forEach((n) => (readPanel(n).widgets || []).forEach((w) => fontsOfW(w).forEach((f) => { used[f.split('@')[0]] = true; })));
+    const code = fs.readdirSync(SHARED).filter((f) => /\.js$/.test(f)).map((f) => fs.readFileSync(path.join(SHARED, f), 'utf8')).join('\n');
+    const idle = files.filter((f) => !used[f] && code.indexOf('\'' + f + '\'') < 0);
+    ok(!idle.length, files.length + ' cluster fonts, each drawn by a layout or named by the engine', idle.join(', '));
+    const bake = fs.readFileSync(path.join(ROOT, 'tools', 'bake_fonts.py'), 'utf8');
+    const list = (/\nCLUSTER_FONTS = \[([\s\S]*?)\n\]/.exec(bake) || [])[1] || '';
+    const baked = (list.match(/^\s+\('([a-z0-9_]+)',/gm) || []).map((s) => /'([a-z0-9_]+)'/.exec(s)[1]).sort();
+    ok(J(baked) === J(files), 'tools/bake_fonts.py bakes exactly the ' + files.length + ' cluster fonts there are',
+        J({ notBaked: files.filter((f) => baked.indexOf(f) < 0), noFile: baked.filter((f) => files.indexOf(f) < 0) }));
+}
+
+/* ---------------- 9. the gallery pictures (0.36.0) ---------------- */
+
+function galleryPictures() {
+    console.log('# 9. (0.36.0) the gallery pictures: one a theme, metric, whole');
+    const zlib = require('zlib');
+    const SKIP_PIC = ['off', 'grid', 'mapcal', 'wincal'];
+    [['panel', 'c_hudLayout', ''], ['hud', 'h_hudLayout', ''], ['hud', 'h_hudLayout', '@480x240']].forEach((x) => {
+        const engine = x[0], opts = ((spec.settings || []).find((s) => s.key === x[1]) || {}).options || [];
+        const names = opts.map((o) => o[0]).filter((n) => SKIP_PIC.indexOf(n) < 0);
+        const bad = [];
+        names.forEach((n) => {
+            const f = path.join(APP, engine, 'previews', n + x[2] + '.json');
+            let p = null;
+            try { p = readJson(f); } catch (e) { bad.push(n + x[2] + ': ' + (fs.existsSync(f) ? 'not JSON' : 'missing')); return; }
+            if (p.units !== 'metric') bad.push(n + x[2] + ': units ' + J(p.units));
+            ['big', 'small'].concat(engine === 'hud' ? ['full'] : []).forEach((k) => {
+                const q = p[k];
+                let px = null;
+                try { px = zlib.inflateSync(Buffer.from(q.z, 'base64')); } catch (e) { px = null; }
+                if (!q || !px || px.length !== q.w * q.h * 4) bad.push(n + x[2] + ' ' + k + ': not whole');
+            });
+        });
+        ok(names.length >= 13 && !bad.length, engine + (x[2] ? ' ' + x[2].slice(1) : '') + ': ' + names.length + ' gallery pictures, each shot in metric units (km/h, °C) and whole', bad.slice(0, 4).join('; ') + (bad.length > 4 ? ' (+' + (bad.length - 4) + ')' : ''));
+    });
+}
+
 /* ---------------- run ---------------- */
 
-let crashed = null;
-try {
-    designPath();
-    handMade();
-    etaRow();
-    runCardRow();
-    autoLayout();
-    fitFallback();
-    units();
-} catch (e) { crashed = e; }
-// the temporary data folder
-try { fs.readdirSync(path.join(tmp, 'layouts')).forEach((f) => fs.unlinkSync(path.join(tmp, 'layouts', f))); fs.rmdirSync(path.join(tmp, 'layouts')); } catch (e) { /* not made */ }
-try { fs.rmdirSync(tmp); } catch (e) { /* gone */ }
-if (crashed) { failed++; line('FAIL', 'the check itself', crashed && crashed.stack || String(crashed)); }
-console.log((failed ? 'FAILED' : 'passed') + ': ' + passed + ' ok, ' + failed + ' failed' + (skipped ? ', ' + skipped + ' skipped' : ''));
-process.exit(failed ? 1 : 0);
+(async () => {
+    // each part on its own: one that throws is a FAIL, and the parts after it still run
+    const parts = [designPath, handMade, etaRow, runCardRow, autoLayout, fitFallback, units, mapWindows, mapLiveEngine,
+        modeBoxes, unitTexts, aboutNotes, clusterFonts, galleryPictures];
+    for (const part of parts) {
+        try { await part(); } catch (e) { failed++; line('FAIL', 'the check itself (' + part.name + ')', e && e.stack || String(e)); }
+    }
+    // the temporary data folder
+    rmTree(tmp);
+    console.log((failed ? 'FAILED' : 'passed') + ': ' + passed + ' ok, ' + failed + ' failed' + (skipped ? ', ' + skipped + ' skipped' : ''));
+    process.exit(failed ? 1 : 0);
+})();

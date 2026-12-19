@@ -25,8 +25,7 @@
  *   6. Track's nav widget: in the map window's top-left (inside its rounded inner rect), clear of the car, on the
  *      window's connection over the hosted map, shown by "showWhen" (mapLive kept), "brief" (BMW's own turn drawn
  *      with the arrow and the distance alone: no street, lanes or "then", the plate as narrow as Maps on cluster's),
- *      no toggle, the layer budget kept; and layouts/make_track.py (outside this repository) says the same, when it
- *      is there.
+ *      no toggle, the layer budget kept; and design/make_track.py (in the repository since 0.36) says the same.
  *   6b. (0.30.0) Track's warm-up line in the bottom strip (its sheet still 894x37, under the map window, so seen with it
  *      open; right of BMW's seat-belt light, no Track text under it, its longest lines in its box), no cold_note, the
  *      tyres' "tyreTone", 6 + 7 + 8 + 8 layers (7 + 7 + 8 + 8 with the map's dark layer; 0.34.0: the G-ball in the music /
@@ -50,6 +49,12 @@
  *      layers, 8 at most with the DEMO tag; none with the map out of the theme. I4 / I6 (the integration): with a real
  *      car_clock.js, the zone set by hand (10012) or the car's +60 alone: the sun at 48, 10 (night at 21:00 local), Track
  *      30 layers, 8 a connection at most; no time known (no clock, or nothing from the car yet): no place, never night.
+ *  10. (0.36) nav.js wocMetres (the shown text as metres and its display step: m, km with and without a decimal, mi with
+ *      a fraction or a decimal, yd, ft, a decimal comma, none) and routeOf (the route gate's and the recorder's turn):
+ *      Maps on cluster 0.19's five fields (v1) and 0.20's turn format 2 (kind from turn_kind, an LHT roundabout, the
+ *      angle, side, state, the next turn), the age (turn_age_ms or turn_m_age_ms plus the file's), the exit and angle
+ *      as -179..180 (none outside -360..720), its own metres only with ownM (WOC_OWN_M off in 0.36), nothing for none,
+ *      -1, no turn or no object, never a throw; waze.js keeps the format 2 fields.
  * Node 8 or later; loads shared/ as the car does ("./kit/<x>" from shared/ is kit/runtime/<x>.js).
  */
 const fs = require('fs');
@@ -421,12 +426,15 @@ const CAR = [535, 350];
     ok(!!now && now.counts.every((k) => k <= 8) && now.counts[0] === was.counts[0] + 1 && now.counts.slice(1).join() === was.counts.slice(1).join(),
         'Track: at most 8 layers on each connection with the nav, one more on the window\'s connection (' + (was && was.counts.join(' + ')) + ' -> ' + (now && now.counts.join(' + ')) + ')');
     ok(now.imageBytes - was.imageBytes === 200 * 76 * 8 && now.imageBytes < 16 * 1024 * 1024 * 0.6, 'Track: the nav costs 119 KiB of pixel memory (' + (now.imageBytes / 1048576).toFixed(1) + ' MiB in all)');
-    const gen = path.resolve(ROOT, '..', 'layouts', 'make_track.py');
+    const gen = path.join(ROOT, 'design', 'make_track.py');   // 0.36: in the repository (D10)
     if (fs.existsSync(gen)) {
         const py = fs.readFileSync(gen, 'utf8');
         ok(/'type': 'nav'/.test(py) && /'showWhen': 'mapUp'/.test(py) && /'plate': True/.test(py) && /'brief': True/.test(py) && !/navDirections/.test(py),
-            'layouts/make_track.py makes the same nav widget (keep track.json and the script in step)');
-    } else console.log('skip layouts/make_track.py: not next to this repository');
+            'design/make_track.py makes the same nav widget (keep track.json and the script in step)');
+    } else ok(false, 'design/make_track.py is in the repository (0.36)', gen);
+    const dev = (() => { try { return fs.readFileSync(path.join(ROOT, 'docs', 'DEVELOPING.md'), 'utf8'); } catch (e) { return ''; } })();
+    ok(/`design\/make_track\.py`, in this repository/.test(dev) && !/layouts\/make_track\.py|design\/gen_/.test(dev),
+        'docs/DEVELOPING.md names design/make_track.py in the repository (0.36), no generator outside it');
 })();
 
 /* ---------------- 6b. Track 0.30.0: the warm-up line, the map head, the tyres, the layer budget ---------------- */
@@ -469,15 +477,15 @@ const CAR = [535, 350];
     // 0.34.0: the G-ball (gball on connection 2, its words on 1) and the tyre heads at 148 px (their temperatures in the tyres' sheet)
     ok(plain.counts.join(' + ') === '6 + 7 + 8 + 8' && withDim.counts.join(' + ') === '7 + 7 + 8 + 8',
         'Track: 6 + 7 + 8 + 8 layers, 7 + 7 + 8 + 8 with the map\'s dark layer (one left on connection 0 and one on 1)', plain.counts.join(' + ') + ' / ' + withDim.counts.join(' + '));
-    const gen = path.resolve(ROOT, '..', 'layouts', 'make_track.py');
+    const gen = path.join(ROOT, 'design', 'make_track.py');   // 0.36: in the repository (D10)
     if (fs.existsSync(gen)) {
         const py = fs.readFileSync(gen, 'utf8');
         ok(/'warm_line', 634, 678, 336, 27, '\{\{warmLine\}\}', 'head', 'fg', 'center'/.test(py) && /warmFrom=\['oil', 'gearboxOil'\]/.test(py) && /stripRow='l'/.test(py) &&
             /'\{\{mapHead\}\}', 340/.test(py) && /'tyreTone': t/.test(py) && /if w\['id'\] == 'speed_unit' and not STOCK:/.test(py) && !/navDirections/.test(py) &&
             /TYRE_HEAD_W = 160 if STOCK else 148/.test(py) && /def gball_widgets\(\)/.test(py) && /'!gBall=never'/.test(py) &&
             /SHOW_MEDIA = 'media' if STOCK else \['media', '!gBall'\]/.test(py),
-            'layouts/make_track.py makes the same warm_line, map_head ({{mapHead}}, 340), tyreTone, drops cold_note, and (0.34.0) the G-ball with the 148 px tyre heads (keep track.json and the script in step)');
-    } else console.log('skip layouts/make_track.py: not next to this repository');
+            'design/make_track.py makes the same warm_line, map_head ({{mapHead}}, 340), tyreTone, drops cold_note, and (0.34.0) the G-ball with the 148 px tyre heads (keep track.json and the script in step)');
+    } else ok(false, 'design/make_track.py is in the repository (0.36)', gen);
 })();
 
 /* ---------------- 9. "Map at night" (0.30.0): map_dim on Track, its alpha by night and day ---------------- */
@@ -886,7 +894,88 @@ function withWall(ms, fn) { const real = Date.now; Date.now = () => ms; try { re
     });
 })();
 
-wazeFile().then(mapNight).then(() => {
+/* ---------------- 10. the route's turn: wocMetres, routeOf (0.36) ---------------- */
+(function routeTurn() {
+    const W = (t) => { const r = Nav.wocMetres(t); return r ? Math.round(r.m * 10) / 10 + '/' + Math.round(r.step * 10) / 10 : 'null'; };
+    const tab = [['287 m', '287/1'], ['300 m', '300/50'], ['280 m', '280/10'], ['50 m', '50/10'], ['5 m', '5/10'], ['0 m', '0/10'], ['1,5 km', '1500/100'], ['1.5 km', '1500/100'],
+        ['2 km', '2000/500'], ['12 km', '12000/1000'], ['0.3 mi', '482.8/160.9'], ['½ mi', '804.7/402.3'], ['1½ mi', '2414/402.3'], ['2 mi', '3218.7/804.7'],
+        ['300 yd', '274.3/45.7'], ['320 yd', '292.6/9.1'], ['500 ft', '152.4/30.5'], ['600 ft', '182.9/30.5'], ['250 ft', '76.2/15.2'], [' 200 M ', '200/50'], ['200m', '200/50'],
+        ['abc', 'null'], ['', 'null'], ['200', 'null'], ['-5 m', 'null'], ['1 234 m', 'null'], [null, 'null'], [5, 'null']];
+    const bad = tab.filter((x) => W(x[0]) !== x[1]).map((x) => J(x[0]) + ' -> ' + W(x[0]) + ' want ' + x[1]);
+    ok(!bad.length, 'wocMetres: ' + tab.length + ' shown texts as metres and display step (m, km, mi, yd, ft, decimal comma, fractions; none)', bad.join('; '));
+    const AT = 1.8e12;
+    const v1 = { turn: 'left', turn_exit_deg: NaN, turn_dist: '300 m', turn_src: 'carplay', turn_age_ms: 40, at: AT };
+    let r = Nav.routeOf(v1, AT + 500);
+    ok(r && r.kind === 'left' && r.str === '300 m' && r.exact === false && r.m === 300 && r.step === 50 && r.age === 540 && r.exitDeg === null && r.angle === null && r.side === null &&
+        r.state === null && r.src === 'carplay' && r.next === null, 'routeOf v1 (0.19): left 300 m: m 300, step 50, age 40 + the file\'s 500 ms, nothing of format 2', J(r));
+    r = Nav.routeOf(Object.assign({}, v1, { turn: 'roundabout', turn_exit_deg: 270 }), AT - 50);
+    ok(r && r.kind === 'roundabout' && r.exitDeg === -90 && r.age === 40, 'routeOf v1: a roundabout\'s exit 270 as -90; a clock behind the file: no negative age', J(r));
+    const deg = [[180, 180], [-180, 180], [181, -179], [359, -1], [720, 0], [-360, 0], [721, null], [-361, null], [NaN, null], ['90', null], [null, null]];
+    const dbad = deg.filter((x) => { const q = Nav.routeOf(Object.assign({}, v1, { turn: 'roundabout', turn_exit_deg: x[0] }), AT); return (q && q.exitDeg) !== x[1]; });
+    ok(!dbad.length, 'routeOf: exit degrees as -179..180, none outside -360..720 or not a number', J(dbad));
+    const v2 = { turn: 'other', turn_exit_deg: 0, turn_dist: '300 m', turn_src: 'carplay', turn_age_ms: 4, at: AT, turn_v: 2, turn_kind: 'roundabout', turn_m: 287, turn_m_exact: 1,
+        turn_m_age_ms: 420, turn_angle: -92, turn_side: 'left', route_state: 'guiding', turn2: 'right', turn2_gap_m: 140 };
+    r = Nav.routeOf(v2, AT + 100);
+    ok(r && r.kind === 'roundabout' && r.m === 300 && r.exact === false && r.step === 50 && r.age === 104 && r.exitDeg === -92 && r.angle === -92 && r.side === 'left' && r.state === 'guiding' &&
+        r.next && r.next.kind === 'right' && r.next.gap === 140 && Nav.WOC_OWN_M === false,
+        'routeOf v2 (0.20): turn_kind (an LHT roundabout, turn other), angle, side, state, the next turn; 0.36 keeps the shown text\'s metres and turn_age_ms (WOC_OWN_M off)', J(r));
+    r = Nav.routeOf(v2, AT + 100, { ownM: true });
+    ok(r && r.m === 287 && r.exact === true && r.step === 50 && r.age === 520, 'routeOf ownM: Maps on cluster\'s own 287 m, exact, its age 420 + 100; the step still the text\'s', J(r));
+    r = Nav.routeOf(Object.assign({}, v2, { turn_dist: '', turn_m_age_ms: -1 }), AT, { ownM: true });
+    ok(r && r.m === 287 && r.step === 10 && r.age === 4, 'routeOf ownM, no text: exact metres with a 10 m step; no value age: turn_age_ms', J(r));
+    r = Nav.routeOf(Object.assign({}, v2, { turn_dist: '', turn_m_exact: 0 }), AT, { ownM: true });
+    ok(r && r.m === 287 && r.exact === false && r.step === null, 'routeOf ownM, worked out from a text it no longer has: no step (not gated)', J(r));
+    r = Nav.routeOf(Object.assign({}, v2, { turn_m: -1 }), AT, { ownM: true });
+    ok(r && r.m === 300 && r.exact === false && r.age === 4, 'routeOf ownM, turn_m -1: the text\'s metres and turn_age_ms', J(r));
+    r = Nav.routeOf(Object.assign({}, v2, { turn_kind: 'left', turn_angle: null, turn_side: 'x', route_state: 'rerouting', turn2: 'none', turn2_gap_m: -1, turn_src: 'Car-Play!' }), AT);
+    ok(r && r.kind === 'left' && r.exitDeg === null && r.angle === null && r.side === null && r.state === 'rerouting' && r.next === null && r.src === 'carplay',
+        'routeOf v2: a left (no exit), side unknown, rerouting, no next turn; the source letters only', J(r));
+    r = Nav.routeOf(Object.assign({}, v2, { turn_kind: 'roundabout', turn_angle: null, turn_exit_deg: 90 }), AT);
+    ok(r && r.exitDeg === 90 && r.angle === null, 'routeOf v2: a roundabout without an angle: turn_exit_deg', J(r));
+    r = Nav.routeOf(Object.assign({}, v2, { turn2: 'keep_left', turn2_gap_m: NaN }), AT);
+    ok(r && r.next && r.next.kind === 'keep_left' && r.next.gap === null, 'routeOf v2: a next turn without its gap', J(r));
+    r = Nav.routeOf(Object.assign({}, v2, { turn_v: 1, turn_kind: 'left' }), AT);
+    ok(r && r.kind === 'other' && r.angle === null && r.side === null && r.next === null, 'routeOf: turn_v under 2: the format 2 fields not read (kind from turn)', J(r));
+    r = Nav.routeOf(Object.assign({}, v1, { turn: '  Sharp_Right ' }), AT);
+    ok(r && r.kind === 'sharp_right', 'routeOf: the kind trimmed, lower case', J(r));
+    const nones = [null, undefined, 5, 'left', [], {}, { turn: 5 }, Object.assign({}, v1, { turn: 'none' }), Object.assign({}, v1, { turn: '' }), Object.assign({}, v1, { turn_age_ms: -1 }),
+        Object.assign({}, v1, { turn_age_ms: NaN }), Object.assign({}, v1, { turn_age_ms: '40' }), Object.assign({}, v2, { turn_kind: 'none' }), Object.assign({}, v1, { turn: '!!!' })];
+    ok(nones.every((x) => Nav.routeOf(x, AT) === null), 'routeOf: nothing for no object, no turn, none, an empty kind or turn_age_ms not 0 or more');
+    const evil = { get turn() { throw new Error('boom'); } };
+    let threw = false;
+    try { r = Nav.routeOf(evil, AT); } catch (e) { threw = true; }
+    ok(!threw && r === null, 'routeOf never throws (a throwing getter: null)');
+    r = Nav.routeOf(Object.assign({}, v1, { at: undefined }), undefined);
+    ok(r && r.age === 40, 'routeOf without a clock or a file time: the value\'s own age only', J(r));
+    const q4 = ['0.3 mi', '16,1 km', '1.23 mi', '320 yd'].map((t) => { const x = Nav.routeOf(Object.assign({}, v1, { turn_dist: t }), AT); return x ? x.m + '/' + x.step : 'null'; });
+    ok(q4.join() === '482.8032/160.9344,16100/100,1979.4931/160.9344,292.608/9.144', 'routeOf: the text\'s metres to 4 decimals, the recorder\'s cell (16,1 km is 16100.000000000002 m before it); the steps as they are', q4.join());
+    const own = [v2, Object.assign({}, v2, { turn_m: 0 }), Object.assign({}, v2, { turn_m: -1 }), Object.assign({}, v2, { turn_m: NaN }), Object.assign({}, v2, { turn_m: null }),
+        Object.assign({}, v2, { turn_m: Infinity }), Object.assign({}, v2, { turn_v: 1 }), Object.assign({}, v2, { turn_v: NaN }), v1, null, 5].map((x) => (Nav.wocOwnM(x) ? 1 : 0));
+    ok(own.join('') === '11000000000', 'wocOwnM: Maps on cluster\'s own metres only in turn format 2 with turn_m 0 or more (not -1, NaN, null, Infinity, v1)', own.join(''));
+})();
+
+async function wazeV2() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'navchk-v2-'));
+    const file = path.join(dir, 'status.json');
+    const wz = new Waze({ status: file, control: path.join(dir, 'ctl.sock') }, { info() {}, warn() {} }, () => {});
+    const poll = () => new Promise((res) => { wz._poll(); setTimeout(res, 80); });
+    fs.writeFileSync(file, JSON.stringify({ state: 'showing', target: 'map', turn: 'left', turn_exit_deg: 0, turn_dist: '300 m', turn_src: 'carplay', turn_age_ms: 4, turn_v: 2,
+        turn_kind: 'left', turn_m: 287, turn_m_exact: 1, turn_m_age_ms: 420, turn_angle: -92, turn_side: 'right', route_state: 'guiding', turn2: 'right', turn2_gap_m: 140, turn_road: 'never kept' }));
+    await poll();
+    const t = wz.turnNow();
+    ok(t && t.turn_v === 2 && t.turn_kind === 'left' && t.turn_m === 287 && t.turn_m_exact === 1 && t.turn_m_age_ms === 420 && t.turn_angle === -92 && t.turn_side === 'right' &&
+        t.route_state === 'guiding' && t.turn2 === 'right' && t.turn2_gap_m === 140 && !('turn_road' in t), 'waze.js: Maps on cluster 0.20\'s turn format 2 fields kept (nothing else)', J(t));
+    const r = Nav.routeOf(t, t.at + 10, { ownM: true });
+    ok(r && r.m === 287 && r.exact && r.angle === -92 && r.next.gap === 140, 'waze.js -> routeOf: the same turn', J(r));
+    fs.writeFileSync(file, JSON.stringify({ state: 'showing', target: 'map', turn: 'left', turn_dist: '300 m', turn_age_ms: 4, turn_v: '2', turn_m: '287', turn_angle: 'x', turn_side: 7 }));
+    await poll();
+    const u = wz.turnNow();
+    ok(u && isNaN(u.turn_v) && isNaN(u.turn_m) && u.turn_angle === null && u.turn_side === '' && u.turn_kind === '' && u.route_state === '' && u.turn2 === '' && isNaN(u.turn2_gap_m),
+        'waze.js: format 2 fields of the wrong type (or none) as NaN, null or \'\'', J(u));
+    try { fs.unlinkSync(file); fs.rmdirSync(dir); } catch (e) { /* left */ }
+}
+
+wazeFile().then(mapNight).then(wazeV2).then(() => {
     console.log((failed ? 'FAILED ' : 'all ok ') + passed + ' ok, ' + failed + ' failed');
     process.exit(failed ? 1 : 0);
 }, (e) => { console.log('FAIL ' + (e && e.stack || e)); process.exit(1); });

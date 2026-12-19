@@ -4,6 +4,152 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 19 2026
 
+- **Cat Clusters 0.36.0: no G-ball in SPORT INDIVIDUAL, speed cameras only after pairing and along the route,
+  «Карта» as the one place for the map, «О приложении» in place of «Проверки», a matte page.** «Что нового» 0.36 says
+  it in five lines for the driver. To do once: parked, update Maps on cluster (in the Store, or from «Карта › Ещё» once
+  this version runs), then update Cat Clusters and restart iDrive; «Ещё» › «Сервер» should say «привязан».
+  - **Drive modes** (`shared/hud.js`, `apps/cat_clusters/app.json`). Track's G-ball (`c_gBall`) has a new choice and
+    default, «SPORT и SPORT+» (`sportplus`: the car in SPORT and not in its INDIVIDUAL variant); «любой SPORT» keeps
+    0.34's rule, «всегда» and «никогда» stay. The setting has `"reset": 1`, so a saved «всегда» or «никогда» becomes
+    «SPORT и SPORT+» once with this update (the notes say so; picked again, it stays). The rule leans on the variant
+    alone: the owner's car has sent COMFORT, ECO PRO and SPORT INDIVIDUAL, never a plain SPORT or SPORT+, so whether
+    SPORT+ comes as its own value on the F40 is still open; either way it shows the ball. SPORT INDIVIDUAL can have a
+    cluster theme of its own (`c_inSportInd`, hidden, «Как в SPORT»): its cell in «Темы по режимам» comes after SPORT
+    once the car has said the mode or once it has a theme; SPORT and SPORT+ keep SPORT's, the HUD has no such cell.
+    «G-метр» › «Шар перегрузок» says for the car's mode now whether the ball shows, and names the theme when it is not
+    Track. A short mode name, `{{modeS}}` (SPORT+, SPORT IND, COMFORT IND, ECO PRO IND...), for narrow boxes. The log:
+    `sig modes seen …` when a mode is new, and the G-ball's line names the variant. «Сигналы» shows the drive mode's
+    raw value with its name. A calibration picture still on a display goes at 5 km/h until it is picked again parked.
+    Track's generator is in the repo now (`design/make_track.py`, `--check`).
+  - **Speed cameras only after pairing** (`shared/cams.js`, `shared/page_cams.js`), the owner's rule, for every user:
+    without your own server there are no cameras. No server or no key: no base read, the position not asked for,
+    nothing shown, no warnings, no fault card (`data.src` 'nokey'). Paired: the set on the flash, else the built-in base
+    until the server's first set. A server set that has not accepted the car yet: the built-in base leaves memory, the
+    flash copy stays. The server refusing the key (401 or 403 with its own code: refused, wrong car, revoked; not
+    'pending'): the base leaves memory, `data/cams/pack.json.gz` and `pack.json` are deleted, and `data/cams/refused`
+    keeps the cameras off over restarts until a new pairing or the server's 200. Network errors, 5xx, 429 and a 401/403
+    without the server's code drop nothing. The card and «Камеры» say each state («включатся после привязки к серверу»,
+    «ждут подтверждения на сервере», «сервер не принял машину», «вкл. · встроенная база: Сербия и соседи») and point to
+    «Ещё» › «Сервер»; the position's rate shows only in the developer mode; the five-step show moved to «Демо»
+    («КАМЕРЫ»); rows 64 px.
+  - **The route gate** (`shared/cams_match.js` `setRoute`, `shared/cams.js` `route`, `shared/nav.js` `routeOf`): while
+    Google or Apple Maps over CarPlay, or BMW's navigation, guides and Maps on cluster passes its next turn on, a camera
+    on the road the car is about to leave is no longer shown. For a left, right or sharp turn, and a roundabout whose
+    exit is more than 30 deg off straight on (traffic keeping right), a camera more than 60 m (or the turn's tolerance:
+    15 m, one display step and 1.5 s of driving) past the turn on the road straight on is not taken; one already shown
+    there goes after 2 fixes (`route-drop`: no mute, not counted lost) and is not taken again while that turn is ahead.
+    The corner and the new road once the car has turned stay open. The turn point is an odometer anchor from the shown
+    distance and its age (3 s at most), frozen near the turn; done or missed by the heading, a missed turn ungates for
+    45 s. Slight turns, U-turns, exits, forks, arrivals, `other`, left-hand-traffic roundabouts and a route being
+    recomputed change nothing; without a route, or with `none`, every camera is as in 0.35, event for event (8 000
+    synthetic drives, 52 of 52 rows on real streets). Measured on real city streets: false warnings with a direction
+    1505 -> 1387, without one 1391 -> 1303 of the harness's runs, the camera past a turn 120 -> 80, a town grid
+    106 -> 28; late, dropped and missed real cameras as before. In the route sim: a city turn 291 -> 73 of 493, a grid
+    193 -> 18, a roundabout 407 -> 31; a driver who ignores the route gets 16 of 500 warnings late (under 5 s), none
+    missed. CPU +6 % per drive (1.06 x) with 3 000 cameras around. The drive's log line (`cams trip`) gets
+    `, N route-drop` after `N parallel` (before a ticket or fault) when there were any.
+  - **Maps on cluster 0.20's turn format 2** (`turn_v`, `turn_kind`, `turn_m`, `turn_m_exact`, `turn_m_age_ms`,
+    `turn_angle`, `turn_side`, `route_state`, `turn2`, `turn2_gap_m`) is read when there (waze.js keeps it, nav.js
+    `routeOf`); its kind, exit angle, side and state count. Its own metres are not taken yet (`WOC_OWN_M` off: in the
+    route sim the city turn gave 75 false of 493 with them, over the gate's 73), but the recorder keeps them as sent for
+    the server's replay to measure on real drives; docs/CONTROL.md §6a.
+  - **The recorder** (`shared/rec_format.js`, format 1 grows by 18 columns to 80; `shared/rec_signals.js`,
+    `shared/recorder.js` `setTurnSource`): the turn as the gate took it, `turn`, `turn_dist` (the shown text as a cell:
+    `1.5km`, `0.5mi`), `turn_m`, `turn_m_exact`, `turn_step_m` (these two with 4 decimals, so 0.3 mi comes back as the
+    gate's 482.8032 m), `turn_age_ms`, `turn_exit_deg`, `turn_angle`, `turn_side`, `route_state`, `turn_src`, `turn2`,
+    `turn2_gap_m`, and Maps on cluster 0.20's own metres as sent, `turn_m_sent`, `turn_m_sent_exact`,
+    `turn_m_sent_age_ms` (empty with 0.19), once a second while Maps on cluster writes (group gps: never in a RaceBox
+    file); from CDS2 `yaw_dps` and `indicator` (raw, decoded after a probe drive). Recorded only, nothing reads them
+    yet. Receiver 0.32.0 takes the new columns as columns added later; 0.33.3's replay reads the turn columns by name.
+  - **«Сервер»**, a tile of its own (`shared/page_server.js`; in More where «Проверки» was): the address (typed
+    once, shown only when parked), the state («не задан», «ждёт подтверждения · код …», «привязан», «не принял машину»,
+    also when the cameras' refusal was kept on the flash over a restart), what the server gives, «Подключить заново»
+    (asks first; the primary button after a refusal) and «Отключить» (red outline, asks first); More's tile says the
+    same state, amber when the server did not accept the car. The server's rows left «Самописец»
+    (`shared/page_recorder.js`): its tile says the recording's state only, «ОТПРАВКА» has «Сервер ›».
+  - **«О приложении» and a hidden developer mode** (`shared/page_about.js`, `shared/page_dev.js`; in More where
+    «Все настройки списком» was, now a row inside). «О приложении»: the version, the cluster, the HUD and
+    Cluster renderer in plain words, a fault in amber with its reason in a few words (mapped on the page, never the raw
+    message), where the app's log goes, «Все настройки списком», the licences; the main screen's faults, «Камеры»
+    that did not start and «Демо» without the cluster point here.
+    The developer mode: five presses of the version row within 4 s ask; `checks.json` "dev" of this version, so each
+    update starts with it off. Its view «Разработчик»: «Общее», «Сигналы», «Калибровка» (only parked, looked at again
+    at the press) and «Записать в журнал» (every line once as `dev dump: …`, never the key, the server or a position).
+    The «подогнано» tag, the cameras' position rate and the map's frames, Wi-Fi and «Обновить состояние» show only in
+    it. Gone: «Проверки» with the CarPlay mirror test, the HUD slot experiment and the Bluetooth tab, the main screen's
+    tasks T1-T3 and «Ещё»'s amber dot (deleted: `shared/page_checks.js`, `shared/hud_probe.js`,
+    `shared/mirror_probe.js`, `tools/bt_probe_check.js`, the bench's `BENCH_HUD_PROBE`). New on the main screen, in
+    amber after the faults: «Часть данных машины зависла — вернётся после перезапуска iDrive» (the car's lights or
+    vehicle state hung at the start; skipped is not hung).
+  - **«Карта» as the one place for the map** (A+: our side of the protocol only; `shared/page_map.js`,
+    `shared/woc_ctl.js`, new `shared/store_link.js`). «Карта в теме» and «Карта ночью» moved in from «Вид приборов»
+    (the main screen's fallback card has no switch). «Карточка поворота»: Maps on cluster's turn card on BMW's own
+    cluster view (`{"cmd":"turn_card","mode"}`: off, bottom, top). «Карта › Ещё»: the version line, **«Обновить «Карты
+    на приборах» до …»** (the Store's updater socket, `{"op":"install","id":"waze-on-cluster","rid":n}`, only for an
+    installed Maps on cluster: parked, after a question, one press one request, never by itself; progress, done,
+    «Вернуть карту на HUD» when the map went; the Store's refusals in our words) and **«Сохранить журналы карты»**
+    (`{"cmd":"save"}` to its logs service, parked, 10 s apart, the address on the screen only); «Карта › Подробнее»
+    lists the reasons as they came. No `requires` on Maps on cluster. docs/CONTROL.md §1, §2, §4, new §6b (logs) and
+    §6c (the update), §7; NOTICE item 2 and `shared/cluster_render_client.js`: modified; bench/server.js has stand-ins
+    for updater.sock and logs.sock. Rows 64 px; the values in one colour.
+  - **Themes and the HUD.** GT3 and Sport open and close the map window without a rebuild (`mapLive`, as Track, M view
+    and Vector do): GT3 8 + 7 + 6 layers, 9.8 MiB; Sport 7 + 7 + 5, 7.3 MiB; M stays built again (both its versions
+    would need 16.7 MiB). The drive mode fits every box: `{{modeS}}` where the full name did not fit (Ribbon, Minimal,
+    Cruise, GT3 and Sport with the map, the HUD's M view at both sizes); the fonts that draw it got "+" (and Ribbon's
+    value font a "/", so metric reads «km/h»), nothing else in their atlases moved. The gallery pictures shot again in
+    km/h, °C and bar (12 of 13 cluster ones were in mph and °F; `tools/previews.py` pins the units). The layouts'
+    notes no longer name generator scripts that are not in the repo; the unused fonts m_val and m_unit are gone.
+  - **The look** (`shared/page_style.js`, new: one palette, the text sizes, the body column, rows of 64 and the pieces
+    card, row, chip, seg, danger, panel, icon, in place of seven copies): the website's matte colours, flat cards with
+    a hairline, a chosen card with a 12 % blue fill and a 2 px blue border, a flat page and a flat blue «Ещё», values
+    in white in every row, lists and questions as flat panels, a segmented control (the cluster / HUD switch of
+    «Темы по режимам» and «Датчики в темах»), a destructive style (red outline), icons for «Сервер» and «О
+    приложении». `kit/runtime/display.js` (a Cat Clusters
+    change in the kit) rings the controller's place in the theme's focus colour when it has one: white, 3 px, on the
+    page; the kit's other apps draw as before.
+  - **The helper Cat Clusters CarPlay mirror 0.4.0** (`tools/carplay-mirror`) is dormant: no grabber, SOME/IP child,
+    Bluetooth probe or socket; it removes what 0.3.0 left and waits (probe.js and LICENSE only). Cat Clusters 0.36
+    requires 0.4.0, so the Store replaces 0.3.0, which probed at every start; 0.37 drops it.
+  - **«Что нового»** keeps three versions (0.36, 0.35, 0.34); no note asks for a photo of a developer's view any more
+    (0.35 and 0.34 have nothing to do; 0.35's check is answered: BMW's own Bluetooth stack, no live RaceBox).
+  - **The last look before the push** (the owner's view, the car's runtime, the package). SPORT INDIVIDUAL's cell stays
+    once the car has said the mode (`data/panel/modes_seen.json`, the cluster's engine only); until then «Темы по
+    режимам» says «Ячейка SPORT INDIVIDUAL появится, когда машина сообщит этот режим», and «Что нового» says so too. In
+    SPORT INDIVIDUAL «сейчас» is on its own cell and the main screen's arrows give it a theme of its own, «· для режима
+    SPORT INDIVIDUAL» on the card (they changed SPORT's before, and so SPORT+'s Track and its ball). «Сервер» says
+    «Привязан» also without internet, what sending waits for under it. «Карта › Ещё» offers no «Сохранить журналы
+    карты» (nor the note on Android Auto) while Maps on cluster is not installed; a logs service that closes its socket
+    mid-save ends «saving» («нет ответа от «Карт на приборах»») instead of holding the button off until the app
+    restarts. «Карточка поворота» with a Maps on cluster before 0.20: a dim row «после обновления». «Камеры» with no
+    server: «Сервер не задан», the right column «Почему камер нет» (the hint was there twice). A first ask for the
+    car's position later than a minute after the start (a pairing accepted mid-drive, the cameras turned on) waits for
+    the car parked, as «Проверить снова» (`shared/position.js`). The calibration pictures are no option of
+    `c_hudLayout` / `h_hudLayout` any more, so no list offers them without the developer mode (the engine still takes
+    each display's two); a `"hidden"` setting gets no drop-down in BMW's list (`kit/tools/build.py`, `kit/runtime/mgu.js`
+    binds none); the Store shows a Russian title and description on a Russian iDrive (app.json `texts.ru`, 959 of
+    1000 characters); the signal probe's notes in the package name «About > Developer > Signals».
+  - Checks, twice on the Mac and on Node 8.16.2 with the same counts, 0 failed: page_check 485 (484 and 1 skipped on
+    Node 8: build.py's RHMI list needs python3), map_check 265, cams_car_check 299 (305 on Node 8 with the test keys), rec_check 381 (380: no git in the image), nav_check 222,
+    hud_fit_check 172, alerts_check 189, sensor_poll_check 185, upload_check 239, sig_check 150 (140), cams_show_check
+    109, hud_auto_check 79, speed_check 66, media_check 61, rec_e2e_check 59 (the receiver needs Node 20), gball_check
+    55 (54: no python3 for `design/make_track.py --check`), page_style_check 51, runs_check 44, mirror_helper_check 6,
+    es2017_check 350, test_kit_hooks, shader_budget and `cams_base.js check` clean; `add_glyphs.py --check` nothing
+    missing. page_check runs without a pinned clock: «проверена вчера» is pinned to midday inside the check (green at
+    23:50, 00:20 and 01:40 too). New or grown: `tools/page_style_check.js`, `tools/mirror_helper_check.js` (H6:
+    app.json requires the helper at its version), cams_car_check §19 (the route gate, R1-R12 and the route sim's
+    families) and §20 (pairing), nav_check §10 (and Track's generator read from `design/`), rec_check §36,
+    cams_show_check 12, gball_check D1-D9, map_check steps 9-11 and the licence corpus with Maps on cluster's README
+    and Store texts, hud_fit_check sections 5-9, sig_check S15; page_check «О приложении», the door, «Калибровка»
+    parked, «Сервер», the no-key states, SPORT INDIVIDUAL, the map's new rows, the look (no gradient card in any view,
+    list or question), «Сервер»'s tile in amber, no words left pointing to «Проверки», the notes for the driver (N9d)
+    and the docs' pictures (page_check --png, 1600 x 569); hud_fit_check reads track.json's note too. The last look's:
+    page_check SI6 (the arrows in SPORT INDIVIDUAL), SI7 (the cell kept on the flash, its note), «Сервер» paired
+    offline, «Камеры» with no server, the map's rows without Maps on cluster and on an older render, PK1-PK5 (the
+    calibrations in no list, `texts.ru`, the package's notes, no RHMI row of a hidden setting, this count); map_check
+    10 (the logs service gone mid-save); cams_car_check 18 RT-2 (a late first position watch waits for parked). The route gate's
+    eval and route sim as for 0.36's spec (e0, e2 and e1a unchanged rows, e1 totals miss 203, late 419 / 473, drop 701
+    / 766, false 1387 / 1303, flicker 0). Package (a Store-like copy): .mgu 5028 KiB, .tgz 4987 KiB.
+
 - **Receiver 0.34.0: a login page instead of the browser's pop-up, and the drive modes on the trip pages.** Server
   side only (`server/`, `tools/`).
   - **Login:** the site asks for the login and password on a page of its own, in the site's look (no script), instead

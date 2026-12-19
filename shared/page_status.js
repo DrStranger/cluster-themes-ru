@@ -1,18 +1,19 @@
 'use strict';
 /**
- * page_status.js - the main screen's one line of state (ui_spec 3.2), the one-off tasks in it, and what the page keeps
- * of them in <data>/panel/checks.json.
+ * page_status.js - the main screen's one line of state (ui_spec 3.2), the one task in it, and what the page keeps in
+ * <data>/panel/checks.json.
  *
  *   const st = new PageStatus(page);  st.start();     // reads checks.json, runs the one-time "on" migration
  *   st.phrase({ tasks })  -> { tone, text, tail, run, task, key }   tone: fault | news | task | demo | wait | map | ok | off
- *   st.tasks()            -> [{ id: 'T1'..'T4', text, run }]   only while each is still to do
- *   st.pending()          -> how many of them wait in More > Checks (T1, T2: the More button's amber dot)
+ *   st.tasks()            -> [{ id: 'T4', text, run }]   while the F40 question is still to answer (0.36: the developer's
+ *                            one-off tasks T1-T3 and the More button's dot are gone)
  *   st.get(k), st.mark(k, v)                                   checks.json's fields
- *   st.mirror()           -> { s, err, busy, finished }        the CarPlay mirror helper (mirror_probe.js), for block A
  *
  * The phrase is worked out from the engines' own fields (activeName, vehHeld, claimBy, screen, problem, their
- * cluster-render client and its hello), waze.js info(), the mirror helper's status, the HUD probe, hud_size.json and
- * checks.json; nothing in hud.js changes for it. The first that applies shows: 1 a fault (amber), 1b «Обновлено до …
+ * cluster-render client), waze.js info(), the signal probe's Light and VSM (sig_probe.js newState) and checks.json;
+ * nothing in hud.js changes for it. A fault points to «Ещё» › «О приложении» (page_about.js), which says it in plain
+ * words. The first that applies shows: 1 a fault (amber), 1a (0.36) Light or VSM hung: «Часть данных машины зависла —
+ * вернётся после перезапуска iDrive» (amber: engine values, navigation and warnings wait for a restart), 1b «Обновлено до …
  * · Что нового» after an update (blue, page.js newsPhrase(), page_news.js, 0.34: only where the page can be pressed,
  * never over a demo playing: the drive's, BMW's warnings' or the cameras' show), 2 a task (amber, a
  * press opens the view for it; "· 2 more" when there are more), 3 a demo, the drive or BMW's warnings (a press stops
@@ -20,8 +21,9 @@
  * map in the theme (amber), 5b (0.34) the HUD map lost during a route while the HUD stepped aside for it (amber),
  * 6 all well (green), or BMW's own on both (grey).
  *
- * checks.json: { onMigrated, mirrorDone, mirrorAskedAt, mirrorNoRemind, probeDone, probeNoRemind, positionSeen,
- * f40Asked, f40EngineAsked, track6Migrated, calPrev }. /run is emptied at every start of the head unit, so what was done is kept here.
+ * checks.json: { onMigrated, f40Asked, f40EngineAsked, track6Migrated, calPrev, news state of page_news.js, dev (0.36,
+ * page_dev.js: { v, at } while the developer mode is on) }; the keys of the tasks that went (mirrorDone, probeDone,
+ * positionSeen, ...) stay in an old file, unread. /run is emptied at every start of the head unit, so what was done is kept here.
  * The one-time migration (ui_spec 3.8): an engine whose theme was "Off" with byMode off gets on = false and its
  * theme back to the default (track / daily), so the on / off switch says what the driver chose.
  * Plain Node 8 (the car's 8.16.2).
@@ -45,9 +47,7 @@ class PageStatus {
         const dir = page.ctx && page.ctx.dataDir;
         this.file = dir ? path.join(dir, 'panel', 'checks.json') : null;
         this.data = {};
-        this.mirrorFirst = null;
         this.sockAt = 0; this.sockThere = true;
-        this.sizeAt = 0; this.sizeReset = null;
         this.waitSince = {};
     }
 
@@ -124,36 +124,7 @@ class PageStatus {
         this.save();
     }
 
-    /* ---------------- the CarPlay mirror helper (block A, T1) ---------------- */
-    mirror() {
-        let mp = null;
-        try { mp = require('./mirror_probe'); } catch (e) { return { s: null, err: 'missing', busy: false, finished: false }; }
-        const r = mp.read(), s = r.s;
-        const g = s && s.grab;
-        const finished = !!(g && g.state === 'done' && Array.isArray(g.stream) && g.stream.length);
-        // a test finished before the page first looked counts too (/run empties at every start, so it is recent)
-        if (this.mirrorFirst === null && (s || r.err)) {
-            this.mirrorFirst = finished;
-            if (finished && !this.data.mirrorDone) this.mark('mirrorDone');
-        }
-        // asked from the page: done once the helper has been busy with it and has finished (not an older result)
-        if (this.data.mirrorAskedAt && s && s.busy) this.sawBusy = true;
-        if (finished && !s.busy && this.sawBusy && !this.data.mirrorDone) this.mark('mirrorDone');
-        return { s, err: r.err, busy: !!(s && s.busy), finished };
-    }
-
-    /* ---------------- the tasks ---------------- */
-    _hudReset(h) {
-        if (h.sizeMemo) return h.sizeMemo.reset || null;
-        const now = Date.now();
-        if (now - this.sizeAt > 5000) {
-            this.sizeAt = now;
-            this.sizeReset = null;
-            const dir = h.ctx && h.ctx.dataDir;
-            if (dir) { try { const m = JSON.parse(fs.readFileSync(path.join(dir, 'hud_size.json'), 'utf8')); this.sizeReset = m && typeof m.reset === 'string' ? m.reset : null; } catch (e) { /* none */ } }
-        }
-        return this.sizeReset;
-    }
+    /* ---------------- the task ---------------- */
     /**
      * The F40 question (T4): an F-series HUD (480x240) while something is still at the X3 M40i's defaults (the 65 L
      * tank, no badge, the B58's 500 Nm / 285 kW, the 7,000 rpm cut-off). Asked once (f40Asked). Before 0.27.0 the
@@ -169,24 +140,10 @@ class PageStatus {
         return engineX3 || p.sget('tankLitres') === F40_X3.tankLitres || p.get(c, 'badge') === 'none' || p.sget('redline') === F40_X3.redline;
     }
     tasks() {
-        const p = this.p, c = p.E.cluster, h = p.E.hud, out = [];
-        if (c && c.hud && !this.data.mirrorDone && !this.data.mirrorNoRemind) {
-            const m = this.mirror();
-            if (m.s && !m.finished) out.push({ id: 'T1', text: L('One check needed: the CarPlay map, 3 minutes parked'), run: () => p.open({ v: 'checks' }) });
-        }
-        if (h && h.hud && h.hud.client && h.hud.client.hudProbes === true && !this.data.probeDone && !this.data.probeNoRemind && !(p.probe && p.probe.dead)) {
-            out.push({ id: 'T2', text: L('A HUD experiment is waiting: parked only, lever in P'), run: () => p.open({ v: 'checks' }) });
-        }
-        if (h && h.hud) {
-            const reset = this._hudReset(h.hud), seen = this.data.positionSeen;
-            if (reset && !(typeof seen === 'string' && seen >= reset)) {
-                out.push({ id: 'T3', text: L('Check where the HUD is on the windscreen: it was put back in the centre'), run: () => p.open({ v: 'position' }) });
-            }
-        }
+        const out = [];
         if (this.f40()) out.push({ id: 'T4', text: L('Is this a BMW M135i (F40)? Set the tank, badge, engine and cut-off'), run: () => this.askF40() });
         return out;
     }
-    pending() { return this.tasks().filter((t) => t.id === 'T1' || t.id === 'T2').length; }
 
     /**
      * The F40 M135i's numbers (ADAC: 225 kW at 5,000 rpm, 450 Nm from 1,750 rpm, a 50 L tank; the B48 engine). The
@@ -229,6 +186,12 @@ class PageStatus {
         }
         return this.sockThere;
     }
+    /** Light or VSM hung now (sig_probe.js newState; no probe: no). */
+    _hung() {
+        const sig = this.p.sig;
+        if (!sig || typeof sig.newState !== 'function') return false;
+        try { const ns = sig.newState() || {}; return ns.Light === 'hung' || ns.VSM === 'hung'; } catch (e) { return false; }
+    }
     _waited(key, on) {
         if (!on) { delete this.waitSince[key]; return false; }
         if (!this.waitSince[key]) this.waitSince[key] = Date.now();
@@ -244,9 +207,12 @@ class PageStatus {
             return { tone: 'fault', text: L('Cluster renderer not found: install it from the Store and restart iDrive') };
         }
         const failed = p.order.map((id) => p.E[id]).filter((e) => !e.hud);
-        if (failed.length) return { tone: 'fault', text: isHud(failed[0]) ? L('HUD did not start: details in More › Checks') : L('Cluster did not start: details in More › Checks') };
+        if (failed.length) return { tone: 'fault', text: isHud(failed[0]) ? L('HUD did not start: details in More › About') : L('Cluster did not start: details in More › About') };
         const bad = live.find((e) => e.hud.problem || (e.hud.client && !e.hud.client.ready && e.hud.client.quarantined));
-        if (bad) return { tone: 'fault', text: isHud(bad) ? L('Error on the HUD: details in More › Checks') : L('Error on the cluster: details in More › Checks') };
+        if (bad) return { tone: 'fault', text: isHud(bad) ? L('Error on the HUD: details in More › About') : L('Error on the cluster: details in More › About') };
+        // 1a. Light or VSM hung (the signal probe's lazy group, sig_probe.js newState): the native queue they hold makes
+        //     engine values, navigation and warnings wait until iDrive restarts
+        if (this._hung()) return { tone: 'fault', text: L('Part of the car\'s data is stuck: it comes back after an iDrive restart') };
         // 1b. «Что нового» after an update (page_news.js): only where the page can be pressed, never over a demo playing
         //     (the drive's, BMW's warnings', the cameras' «Показать на приборке»: the same set as the header's DEMO chip)
         const demoNow = live.some((e) => (e.hud.demoPlaying && e.hud.demoPlaying()) || (e.hud.alertsDemoPlaying && e.hud.alertsDemoPlaying()) || (e.hud.camsDemoPlaying && e.hud.camsDemoPlaying()));

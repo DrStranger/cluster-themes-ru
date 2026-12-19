@@ -16,10 +16,11 @@
  * update the line of state reads «Обновлено до … · Что нового» (page_news.js, loaded with care, 0.34: after a fault,
  * before the tasks, never over a demo; the controller's first place) until the notes are opened or five visits went by;
  * More's header has «Что нового ›» (the controller's last place there). More's
- * tiles open the sub-pages (page_views.js), the Recorder (page_recorder.js, loaded with care) and Checks
- * (page_checks.js); the last one opens the kit's own settings list.
+ * tiles open the sub-pages (page_views.js), the Recorder (page_recorder.js, loaded with care), «Сервер»
+ * (page_server.js, 0.36) and «О приложении» (page_about.js, 0.36: what runs, the kit's own settings list, the door to
+ * the developer mode of page_dev.js and its view «Разработчик»; each loaded with care).
  *
- * Views are a stack here: main > gallery | More > sub-page > (gallery | badge | calibration | details); a list of
+ * Views are a stack here: main > gallery | More > sub-page > (gallery | badge | about > dev); a list of
  * choices (picker) or a question (confirm) goes over any view. "‹ Back" is each view's first place (the HMI's own
  * back arrow always closes the app); the controller pushed left with nothing left of it closes the top layer
  * (ctx.onBack), and on the main screen leaves the app as BMW's screens do. A long list (time zone, tank) is a sheet of
@@ -32,41 +33,60 @@
  *
  * Every text is drawn literal:true in the page's own words (page_text.js L(), English keys; the kit's t() would turn
  * the theme "Redline" into a Russian word). this.cuts counts the texts cut to fit in the last frame (tools/page_check.js).
- * Theme pictures: previews.js. Plain Node 8 (the car's 8.16.2).
+ * Theme pictures: previews.js. The look (the palette, the text sizes, the rows, the card, ‹ ›, ✓, More's icons): page_style.js.
+ * Plain Node 8 (the car's 8.16.2).
  */
 const G = require('./kit/gauges');
 const themes = require('./kit/themes');
 const previews = require('./previews');
 const PT = require('./page_text');
 const views = require('./page_views');
-const checks = require('./page_checks');
 const PageStatus = require('./page_status');
 const { pickSheet } = require('./pick_sheet');
+const S = require('./page_style');
 
 const L = PT.L;
 const W = 1600, H = 520;
 const A = G.withAlpha;
-const C = {
-    bg: '#05070a', glow: '#0d1a2e', text: '#eef2f8', dim: '#8a96a8', label: '#7d899c', line: '#ffffff14',
-    blue: '#2b7fff', blueHi: '#5aa2ff', blueDeep: '#1c69d4', live: '#7fd3a0', off: '#c3cad6', amber: '#f0a830',
-    green: '#3ddc84', red: '#ff5a4e',
-};
-const SZ = { phrase: 28, tail: 22, head: 26, name: 28, row: 24, value: 24, note: 22, label: 20, tag: 20, dev: 18 };
-const X0 = 16, X1 = 1584;
-const BODY = 292;                      // a sub-page's body: x 292..1584 (left of it: Back, the title and a hint)
+const C = S.C, SZ = S.SZ, ROW = S.ROW;  // the look and its small pieces: page_style.js
+const glass = S.card, chevron = S.chevron, check = S.check, icon = S.icon;
+const X1 = S.X1;
+const BODY = S.X;                      // a sub-page's body: x 292..1584 (left of it: Back, the title and a hint)
 // the drive modes: the setting, the name as on the console, the car's name for it (hud.js driveMode / drivePhev)
 const MODES = [['inComfort', 'COMFORT', 'comfort'], ['inSport', 'SPORT', 'sport'], ['inEco', 'ECO PRO', 'eco']];
+// 0.36.0: SPORT INDIVIDUAL's cell (the cluster's c_inSportInd), after SPORT, once the car has said it or it has its own theme;
+// its app.json options are only "same" (each option costs a string in 33 RHMI locale files): the themes are SPORT's (looks)
+const SPORT_IND = ['inSportInd', 'SPORT INDIVIDUAL', 'sport'];
+// the cells whose "same" is another mode's theme (offered first in the gallery), and its words
+const SAME_KEYS = { inHybrid: 'Same as the drive mode', inElectric: 'Same as the drive mode', inSportInd: 'Same as SPORT' };
 const PHEV_MODES = [['inHybrid', 'HYBRID', 'hybrid'], ['inElectric', 'ELECTRIC', 'electric']];
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
 const PHEV_KEY = { hybrid: 'inHybrid', electric: 'inElectric' };
-const CALS = ['grid', 'mapcal', 'wincal'];      // the calibration pictures (More > Checks > Calibration)
-const MODE_NAME = { inComfort: 'COMFORT', inSport: 'SPORT', inEco: 'ECO PRO', inHybrid: 'HYBRID', inElectric: 'ELECTRIC' };
+const CALS = ['grid', 'mapcal', 'wincal'];      // the calibration pictures (About > Developer > Calibration)
+// 0.36.0: their names (no longer app.json options: not in the kit's list or BMW's, only the developer's «Калибровка»)
+const CAL_NAMES = { grid: 'Calibration grid', mapcal: 'Map calibration', wincal: 'Window calibration' };
+const MODE_NAME = { inComfort: 'COMFORT', inSport: 'SPORT', inSportInd: 'SPORT INDIVIDUAL', inEco: 'ECO PRO', inHybrid: 'HYBRID', inElectric: 'ELECTRIC' };
 const TONE = { fault: C.amber, news: C.blueHi, task: C.amber, demo: C.blueHi, wait: C.blueHi, map: C.amber, ok: C.green, off: C.dim };
 
-// the kit's own chrome (header, bar, Settings sheet) in BMW blue, to match the page
-Object.assign(themes.THEMES.m_tricolour, { sel: C.blue, selText: '#ffffff', accent2: C.blueHi, bg: C.bg });
+// the kit's own chrome (header, bar, Settings sheet) in BMW blue, to match the page (page_style.js KIT_THEME)
+Object.assign(themes.THEMES.m_tricolour, S.KIT_THEME);
 
-const VIEWS = Object.assign({}, views.VIEWS, checks.VIEWS);
+const VIEWS = Object.assign({}, views.VIEWS);
+
+/**
+ * 0.36: «О приложении» (page_about.js), the developer mode (page_dev.js) and «Сервер» (page_server.js), loaded here
+ * with care as the map's are: their VIEWS merged; null when one did not load (its tile then says so, the page goes on).
+ */
+function extraPage(name, log) {
+    try {
+        const m = require('./' + name);
+        if (m && m.VIEWS) Object.keys(m.VIEWS).forEach((k) => { VIEWS[k] = m.VIEWS[k]; });
+        return m || null;
+    } catch (e) {
+        try { log.error('page: ' + name + '.js did not load: ' + (e && e.stack || e)); } catch (x) { /* no log */ }
+        return null;
+    }
+}
 
 /**
  * «Карта» (page_map.js, 0.32): the main screen's map card and the views «Карта» and «Карта › Ещё», loaded here with care
@@ -142,6 +162,9 @@ class Page {
         this.sig = (opts && opts.sig) || null;
         // Maps on cluster's link (shared/woc_ctl.js, made once by main.js), null when it did not start
         this.woc = (opts && opts.woc) || null;
+        // 0.36: the Store's updater (shared/store_link.js) for «Карта › Ещё»'s update of Maps on cluster, null: none (main.js
+        // sets page.updater before start(); a test's world gives it as opts.updater)
+        this.updater = (opts && opts.updater) || null;
         // the speed cameras' display (shared/cams_show.js, 0.33.0; main.js sets page.cams before start()), null: none
         this.cams = (opts && opts.cams) || null;
         this.recPage = recorderPage(ctx.log);
@@ -150,6 +173,9 @@ class Page {
         // «Что нового»: its state read here, before PageStatus.start() writes checks.json (an earlier page's checks.json
         // is how an update from before the notes is told from a new install)
         this.newsPage = newsPage(ctx.log);
+        this.devPage = extraPage('page_dev', ctx.log);
+        this.aboutPage = extraPage('page_about', ctx.log);
+        this.serverPage = extraPage('page_server', ctx.log);
         this.news = null;
         if (this.newsPage) { try { this.news = this.newsPage.load(ctx); } catch (e) { ctx.log.warn('page: news: ' + e); } }
         this.seen = true;                // the screen is seen (ctx.ui.onVisible 'MAIN'): «Карта» holds its sockets only then
@@ -171,8 +197,6 @@ class Page {
         this.gpu = false;                // the last frame was drawn where the kit runs the screen
         this.cuts = 0; this.cutList = [];
         this.status = new PageStatus(this);
-        this.probe = null;               // hud_probe.js, made by Checks when first opened
-        this.mirrorMsg = null;           // block A's answer: { key, arg, at }
     }
 
     start() {
@@ -201,12 +225,11 @@ class Page {
             try { this.woc.listen(() => this.kick()); } catch (e) { ctx.log.warn('page: map link: ' + e); }
         }
         if (ctx.ui && typeof ctx.ui.isVisible === 'function') { try { this.seen = ctx.ui.isVisible('MAIN') !== false; } catch (e) { this.seen = true; } }
-        // the screen closed (the app left, another screen over it): a HUD probe step never runs on unseen
-        // (and the view on top hears it: the recorder's polls the server faster only while its view is seen)
+        // the screen closed (the app left, another screen over it): the view on top hears it (the recorder's polls the
+        // server faster only while its view is seen)
         if (ctx.ui && ctx.ui.onVisible) ctx.ui.onVisible((name, v) => {
             if (name !== 'MAIN') return;
             this.seen = !!v;
-            if (!v && this.probe) this.probe.stop();
             if (!v) this._news('hidden');
             const top = this.top(), def = VIEWS[top.v];
             if (def && def.shown) { try { def.shown(this, top, !!v); } catch (e) { this.ctx.log.warn('page shown ' + top.v + ': ' + e); } }
@@ -314,25 +337,44 @@ class Page {
         return o ? o[1] : String(v);
     }
     /** A layout's name where page_text.js has none (calibrations, the data folder's own): app.json's label in the page's words. */
-    layoutLabel(e, v) { const s = this.item(e, 'hudLayout'), o = s && (s.options || []).find((x) => x[0] === v); return o ? L(o[1]) : String(v); }
+    layoutLabel(e, v) { const s = this.item(e, 'hudLayout'), o = s && (s.options || []).find((x) => x[0] === v); return o ? L(o[1]) : CAL_NAMES[v] ? L(CAL_NAMES[v]) : String(v); }
     themeName(e, v) {
         const known = v === 'off' || v === 'same' || (PT.NAMES && PT.NAMES[e.id === 'hud' ? 'hud' : 'cluster'][v]);
         return known ? PT.themeName(e.id, v) : PT.themeName(e.id, v, this.layoutLabel(e, v));
     }
 
-    /** The drive mode cells: COMFORT, SPORT, ECO PRO, and HYBRID / ELECTRIC on a plug-in hybrid (the cluster's). */
+    /** The drive mode cells: COMFORT, SPORT, ECO PRO, and HYBRID / ELECTRIC on a plug-in hybrid (the cluster's); 0.36.0:
+     *  SPORT INDIVIDUAL after SPORT once the car has said it (hud.js sportIndSeen, or sportIndKept: at an earlier start,
+     *  kept on the flash) or it has a theme of its own. */
     modes(e) {
         const h = e.hud;
         const phev = this.item(e, 'inHybrid') && ((h && h.phevSeen) || this.get(e, 'inHybrid') !== 'same' || this.get(e, 'inElectric') !== 'same');
-        return phev ? MODES.concat(PHEV_MODES) : MODES;
+        const list = this.sportIndCell(e) ? [MODES[0], MODES[1], SPORT_IND, MODES[2]] : MODES;
+        return phev ? list.concat(PHEV_MODES) : list;
     }
-    /** The key of the mode the car is in: HYBRID / ELECTRIC when that has its own theme, else the drive mode's. */
+    /** 0.36.0: «Темы по режимам» has a SPORT INDIVIDUAL cell (the display has the setting; see modes()). */
+    sportIndCell(e) {
+        const h = e.hud;
+        return !!this.item(e, SPORT_IND[0]) && ((h && (h.sportIndSeen === true || h.sportIndKept === true)) || this.get(e, SPORT_IND[0]) !== 'same');
+    }
+    /** The key of the mode the car is in: HYBRID / ELECTRIC when that has its own theme, then (0.36.0) SPORT INDIVIDUAL
+     *  once its cell shows (its own theme, or «Как в SPORT»: the arrows then give it one, SPORT and SPORT+ keep theirs),
+     *  else the drive mode's (as hud.js _chosenName). */
     nowKey(e) {
         const h = e.hud;
         if (!h) return null;
         const pk = PHEV_KEY[h.drivePhev];
-        return pk && this.item(e, pk) && this.get(e, pk) !== 'same' ? pk : MODE_KEY[h.driveMode] || null;
+        if (pk && this.item(e, pk) && this.get(e, pk) !== 'same') return pk;
+        if (h.driveMode === 'sport' && h.driveVariant === 'individual' && this.sportIndCell(e)) return SPORT_IND[0];
+        return MODE_KEY[h.driveMode] || null;
     }
+    /** A mode's theme as it shows: SPORT INDIVIDUAL's «Как в SPORT» is SPORT's (0.36.0), else the setting as it is. */
+    themeOf(e, key) {
+        const v = this.get(e, key);
+        return key === SPORT_IND[0] && v === 'same' ? this.get(e, 'inSport') : v;
+    }
+    /** 0.36.0: the words for a cell's "same" (SPORT INDIVIDUAL: SPORT's theme; HYBRID / ELECTRIC: the drive mode's). */
+    sameLabel(key) { return L(SAME_KEYS[key] || 'Same as the drive mode'); }
     /** The key the arrows and the gallery set: the mode's own while the theme changes with the drive mode. */
     lookKey(e) {
         const k = this.nowKey(e);
@@ -340,8 +382,9 @@ class Page {
     }
     /** The themes the arrows go round and the gallery shows (no Off, no calibrations). */
     looks(e) { return ((this.item(e, 'inSport') || {}).options || []).map((o) => o[0]).filter((v) => v !== 'off'); }
-    /** The theme picked for now (the card): the mode's own while byMode, else the plain one. */
-    chosen(e) { return this.get(e, this.lookKey(e)); }
+    /** The theme picked for now (the card): the mode's own while byMode, else the plain one (SPORT INDIVIDUAL's «Как в
+     *  SPORT»: SPORT's). */
+    chosen(e) { return this.themeOf(e, this.lookKey(e)); }
     /** The modes have different themes (the card says which mode its theme is for). */
     byModeDiffers(e) {
         if (this.get(e, 'byMode') !== true) return false;
@@ -378,7 +421,7 @@ class Page {
     }
     /**
      * A display leaves its calibration on the page another way than "Remove calibration" (the arrows, the gallery, the
-     * switch, "Change the theme with the drive mode"): the theme keys it had before (page_checks.js calOn kept them in
+     * switch, "Change the theme with the drive mode"): the theme keys it had before (page_dev.js calOn kept them in
      * checks.json) come back, so the drive-mode switch is on again if it was; and they are forgotten, so a later
      * "Remove calibration" never takes back what was chosen since. True: it was in one, and its keys are back.
      */
@@ -409,7 +452,7 @@ class Page {
     /** The arrows: the next or the previous theme, round (from a calibration kept on the page: the theme from before it). */
     step(e, d) {
         if (this.uncal(e)) { if (this.get(e, 'on') === false) this.set(e, 'on', true); return; }
-        const looks = this.looks(e), key = this.lookKey(e), cur = this.get(e, key);
+        const looks = this.looks(e), key = this.lookKey(e), cur = this.themeOf(e, key);
         if (!looks.length) return;
         let i = looks.indexOf(cur);
         i = i < 0 ? (d > 0 ? 0 : looks.length - 1) : (i + d + looks.length) % looks.length;
@@ -438,7 +481,6 @@ class Page {
         const bottom = G.pageBottom(cv);
         this.cuts = 0; this.cutList = [];
         cv.clear(C.bg);
-        cv.gradientRect(0, 0, W, bottom + 8, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
         // the header: the app's name, no tabs; an amber chip while demo data shows or a demo plays (the drive, or BMW's
         // warnings: alerts_demo.js, on the car's own data)
         const dd = this.live.map((e) => e.hud.car && e.hud.car.data && e.hud.car.data()).filter(Boolean);
@@ -517,7 +559,7 @@ class Page {
         this.tx(cv, isHud ? L('HUD') : L('CLUSTER'), x + 24, y + 42, SZ.head, '#ffffff', { font: 'bold', maxW: w - 220, spacing: 1 });
         if (!hud) {
             this.tx(cv, isHud ? L('HUD did not start') : L('Cluster did not start'), x + w / 2, y + 160, SZ.name, C.amber, { font: 'bold', align: 'center', maxW: w - 40 });
-            this.tx(cv, L('Details: More › Checks'), x + w / 2, y + 196, SZ.note, C.dim, { align: 'center', maxW: w - 40 });
+            this.tx(cv, L('Details: More › About'), x + w / 2, y + 196, SZ.note, C.dim, { align: 'center', maxW: w - 40 });
             return;
         }
         const on = this.get(e, 'on') !== false;
@@ -552,7 +594,8 @@ class Page {
         else {
             name = this.themeName(e, v);
             line = PT.themeTag(e.id, v);
-            if (mode && this.byModeDiffers(e)) line = (line ? line + ' ' : '') + L('· for {0} mode', mode);
+            // 0.36.0: SPORT INDIVIDUAL always (the arrows change its theme alone, not SPORT's)
+            if (mode && (this.byModeDiffers(e) || key === SPORT_IND[0])) line = (line ? line + ' ' : '') + L('· for {0} mode', mode);
         }
         if (hud.screen && hud.screen.yielded) {
             line = isHud ? L('The cluster has the screen: press an arrow or the picture to take it back') : L('The HUD has the screen: press an arrow or the picture to take it back');
@@ -568,27 +611,25 @@ class Page {
         if (line) this.tx(cv, line, nx, y + 312, SZ.note, col, { align: al, maxW: nw });
         if (wide) {
             const dead = wide, dh = dead.id === 'hud';
-            this.tx(cv, (dh ? L('HUD did not start') : L('Cluster did not start')) + ' · ' + L('Details: More › Checks'), x + w - 24, y + 312, SZ.note, C.amber, { align: 'right', maxW: w / 2 - 40 });
+            this.tx(cv, (dh ? L('HUD did not start') : L('Cluster did not start')) + ' · ' + L('Details: More › About'), x + w - 24, y + 312, SZ.note, C.amber, { align: 'right', maxW: w / 2 - 40 });
         }
     }
 
-    /** «Карта» (page_map.js card: its line, a tap opens the view); without page_map.js, 0.31's row with its switch. */
+    /** «Карта» (page_map.js card: its line, a tap opens the view); without page_map.js, what the map does now. */
     mapCard(cv, x, y, w, h) {
         if (this.mapPage) {
             try { this.mapPage.card(this, cv, x, y, w, h); return; } catch (e) { this.ctx.log.warn('page: map card: ' + e); }
         }
         this.mapButton(cv, x, y, w, h);
     }
-    /** The map in the theme: the switch (c_mapInTheme) and what the map does now (0.31; kept for a page_map.js that did not load). */
+    /** What the map does now, for a page_map.js that did not load (0.36: no switch here, «Карта в теме» is «Карта»'s alone). */
     mapButton(cv, x, y, w, h) {
         const e = this.E.cluster, on = this.get(e, 'mapInTheme') === true;
         glass(cv, x, y, w, h, false);
-        this.tx(cv, L('Map in the theme'), x + 24, y + 34, SZ.head, '#ffffff', { font: 'bold', maxW: w - 160 });
+        this.tx(cv, L('Map'), x + 24, y + 34, SZ.head, '#ffffff', { font: 'bold', maxW: w - 48 });
         const m = this.mapInfo();
         const col = !m.ok ? C.amber : m.up ? C.live : C.dim;
-        this.tx(cv, on ? m.text : PT.wazeText('off'), x + 24, y + 64, SZ.note, on ? col : C.dim, { maxW: w - 160 });
-        switchSmall(cv, x + w - 24 - 96, y + (h - 48) / 2, 96, 48, on);
-        cv.target(x, y, w, h, () => this.set(e, 'mapInTheme', !on), 'map', 16);
+        this.tx(cv, on ? m.text : PT.wazeText('off'), x + 24, y + 64, SZ.note, on ? col : C.dim, { maxW: w - 48 });
     }
 
     /** «Камеры» (page_cams.js card: its line, a tap opens the view); a card that throws says so. */
@@ -601,19 +642,19 @@ class Page {
         }
     }
 
-    /** More: the one door to everything else; an amber dot while Checks has something waiting. */
+    /** More: the one door to everything else (0.36: no dot, nothing waits there). */
     moreButton(cv, x, y, w, h) {
-        cv.card(x, y, w, h, 16, [[0, A(C.blue, 0.95)], [1, A(C.blueDeep, 0.95)]]);
+        cv.roundRect(x, y, w, h, 16, C.blue);
         this.tx(cv, L('More'), x + 28, y + h / 2 + 10, SZ.name, '#ffffff', { font: 'bold', maxW: w - 120 });
         chevron(cv, x + w - 34, y + h / 2, '#ffffff', 11);
-        if (this.status.pending()) { cv.circle(x + w - 70, y + h / 2, 9, C.amber); }
         cv.target(x, y, w, h, () => this.open({ v: 'more' }), 'more', 16);
     }
 
     /**
      * A theme's picture, letterboxed in its own aspect (black when there is none: BMW's own, or a build without
      * previews). On a HUD of another size than the design one (an F-series 480x240): its picture for that size first
-     * (<name>@WxH), else the design one, and a "fitted" tag on a layout with no version of its own for this size.
+     * (<name>@WxH), else the design one, and (0.36: in the developer mode only) a "fitted" tag on a layout with no
+     * version of its own for this size.
      * dim: drawn at that opacity (a display turned off).
      */
     picture(cv, e, name, size, x, y, w, h, dim) {
@@ -632,7 +673,7 @@ class Page {
         } else this.tx(cv, this.themeName(e, name), x + w / 2, y + h / 2 + 8, SZ.row, C.dim, { align: 'center', maxW: w - 16 });
         // a display turned off: its picture at about a third
         if (dim) cv.roundRect(x, y, w, h, 10, A('#000000', 1 - dim));
-        if (other && hud.layouts && hud.layouts.sizedFile && !hud.layouts.sizedFile(name, sz)) {
+        if (other && this.devOn() && hud.layouts && hud.layouts.sizedFile && !hud.layouts.sizedFile(name, sz)) {
             const t = L('fitted'), tw = cv.textWidth(t, SZ.tag, { font: 'bold', literal: true }) + 20;
             cv.roundRect(x + w - tw - 6, y + 6, tw, 28, 14, '#000000c0');
             this.tx(cv, t, x + w - tw / 2 - 6, y + 27, SZ.tag, C.dim, { align: 'center', font: 'bold' });
@@ -646,18 +687,18 @@ class Page {
         if (!e || !e.hud) { this.stack.pop(); return; }
         this.backBtn(cv, 16, 50, 200, 52);
         // "for SPORT mode" from Themes by mode, or from the main screen while the modes have themes of their own
-        const isHud = e.id === 'hud', mode = v.key !== 'hudLayout' && (v.from === 'modes' || this.byModeDiffers(e)) ? this.modeName(v.key) : '';
+        const isHud = e.id === 'hud', mode = v.key !== 'hudLayout' && (v.from === 'modes' || this.byModeDiffers(e) || v.key === SPORT_IND[0]) ? this.modeName(v.key) : '';
         const title = isHud ? (mode ? L('HUD LAYOUT: FOR {0} MODE', mode) : L('HUD LAYOUT')) : (mode ? L('CLUSTER THEME: FOR {0} MODE', mode) : L('CLUSTER THEME'));
         this.tx(cv, title, 240, 86, SZ.head, '#ffffff', { font: 'bold', maxW: X1 - 240, spacing: 1 });
         let list = this.looks(e);
-        if (v.from === 'modes') list = (v.key === 'inHybrid' || v.key === 'inElectric' ? ['same', 'off'] : ['off']).concat(list);
-        const cur = this.get(e, v.key), x0 = 16 + (1568 - (5 * 316 - 16)) / 2;
+        if (v.from === 'modes') list = (SAME_KEYS[v.key] ? ['same', 'off'] : ['off']).concat(list);
+        // from the main screen (no «Как в SPORT» there): SPORT INDIVIDUAL's «Как в SPORT» marks SPORT's theme (0.36.0)
+        const cur = v.from === 'modes' ? this.get(e, v.key) : this.themeOf(e, v.key), x0 = 16 + (1568 - (5 * 316 - 16)) / 2;
         list.slice(0, 15).forEach((name, i) => {
             const x = x0 + (i % 5) * 316, y = 110 + Math.floor(i / 5) * 138, cw = 300, ch = 128, sel = name === cur;
             glass(cv, x, y, cw, ch, sel);
-            if (sel) cv.strokeRoundRect(x, y, cw, ch, 16, 3, C.blue);
             this.picture(cv, e, name, 'small', x + (cw - 224) / 2, y + 8, 224, 84);
-            const label = name === 'off' ? L('Stock BMW') : name === 'same' ? L('Same as the drive mode') : this.themeName(e, name);
+            const label = name === 'off' ? L('Stock BMW') : name === 'same' ? this.sameLabel(v.key) : this.themeName(e, name);
             this.tx(cv, label, x + cw / 2, y + 120, 22, sel ? '#ffffff' : C.text, { align: 'center', font: 'bold', maxW: cw - (sel ? 56 : 20) });
             if (sel) check(cv, x + cw - 22, y + 110, C.blueHi);
             cv.target(x, y, cw, ch, () => {
@@ -672,7 +713,7 @@ class Page {
     moreView(cv, v, bottom) {
         this.backBtn(cv, 16, 50, 200, 52);
         this.tx(cv, L('More'), 240, 90, 32, '#ffffff', { font: 'bold', maxW: 800 });
-        const tiles = views.tiles(this).concat(this.recTiles(), checks.tiles(this));
+        const tiles = views.tiles(this).concat(this.recTiles(), this.moreTiles());
         tiles.forEach((t, i) => {
             const x = 16 + (i % 4) * 396, y = [110, 244, 378][Math.floor(i / 4)] || 378, w = 380, h = 120;
             glass(cv, x, y, w, h, false);
@@ -692,6 +733,34 @@ class Page {
             try { return this.recPage.tiles(this); } catch (e) { this.ctx.log.warn('page: recorder tile: ' + e); }
         }
         return [{ id: 'rec', icon: 'rec', title: L('Recorder'), value: L('did not start'), warn: true, run: () => this.kick() }];
+    }
+
+    /** The developer mode is on (page_dev.js devOn): the developer's rows show. */
+    devOn() {
+        if (!this.devPage || typeof this.devPage.devOn !== 'function') return false;
+        try { return this.devPage.devOn(this) === true; } catch (e) { return false; }
+    }
+    /**
+     * More's tiles 11 and 12 (0.36): «Сервер» (page_server.js: its line, amber by tileWarn, and its view; when it opens
+     * none, the recorder's view) and «О приложении» (page_about.js). A file that did not load: its tile says so.
+     */
+    moreTiles() {
+        const sv = this.serverPage, ab = this.aboutPage;
+        let val = '', warn = !sv;
+        if (sv) { try { val = sv.tileValue(this) || ''; warn = typeof sv.tileWarn === 'function' && sv.tileWarn(this) === true; } catch (e) { this.ctx.log.warn('page: server tile: ' + e); } }
+        const server = { id: 'server', icon: 'server', title: L('Server'), value: sv ? val || L('the link to your own server') : L('did not start'), warn,
+            run: () => {
+                let done = false;
+                try { done = !!(sv && sv.open(this)); } catch (e) { this.ctx.log.warn('page: server open: ' + e); }
+                if (!done) this.open({ v: 'rec' });
+            } };
+        const about = { id: 'about', icon: 'about', title: L('About'), value: ab ? L('versions, the log, all settings') : L('did not start'), warn: !ab,
+            run: () => {
+                let done = false;
+                try { done = !!(ab && ab.open(this)); } catch (e) { this.ctx.log.warn('page: about open: ' + e); }
+                if (!done && this.ctx.openSettings) this.ctx.openSettings();
+            } };
+        return [server, about];
     }
 
     /** A sub-page's left column: "‹ Back", the title, a hint in grey. */
@@ -764,8 +833,8 @@ class Page {
     }
     /** A row with a switch; the whole row is the place. */
     toggleRow(cv, x, y, w, text, on, run, key, h) {
-        h = h || 64;
-        glass(cv, x, y, w, h, false);
+        h = h || ROW;
+        S.row(cv, x, y, w, h);
         this.tx(cv, text, x + 20, y + h / 2 + 8, SZ.row, C.text, { maxW: w - 140 });
         switchSmall(cv, x + w - 20 - 84, y + (h - 42) / 2, 84, 42, on);
         cv.target(x, y, w, h, run, key, 14);
@@ -773,24 +842,24 @@ class Page {
     }
     /** A row with its value and a chevron: a list of choices, or another view. */
     pickRow(cv, x, y, w, text, value, run, key, h, o) {
-        h = h || 64; o = o || {};
-        glass(cv, x, y, w, h, false);
+        h = h || ROW; o = o || {};
+        S.row(cv, x, y, w, h);
         const vw = value ? Math.min(w * 0.5, cv.textWidth(String(value), SZ.value, { font: 'bold', literal: true })) : 0;
         this.tx(cv, text, x + 20, y + h / 2 + 8, SZ.row, C.text, { maxW: w - 76 - vw - 16 });
-        if (value) this.tx(cv, value, x + w - 46, y + h / 2 + 8, SZ.value, o.color || C.blueHi, { align: 'right', font: 'bold', maxW: w * 0.5 });
+        if (value) this.tx(cv, value, x + w - 46, y + h / 2 + 8, SZ.value, o.color || C.value, { align: 'right', font: 'bold', maxW: w * 0.5 });
         chevron(cv, x + w - 24, y + h / 2, C.dim, 8);
         if (run) cv.target(x, y, w, h, run, key, 14);
         return y + h + 8;
     }
     /** A row with a value between - and + (64 x 56 each); down / up null: that way is the end. */
     stepRow(cv, x, y, w, text, value, down, up, key, h) {
-        h = h || 64;
-        glass(cv, x, y, w, h, false);
+        h = h || ROW;
+        S.row(cv, x, y, w, h);
         const vw = 150, bx = x + w - 12 - 64, ax = bx - vw - 64, by = y + (h - 56) / 2;
         this.tx(cv, text, x + 20, y + h / 2 + 8, SZ.row, C.text, { maxW: ax - x - 32 });
         stepBtn(cv, ax, by, '-', !!down);
         if (down) cv.target(ax, by, 64, 56, down, 'dn:' + key, 12);
-        this.tx(cv, value, ax + 64 + vw / 2, y + h / 2 + 8, SZ.value, C.blueHi, { align: 'center', font: 'bold', maxW: vw - 8 });
+        this.tx(cv, value, ax + 64 + vw / 2, y + h / 2 + 8, SZ.value, C.value, { align: 'center', font: 'bold', maxW: vw - 8 });
         stepBtn(cv, bx, by, '+', !!up);
         if (up) cv.target(bx, by, 64, 56, up, 'up:' + key, 12);
         return y + h + 8;
@@ -803,9 +872,8 @@ class Page {
         items.forEach((it) => {
             const tw = cv.textWidth(String(it.text), size, { font: 'bold', literal: true });
             const w = Math.max(o.minW || 0, tw + pad), h = 52;
-            cv.roundRect(cx, y, w, h, h / 2, it.on ? C.blue : '#ffffff14');
-            if (!it.on) cv.strokeRoundRect(cx, y, w, h, h / 2, 1, '#ffffff1c');
-            this.tx(cv, it.text, cx + w / 2, y + 33 + (size - 22) / 3, size, it.on ? '#ffffff' : C.off, { align: 'center', font: 'bold', maxW: w - 12 });
+            const col = S.chip(cv, cx, y, w, h, it.on);
+            this.tx(cv, it.text, cx + w / 2, y + 33 + (size - 22) / 3, size, col, { align: 'center', font: 'bold', maxW: w - 12 });
             if (it.run) cv.target(cx, y, w, h, it.run, it.key, h / 2);
             cx += w + (o.gap || 10);
         });
@@ -835,8 +903,7 @@ class Page {
         const p = this.picker, opts = p.options || [];
         cv.fillRect(0, 36, W, bottom + 20, '#000000b8');
         const w = 720, rh = 60, h = 84 + opts.length * rh, x = (W - w) / 2, y = Math.max(44, (bottom + 40 - h) / 2);
-        cv.card(x, y, w, h, 18, [[0, '#18233a'], [1, '#0c111b']]);
-        cv.strokeRoundRect(x, y, w, h, 18, 1, A(C.blueHi, 0.3));
+        S.panel(cv, x, y, w, h);
         this.tx(cv, p.title, x + 28, y + 44, 22, C.label, { font: 'bold', spacing: 1, maxW: w - 56 });
         opts.forEach((o, i) => {
             const ry = y + 62 + i * rh, sel = o[0] === p.value;
@@ -855,8 +922,7 @@ class Page {
         const w = 760, lines = [];
         (q.lines || []).forEach((s) => this.wrap(cv, s, SZ.row, w - 64).forEach((t) => lines.push(t)));
         const h = 100 + lines.length * 32 + 100, x = (W - w) / 2, y = Math.max(44, (bottom + 40 - h) / 2);
-        cv.card(x, y, w, h, 18, [[0, '#18233a'], [1, '#0c111b']]);
-        cv.strokeRoundRect(x, y, w, h, 18, 1, A(C.blueHi, 0.3));
+        S.panel(cv, x, y, w, h);
         this.tx(cv, q.title, x + 32, y + 58, SZ.name, '#ffffff', { font: 'bold', maxW: w - 64 });
         lines.forEach((s, i) => this.tx(cv, s, x + 32, y + 104 + i * 32, SZ.row, C.text, { maxW: w - 64 }));
         const bh = 64, by = y + h - bh - 22;
@@ -868,24 +934,7 @@ class Page {
     }
 }
 
-/* ---------------- small pieces ---------------- */
-function glass(cv, x, y, w, h, sel) {
-    if (sel) {
-        cv.card(x, y, w, h, 16, [[0, A(C.blue, 0.18)], [1, A(C.blueDeep, 0.06)]]);
-        cv.strokeRoundRect(x, y, w, h, 16, 2, C.blue);
-    } else {
-        cv.card(x, y, w, h, 16, [[0, '#ffffff0c'], [1, '#ffffff05']]);
-        cv.strokeRoundRect(x, y, w, h, 16, 1, C.line);
-    }
-}
-/** ‹ or › drawn as two strokes (the atlases have no such glyphs); left: ‹. */
-function chevron(cv, x, y, c, s, left) {
-    s = s || 8;
-    const d = left ? -1 : 1, lw = Math.max(2.5, s / 3);
-    cv.line(x - d * s * 0.5, y - s, x + d * s * 0.5, y, lw, c);
-    cv.line(x + d * s * 0.5, y, x - d * s * 0.5, y + s, lw, c);
-}
-function check(cv, x, y, c) { cv.line(x - 10, y, x - 3, y + 7, 3.5, c); cv.line(x - 3, y + 7, x + 10, y - 8, 3.5, c); }
+/* ---------------- small pieces (the card, ‹ ›, ✓ and More's icons: page_style.js) ---------------- */
 /** The card's arrows: a tall button with a big chevron. */
 function arrowBtn(cv, x, y, w, h, d) {
     cv.roundRect(x, y, w, h, 14, '#ffffff10');
@@ -909,60 +958,6 @@ function stepBtn(cv, x, y, sign, live) {
     const c = live ? C.text : '#ffffff30';
     cv.fillRect(x + 20, y + 26.5, 24, 3, c);
     if (sign === '+') cv.fillRect(x + 30.5, y + 16, 3, 24, c);
-}
-
-/** Line icons for More's tiles, about 30 px, centred on (x, y). */
-function icon(cv, name, x, y, c) {
-    const lw = 2.4;
-    if (name === 'screen') {
-        cv.strokeRoundRect(x - 15, y - 11, 30, 20, 3, lw, c);
-        cv.line(x - 7, y + 14, x + 7, y + 14, lw, c);
-    } else if (name === 'modes') {
-        cv.arc(x, y + 4, 12, 14.4, -100, 100, c);
-        cv.line(x, y + 4, x + 7, y - 6, lw, c);
-        cv.circle(x, y + 4, 2.5, c);
-    } else if (name === 'map') {
-        cv.polyline([[x - 14, y - 9], [x - 5, y - 12], [x + 5, y - 8], [x + 14, y - 11], [x + 14, y + 10], [x + 5, y + 13], [x - 5, y + 9], [x - 14, y + 12], [x - 14, y - 9]], lw, c);
-    } else if (name === 'colour') {
-        cv.arc(x, y, 10.5, 13, 0, 360, c);
-        cv.arc(x, y, 0, 11, 180, 360, c);
-    } else if (name === 'lines') {
-        [-9, 0, 9].forEach((d) => { cv.circle(x - 11, y + d, 2.4, c); cv.line(x - 5, y + d, x + 14, y + d, lw, c); });
-    } else if (name === 'move') {
-        cv.line(x - 14, y, x + 14, y, lw, c); cv.line(x, y - 14, x, y + 14, lw, c);
-        [[0, -14, -4, -10, 4, -10], [0, 14, -4, 10, 4, 10], [-14, 0, -10, -4, -10, 4], [14, 0, 10, -4, 10, 4]].forEach((t) => {
-            cv.line(x + t[0], y + t[1], x + t[2], y + t[3], lw, c); cv.line(x + t[0], y + t[1], x + t[4], y + t[5], lw, c);
-        });
-    } else if (name === 'alert') {
-        cv.polyline([[x, y - 13], [x + 14, y + 11], [x - 14, y + 11], [x, y - 13]], lw, c);
-        cv.line(x, y - 4, x, y + 3, lw, c);
-        cv.circle(x, y + 7, 1.5, c);
-    } else if (name === 'gmeter') {
-        cv.arc(x, y, 12, 14.4, 0, 360, c);
-        cv.line(x - 9, y, x + 9, y, 1.5, c); cv.line(x, y - 9, x, y + 9, 1.5, c);
-        cv.circle(x + 5, y - 4.5, 3.4, c);
-    } else if (name === 'car') {
-        cv.polyline([[x - 15, y + 6], [x - 15, y - 1], [x - 9, y - 3], [x - 5, y - 10], [x + 6, y - 10], [x + 10, y - 3], [x + 15, y - 1], [x + 15, y + 6], [x - 15, y + 6]], lw, c);
-        cv.circle(x - 8, y + 7, 3.4, c); cv.circle(x + 8, y + 7, 3.4, c);
-    } else if (name === 'play') {
-        cv.arc(x, y, 12.5, 14.9, 0, 360, c);
-        cv.quad([[x - 4, y - 7], [x + 7, y], [x + 7, y], [x - 4, y + 7]], c);
-    } else if (name === 'tick') {
-        cv.strokeRoundRect(x - 13, y - 13, 26, 26, 5, lw, c);
-        cv.line(x - 7, y, x - 2, y + 6, lw + 0.6, c); cv.line(x - 2, y + 6, x + 8, y - 6, lw + 0.6, c);
-    } else if (name === 'list') {
-        [-9, 0, 9].forEach((d) => cv.line(x - 14, y + d, x + 14, y + d, lw, c));
-    } else if (name === 'rec') {
-        // the recorder: a filled dot inside a ring
-        cv.arc(x, y, 12.5, 14.9, 0, 360, c);
-        cv.circle(x, y, 7, c);
-    } else if (name === 'cog') {
-        cv.arc(x, y, 7, 9.6, 0, 360, c);
-        for (let i = 0; i < 8; i++) {
-            const a = i * Math.PI / 4;
-            cv.line(x + Math.sin(a) * 9.6, y - Math.cos(a) * 9.6, x + Math.sin(a) * 14, y - Math.cos(a) * 14, 3.2, c);
-        }
-    }
 }
 
 Page.C = C;

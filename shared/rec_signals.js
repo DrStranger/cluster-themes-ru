@@ -32,6 +32,11 @@
  *
  * An update (a fresh bit, a count in meta.upd) is a sample decoded into a value or the car's "no value" marker; a
  * U value going stale or a provider going away empties a cell without being one.
+ * The route's next turn (0.36, turnTick: the recorder's turn source, waze.js turnNow() of the cluster's engine, each
+ * tick): a sample whenever the source hands another object than the last sample's (waze.js makes one at each 1 Hz
+ * poll) or none any more; it sets the 13 turn columns from nav.js routeOf and the 3 sent ones (Maps on cluster
+ * 0.20's own metres as sent) (each an update; empty where it knows nothing). No nav.js: they stay empty. yaw_dps and
+ * indicator (CDS2): rule E, as g_lat; nothing reads them yet.
  * Decoders only read the struct the hub hands every watcher (it is the engines' object too): never written.
  * Logs carry shapes and counts only: the first value of each new field as member names and types (every leaf replaced,
  * strings included, but for coordinatesValid, heightValid, status and the fix bits), never a coordinate or a place name.
@@ -43,6 +48,8 @@ let Car = null;          // kit/runtime/car.js: gearOf, stageOf, selectionOf, co
 try { Car = require('./kit/car'); } catch (e) { Car = null; }
 let sensors = null;      // shared/sensors.js POLL: the theme's pace of each engine-unit value (for its hold time)
 try { sensors = require('./sensors'); } catch (e) { sensors = null; }
+let Nav = null;          // shared/nav.js routeOf: the turn columns (guarded: they stay empty without)
+try { Nav = require('./nav'); } catch (e) { Nav = null; }
 
 const IF = Object.freeze({
     CDS: 'de.bmw.infotainment.vehicle.CDS',
@@ -63,7 +70,7 @@ const IF = Object.freeze({
 /** [iface, instance, fields, pollMs]: watched at once, in this order (the engines watch all of them too). */
 const CORE = Object.freeze([
     [IF.CDS, '1', ['statusEngineSpeed2', 'statusEngineTemperature']],
-    [IF.CDS2, '1', ['statusLongitudinalAccelerationMassCenter', 'statusLateralAccelerationMassCenter']],
+    [IF.CDS2, '1', ['statusLongitudinalAccelerationMassCenter', 'statusLateralAccelerationMassCenter', 'statusYawVelocityVehicle', 'statusIndicate']],
     [IF.V2, '1', ['statusCarSpeed2']],
     [IF.FES, '1', ['statusSwitchDriveDynamicSport2', 'statusActualValueTorque2', 'statusVehicleDynamicEngine', 'statusFESVehicleDynamicSwitchHMI']],
     [IF.VI, '1', ['statusGearboxDrive', 'DataPowerTrain2', 'DataPowerTrain2CRC']],
@@ -113,6 +120,35 @@ Object.keys(UDS).forEach((id) => {
     const pace = Math.max(poll || 0, c.pace || 0, HOOK_PACE[id] || 0) || 5000;
     UDS_STALE[id] = Math.max(U_MIN_STALE_MS, 4 * pace);
 });
+
+// the route's turn columns, in this order (turnTick); routeOf's fields for each
+const TURN_KEYS = Object.freeze(['turn', 'turn_dist', 'turn_m', 'turn_m_exact', 'turn_step_m', 'turn_age_ms', 'turn_exit_deg', 'turn_angle', 'turn_side',
+    'route_state', 'turn_src', 'turn2', 'turn2_gap_m']);
+const TURN_COLS = Object.freeze(TURN_KEYS.map((k) => I[k]));
+// Maps on cluster 0.20's own metres as sent, sampled with the turn whether the gate takes them or not (nav.js WOC_OWN_M)
+const SENT_KEYS = Object.freeze(['turn_m_sent', 'turn_m_sent_exact', 'turn_m_sent_age_ms']);
+const SENT_COLS = Object.freeze(SENT_KEYS.map((k) => I[k]));
+const DIST_FRAC = { '½': '.5', '¼': '.25', '¾': '.75' };
+/** The shown distance as a cell: no spaces, ',' as '.', a fraction as nav.js distOf writes it ('½ mi' -> 0.5mi); null for none. */
+function distCell(s) {
+    if (typeof s !== 'string') return null;
+    const t = s.trim().replace(/^(\d*)([½¼¾])/, (x, n, fr) => (n || '0') + DIST_FRAC[fr]).replace(/\s+/g, '').replace(/,/g, '.');
+    return t || null;
+}
+/** The turn columns' values (TURN_KEYS order) of a status turn w and its routeOf r. */
+function turnVals(w, r) {
+    if (!w) return TURN_KEYS.map(() => null);
+    if (!r) return TURN_KEYS.map((k, j) => (j === 0 ? 'none' : null));
+    const n = r.next;
+    return [r.kind, distCell(r.str), r.m, r.m === null ? null : r.exact ? 1 : 0, r.step, r.age, r.exitDeg, r.angle, r.side, r.state, r.src || null,
+        n ? n.kind : null, n ? n.gap : null];
+}
+
+/** The sent columns' values (SENT_KEYS order): routeOf with the status's own metres (ownM), all null without them. */
+function sentVals(w, wall) {
+    const r = w && typeof Nav.wocOwnM === 'function' && Nav.wocOwnM(w) ? Nav.routeOf(w, wall, { ownM: true }) : null;
+    return r && r.m !== null ? [r.m, r.exact ? 1 : 0, r.age] : SENT_KEYS.map(() => null);
+}
 
 const PRESS_UNITS = { 1: 'BAR', 2: 'KPA', 3: 'PSI' }, TEMP_UNITS = { 1: 'C', 2: 'F' };
 const PRESS_TO_BAR = { BAR: 1, KPA: 0.01, PSI: 1 / 14.5038 };
@@ -177,6 +213,28 @@ function tyreC(raw, st) {
     return f ? (v - 32) * 5 / 9 : v;
 }
 
+/**
+ * CDS2 statusIndicate as the car sends it, not yet decoded (a probe drive will tell its members): a number as it is; an
+ * object's number and boolean members (and those one level in), in their order, booleans 1 / 0, numbers rounded,
+ * joined by ':' (the cell keeps 24 characters); null for nothing of that.
+ */
+function indicatorRaw(v) {
+    if (isNum(v)) return v;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const out = [];
+    const walk = (o, depth) => {
+        const keys = Object.keys(o);
+        for (let i = 0; i < keys.length && i < 32 && out.length < 24; i++) {
+            const x = o[keys[i]];
+            if (typeof x === 'boolean') out.push(x ? 1 : 0);
+            else if (isNum(x)) out.push(Math.round(x));
+            else if (depth < 2 && x && typeof x === 'object' && !Array.isArray(x)) walk(x, depth + 1);
+        }
+    };
+    walk(v, 1);
+    return out.length ? out.join(':') : null;
+}
+
 const DECODE = {};
 const dec = (iface, field, fn) => { DECODE[iface + '|' + field] = fn; };
 dec(IF.V2, 'statusCarSpeed2', (v) => ({ speed_kmh: scaled(member(v, 'speedVehicleCentreOfGravity'), 1 / 64, 0, 65535) }));
@@ -188,6 +246,8 @@ dec(IF.CDS, 'statusEngineTemperature', (v) => ({
 const gOf = (raw) => { const a = scaled(raw, 0.002, -65, 65535); return a === null ? null : a / G; };
 dec(IF.CDS2, 'statusLongitudinalAccelerationMassCenter', (v) => ({ g_long: gOf(member(v, 'longitudinalAccelerationCentreOfGravity')) }));
 dec(IF.CDS2, 'statusLateralAccelerationMassCenter', (v) => ({ g_lat: gOf(member(v, 'lateralAccelerationCentreOfGravity')) }));
+dec(IF.CDS2, 'statusYawVelocityVehicle', (v) => ({ yaw_dps: scaled(member(v, 'yawVelocityVehicle'), 0.005, -163.84, 65535) }));
+dec(IF.CDS2, 'statusIndicate', (v) => ({ indicator: indicatorRaw(v) }));
 dec(IF.FES, 'statusSwitchDriveDynamicSport2', (v, st) => {
     const raw = member(v, 'displayBoostPressure');
     if (!isNum(raw) || raw === 255) return { boost_fes_kpa: null };
@@ -299,7 +359,7 @@ dec(IF.GPS, 'GPSPositionExtendedCAN', (v) => {
 });
 /** The columns each interface fills (a provider that goes away empties them); rec_check holds the decoders to it. */
 const IFACE_COLS = {};
-[[IF.CDS, 'rpm coolant_temp_c oil_temp_c'], [IF.CDS2, 'g_long g_lat'], [IF.V2, 'speed_kmh'],
+[[IF.CDS, 'rpm coolant_temp_c oil_temp_c'], [IF.CDS2, 'g_long g_lat yaw_dps indicator'], [IF.V2, 'speed_kmh'],
     [IF.FES, 'boost_fes_kpa torque_nm power_pct torque_pct drive_mode'], [IF.VI, 'gear lever rev_max_rpm'], [IF.BDS, 'awd_rear_pct'],
     [IF.KOMBI, 'fuel_l range_km odo_km'], [IF.VEH, ''], [IF.MDRIVE, 'program'],
     [IF.TPMS, 'tyre_press_fl_bar tyre_press_fr_bar tyre_press_rl_bar tyre_press_rr_bar tyre_temp_fl_c tyre_temp_fr_c tyre_temp_rl_c tyre_temp_rr_c'],
@@ -404,6 +464,24 @@ class RecSignals {
         this.shaped = {};
         this.handlerCache = {};
         this.kept = {};                            // 'iface|field' (NO_GETTER) -> { v, t, off }: its last notification
+        this.turnLast = null;                      // the turn source's object of the last turn sample (turnTick)
+    }
+
+    /**
+     * The route's next turn, each tick (the recorder's turn source: waze.js turnNow(), w; wall: Date.now(), t: mono): a
+     * sample when w is another object than the last sample's, or null after one: the 13 turn columns from nav.js
+     * routeOf(w, wall), each an update ('none' in turn when the status names no turn; all empty for null), and the 3
+     * sent columns (Maps on cluster 0.20's own metres, their exactness and age; empty without them). -> sampled.
+     */
+    turnTick(w, wall, t) {
+        const x = w && typeof w === 'object' ? w : null;
+        if (x === this.turnLast || !Nav) return false;
+        this.turnLast = x;
+        const v = turnVals(x, x ? Nav.routeOf(x, wall) : null);
+        for (let j = 0; j < TURN_COLS.length; j++) this.set(TURN_COLS[j], v[j], t);
+        const s = sentVals(x, wall);
+        for (let j = 0; j < SENT_COLS.length; j++) this.set(SENT_COLS[j], s[j], t);
+        return true;
     }
 
     /** The core watches, at once (the constructor of TripRecorder, in the engines' pass). */
@@ -651,6 +729,7 @@ class RecSignals {
     /** Everything unknown (after a sleep: nothing held from before it is trusted). */
     clearAll() {
         for (let i = 0; i < N; i++) { this._empty(i); this.at[i] = -Infinity; this.flag[i] = 0; }
+        this.turnLast = null;                      // the next tick samples the turn again
         this.udsOil = null; this.udsOilAt = -Infinity; this.bdsOil = null;
         this.fesValAt = -Infinity; this.geoAt = -Infinity;
     }
@@ -720,5 +799,9 @@ RecSignals.DECODED = Object.freeze(Object.keys(DECODE));
 RecSignals.IFACE_COLS = IFACE_COLS;
 RecSignals.NO_GETTER = NO_GETTER;
 RecSignals.KEEP_JUMP_MS = KEEP_JUMP_MS;
+RecSignals.TURN_KEYS = TURN_KEYS;
+RecSignals.SENT_KEYS = SENT_KEYS;
+RecSignals.hasNav = () => !!Nav;
+RecSignals.indicatorRaw = indicatorRaw;
 
 module.exports = RecSignals;

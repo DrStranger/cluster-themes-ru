@@ -761,8 +761,8 @@ async function main() {
         ok(tzs[0] === null && tzAt > 0 && tzs.slice(tzAt).every((x) => x === 180) && tzs.slice(0, tzAt).every((x) => x === null) && clock.source() === 'car' && clock.offset() === 180,
             '3 tz_min: none while the car\'s time was not known (the head unit\'s clock unset: the cluster\'s time not taken), then 180 (UTC+3) from the next segment on, no cut for it',
             JSON.stringify(tzs));
-        ok(metas.every((x) => x.boot === BOOT && x.app === '0.29.0' && x.cols === 65) && nRows >= 1700 && nRows <= 1760,
-            '3 every meta: boot id, app 0.29.0, 65 columns; ' + nRows + ' rows (one a tick while the trip was open)', String(nRows));
+        ok(metas.every((x) => x.boot === BOOT && x.app === '0.29.0' && x.cols === 83) && nRows >= 1700 && nRows <= 1760,
+            '3 every meta: boot id, app 0.29.0, 83 columns (80 data, 0.36); ' + nRows + ' rows (one a tick while the trip was open)', String(nRows));
 
         /* --- I1: the 0-100 in the meta, as the car's log line says it --- */
         const runLines = logLines.filter((x) => /^info sig run 0-100 /.test(x));
@@ -801,7 +801,7 @@ async function main() {
         r = await web(recv.port, 'GET', '/t/' + CAR + '/' + trip + '.csv');
         const lines = r.text.split('\n').filter((x) => x !== '');
         const head = lines[0];
-        ok(r.status === 200 && head === 'utc_ms,time,mono_ms,fresh,' + F.KEYS.join(','), '4 the merged CSV: utc_ms, time, mono_ms, fresh, then the 62 columns in order', head && head.slice(0, 80));
+        ok(r.status === 200 && head === 'utc_ms,time,mono_ms,fresh,' + F.KEYS.join(','), '4 the merged CSV: utc_ms, time, mono_ms, fresh, then the 80 columns in order', head && head.slice(0, 80));
         // the car's rows, as written, with the utc the server must give (back-filled from the next segment for the first)
         const want = [];
         segs.forEach((s, si) => {

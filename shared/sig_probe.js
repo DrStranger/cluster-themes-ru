@@ -6,8 +6,10 @@
  * come last there. They are cheap: a count, a compare of a few members, now and then a JSON.stringify of a short value.
  *
  *   const probe = new SigProbe({ hub, settings, dataDir, version, log, mono?, now?, setTimeout?, setInterval?,
- *       clearTimeout?, clearInterval?, fs? });     never throws (probe.broken when it could not be made); everything
- *                       is timed by mono (process.hrtime), now is taken for the tests' sake and not needed yet
+ *       clearTimeout?, clearInterval?, fs?, modeName? });     never throws (probe.broken when it could not be made); everything
+ *                       is timed by mono (process.hrtime), now is taken for the tests' sake and not needed yet;
+ *                       modeName(raw) (0.36.0, main.js: hud.js driveModeLabel): the drive mode row shows the raw value
+ *                       and the name the app gives it ("3 = SPORT INDIVIDUAL")
  *   probe.start()       the timers and the lazy group (lazy_watch.js); probe.stop() (the process's exit: the trip's summary)
  *   probe.drive(ev)     hud.js _trip's DriveSpan event ('start' | 'end:off' | 'end:sleep' | 'end:idle'), from both engines
  *   probe.rows()        [{ key, label, n, last, state }]: SigProbe.ROWS in order; state 'data' | 'absent' | 'waiting' |
@@ -278,6 +280,7 @@ class SigProbe {
         this.settings = o.settings || null;
         this.log = o.log || QUIET;
         this.version = String(o.version || '');
+        this.modeName = typeof o.modeName === 'function' ? o.modeName : null;   // 0.36.0: the drive mode row's name
         this.dataDir = typeof o.dataDir === 'string' ? o.dataDir : null;
         this.fs = o.fs || require('fs');
         this.mono = typeof o.mono === 'function' ? o.mono : hrMono;
@@ -495,7 +498,12 @@ class SigProbe {
 
     _decoder(iface, field, src) {
         const F = {
-            [IF.FES + '|statusFESVehicleDynamicSwitchHMI']: (v) => { this._count('mode'); this._fesLog(field, v, 'mode', member(v, 'actualValueModeDrivingExperience')); },
+            [IF.FES + '|statusFESVehicleDynamicSwitchHMI']: (v) => {
+                this._count('mode');
+                const raw = member(v, 'actualValueModeDrivingExperience');
+                this._fesLog(field, v, 'mode', raw);
+                this._setLast('mode', this._modeRow(raw));
+            },
             [IF.FES + '|statusFESDriveDynamics']: (v) => { this._count('fesDyn'); this._fesLog(field, v, 'fesDyn'); },
             [IF.FES + '|statusFESDriveStrategy']: (v) => { this._count('fesStrat'); this._fesLog(field, v, 'fesStrat'); },
             [IF.FES + '|statusFESDisplay']: (v) => { this._count('fesDisp'); this._fesLog(field, v, 'fesDisp'); },
@@ -614,6 +622,18 @@ class SigProbe {
     }
 
     _setLast(key, s) { this.last[key] = s; }
+
+    /** 0.36.0: the drive mode row: the raw value, and " = <name>" (modeName) when the name says more than the raw
+     *  value with its underscores as spaces ("3 = SPORT INDIVIDUAL", "SPORT_EXPERT = SPORT PLUS", "SPORT_INDIVIDUAL");
+     *  " = ?" for a value the app does not know. Never throws. */
+    _modeRow(raw) {
+        const r = sc(raw);
+        if (!this.modeName || raw === undefined || raw === null) return r;
+        let name = null;
+        try { name = this.modeName(isObj(raw) ? enumNum(raw) : raw); } catch (e) { name = null; }
+        if (!name) return r + ' = ?';
+        return String(r).replace(/_/g, ' ').toUpperCase() === name ? r : r + ' = ' + name;
+    }
 
     /** 'sig fes <field>: <json>' on a change, the first 20 per field; the row's last value. */
     _fesLog(field, v, row, raw) {

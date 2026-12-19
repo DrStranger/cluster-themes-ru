@@ -26,7 +26,10 @@
  * until a calibration photo. The Position settings stay in 800x480 px, scaled by k; the first time a size other than
  * the design one is seen a moved HUD goes back to the middle once (<data>/hud_size.json). The panel stays 1920x720.
  * Which layout: with the "byMode" setting on and the car's drive mode known (FES
- * statusFESVehicleDynamicSwitchHMI), the "inComfort" / "inSport" / "inEco" setting; otherwise "hudLayout".
+ * statusFESVehicleDynamicSwitchHMI), the "inComfort" / "inSport" / "inEco" setting; otherwise "hudLayout". 0.36.0: in
+ * SPORT INDIVIDUAL the cluster's "inSportInd" when it is not "same" (as SPORT); SPORT+ is SPORT's. A calibration
+ * layout (CAL_LAYOUTS) never shows while the car's own speed is 5 km/h or more: it is dropped ("off", BMW's own) and
+ * stays dropped, also at the next stop, until a theme or layout is picked again (_calCheck, calDropped).
  * The layout name "off" draws nothing, so BMW's own HUD or cluster shows (and the other engine can have the
  * shared scene: cluster-render before 0.5.1 never shows the HUD and the cluster panel at once). The two engines
  * tell each other what they show (screen.js): when the driver gives the screen to the other one (page.js asks
@@ -245,7 +248,7 @@
  *   under (smart_temps.js).
  * Text "showWhen": "media" / "!media" (something with a title is playing, HmiMediaState, or not) and "mapUp" / "!mapUp"
  *   (the Waze map shows inside the theme), "gBall" / "!gBall" (0.34.0: the setting gBall, sport / always / never, and the
- *   drive mode; shared/g_ball.js): empty otherwise, without a rebuild. "cold" / "!cold" and "fullLoad" / "!fullLoad"
+ *   drive mode; 0.36.0 sportplus, the default: SPORT and SPORT+ but not SPORT INDIVIDUAL; shared/g_ball.js): empty otherwise, without a rebuild. "cold" / "!cold" and "fullLoad" / "!fullLoad"
  *   (0.34.0 HUD Auto, any widget: the oil or the gearbox still cold; a full-throttle stab now or under 6 s ago: hud_auto.js
  *   autoState, _autoNow). Text "ellipsis": true: a text wider than
  *   the box is cut to fit, ending in "..."; with "fit" too, only after the smallest fit font is still too wide (a long
@@ -278,6 +281,7 @@
  * {{gear}} (P / R / N, D3 / S3 / M3 by the shifter programme, or just 3 when the selector position is unknown), {{gearnum}} (3, or P / R / N)
  * {{spd:<i>}} (speed scale label i of SPEED_SCALE: 0..200 mph, 0..320 km/h) {{range}} {{u:distLc}} (mi, km) {{u:dist}} (MI, KM) {{ambient}} (outside, signed: +75) {{u:speedLc}} (mph, km/h) {{speed2}} {{u:speed2Lc}} {{u:speed2}} (the speed in the other unit) {{mediaTitle}} {{mediaArtist}} {{mediaElapsed}} {{mediaLeft}} (now playing, HmiMediaState; empty without) {{ampmLc}} (am, pm) {{torque}} {{u:torque}} (lb-ft, Nm) {{torquePct}} {{powerPct}} (% of config.engine's peak) {{boostHi}} {{boostMid}}
  * (gauge labels for 1.4 / 0.7 bar in the display unit) {{stage}} (P R N, D / S / M by the shifter programme) {{gearInD}} (gear number while in D) {{mode}} (COMFORT, SPORT, SPORT PLUS, SPORT INDIVIDUAL, ECO PRO, ...)
+ * {{modeS}} (0.36.0, the same short for a narrow slot: SPORT+, SPORT IND, COMFORT+, COMFORT IND, ECO PRO+, ECO PRO IND, ADAPTIVE)
  * {{temp:<deg C>}} (that temperature in the display unit, °F rounded to 10, for gauge labels) {{setup:engine|chassis|steering|gearbox}} (what that part is set to in the drive mode now)
  * {{time}} {{ampm}} (the car's local time, ctx.clock: shared/car_clock.js; "--:--" and no AM / PM while it is not known) {{u:temp}} (°F / °C) {{gLat}} {{gLong}} (g, 2 decimals) {{gSide}} ("0.42 L", "0.42 R")
  * {{gFwd}} ("0.31 ACC", "0.31 BRK") {{gBest}} (the most g this drive) {{gMax}} (the G-meter's range, "1.2") {{signal:<car.data() key>}} (raw, 1 decimal).
@@ -402,6 +406,11 @@ function hudAutoMod() { if (hudAuto === null) { try { hudAuto = require('./hud_a
 const tyres = require('./tyres');                   // 0.30.0: the tyres against BMW's target (colours, the morning card)
 const DEMO_AMBER = [255, 176, 40];      // the DEMO tag's colour
 const CAL_LAYOUTS = { grid: true, wincal: true, mapcal: true };
+// 0.36.0: the calibration pictures each display has. They are not in app.json's hudLayout options (no row in the kit's
+// list or BMW's: only «О приложении › Разработчик › Калибровка» sets them), yet a good value of hudLayout here; their names
+const CAL_OF = { panel: ['grid', 'mapcal'], hud: ['grid', 'wincal'] };
+const CAL_NAMES = { grid: 'Calibration grid', mapcal: 'Map calibration', wincal: 'Window calibration' };
+const CAL_DROP_KMH = 5;                  // 0.36.0: a calibration layout is dropped at this speed (the car's own) or more
 // sharing the HUD with other kit apps (Redline, issue #4): kit/runtime/hud_claim.js, from cauliflowermossgrape's kit
 // (MIT). The HUD engine is a "standing" app, like Cluster functions: it gives way while another app holds a fresh
 // claim, and says it is on so that app hands the HUD back at the car's switch-off. The claim id is still HUD
@@ -450,6 +459,10 @@ const SPEED_LEAD_MS = 0, SPEED_LEAD_MIN_A = 1.5, SPEED_LEAD_MAX_A = 12, SPEED_LE
 const SPEED_LEAD_SLOW_GAP_MS = 70, SPEED_LEAD_MAX_AGE_MS = 300;
 const TARGET_SIZES = { hud: [800, 480], panel: [1920, 720] };
 const MODE_KEY = { comfort: 'inComfort', sport: 'inSport', eco: 'inEco' };
+// 0.36.0: SPORT INDIVIDUAL's own theme (the cluster's c_inSportInd), "same": SPORT's (_chosenName)
+const SPORT_IND_KEY = 'inSportInd';
+// the settings that pick what shows: a change of one picks again (a calibration dropped on the move may show again)
+const LAYOUT_KEYS = ['hudLayout', 'on', 'byMode', 'inComfort', 'inSport', 'inSportInd', 'inEco', 'inHybrid', 'inElectric'];
 // a plug-in hybrid's eDrive mode (issue #31; the idea from FDX100's KurdBimmer Themes): its own theme when the driver
 // picked one ("In Hybrid" / "In Electric", Cluster Themes), else the drive mode's
 const PHEV_KEY = { hybrid: 'inHybrid', electric: 'inElectric' };
@@ -707,6 +720,25 @@ const SETUP = {
 };
 const SETUP_LEVEL = { EFFICIENT: 1, COMFORT: 1, SPORT: 2, 'SPORT PLUS': 3, INDIVIDUAL: 0 };
 
+/**
+ * 0.36.0: a drive mode's name as the themes show it, the page and the log name it ('' before the car has said):
+ * COMFORT, SPORT, ECO PRO, with PLUS or INDIVIDUAL, or ADAPTIVE ({{mode}}); short, for a narrow slot ({{modeS}}): SPORT+,
+ * SPORT IND, COMFORT+, COMFORT IND, ECO PRO+, ECO PRO IND, ADAPTIVE.
+ */
+function modeText(mode, variant, short) {
+    if (!mode) return '';
+    if (variant === 'adaptive') return 'ADAPTIVE';
+    const base = mode === 'sport' ? 'SPORT' : mode === 'eco' ? 'ECO PRO' : 'COMFORT';
+    if (variant === 'plus') return base + (short ? '+' : ' PLUS');
+    if (variant === 'individual') return base + (short ? ' IND' : ' INDIVIDUAL');
+    return base;
+}
+/** 0.36.0: the name modeText gives a raw FES value (a number or the enum's name), or null for one not known. */
+function driveModeLabel(raw) {
+    const m = driveModeOf(raw);
+    return m ? modeText(m, driveVariantOf(raw)) : null;
+}
+
 function driveModeOf(raw) {
     // plug-in hybrids: Sport and Sport Plus are Sport; Hybrid, Electric and Battery Control count as Comfort, except
     // Hybrid Eco Pro (Eco)
@@ -863,6 +895,14 @@ class HudApp {
         this.mDrive = false;             // issue #8: the drive mode comes from M Drive (an M car)
         this.fesWorks = false;           // FES has shown a mode other than Comfort: its mode is right on this car
         this.driveModeSeen = false;      // 0.34.0: the car said a drive mode (FES or M Drive) since the start; never the demo
+        this.modesSeen = [];             // 0.36.0: the modes the car said since the start (modeText names, first seen first; never the demo)
+        this.sportIndSeen = false;       // 0.36.0: the car said SPORT INDIVIDUAL since the start
+        // 0.36.0: ... or at an earlier start (<data>/modes_seen.json { ind: true }, an engine with c_inSportInd only):
+        // the page's SPORT INDIVIDUAL cell stays from the first time on, not only until iDrive restarts
+        this.modesFile = ctx.dataDir && ctx.settings && typeof ctx.settings.item === 'function' && ctx.settings.item(SPORT_IND_KEY) ? path.join(ctx.dataDir, 'modes_seen.json') : null;
+        this.sportIndKept = false;
+        if (this.modesFile) { try { this.sportIndKept = JSON.parse(fs.readFileSync(this.modesFile, 'utf8')).ind === true; } catch (e) { /* none yet */ } }
+        this.calDropped = false;         // 0.36.0: a calibration layout dropped while moving (_calCheck), until a theme is picked again
         this.gBallWas = null; this.gBallLogged = 0; this.gCornerLogged = 0;   // 0.34.0: Track's G-ball shown last tick; its log lines
         this.gBallSet = this.setting('gBall');   // 0.34.0: c_gBall as the layout was last built with (onChange: a rebuild only across "never")
         // 0.34 smart HUD and the Auto layout (shared/hud_auto.js): the signal probe for the full-load stabs (main.js),
@@ -907,7 +947,8 @@ class HudApp {
         this.layouts.onChange(() => this._rebuild());
         ctx.settings.onChange((key) => {
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
-            if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'inHybrid', 'inElectric', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
+            if (['hudLayout', 'inComfort', 'inSport', 'inSportInd', 'inEco', 'inHybrid', 'inElectric', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
+            if (LAYOUT_KEYS.indexOf(key) >= 0) this.calDropped = false;   // 0.36.0: picked again (still dropped while moving: _layoutName)
             if (PLACE_KEYS.indexOf(key) >= 0) { if (!this.placeHold) this._guard('place', () => this._place()); }
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (key === 'autoStart') { /* read by main.js at the next start only */ }
@@ -1077,9 +1118,12 @@ class HudApp {
         }
         // "ribScale": not saved, the Ribbon's scale numbers to show: thousands on the bar, "c" while the camera dip is on
         if (key === 'ribScale') return String(this._barMax() / 1000) + (this._cameraOn() ? 'c' : '');
+        // 0.36.0: SPORT INDIVIDUAL's theme, checked against SPORT's themes (_sportIndTheme); the HUD engine has no such key
+        if (key === SPORT_IND_KEY) return this.ctx.settings.item(key) ? this._sportIndTheme() : undefined;
         const s = this.ctx.settings.item(key);
         const v = this.ctx.settings.get(key);
         if (!s) return v;
+        if (key === 'hudLayout' && (CAL_OF[this.target] || []).indexOf(v) >= 0) return v;   // 0.36.0: a calibration (CAL_OF)
         const ok = s.type === 'bool' ? typeof v === 'boolean'
             : s.type === 'choice' ? (s.options || []).some((o) => o[0] === v)
                 : s.type === 'number' ? isNum(v) && (!s.steps || s.steps.indexOf(v) >= 0) : true;
@@ -1324,7 +1368,7 @@ class HudApp {
             this._statusSoon();
         });
         c.on('refused', (op, ref, reason) => {
-            if (op === 'hud_probe') return;     // the page's HUD slot probe (hud_probe.js) answers its own
+            if (op === 'hud_probe') return;     // a HUD slot probe's refusal (the probe is gone in 0.36): nothing of ours
             const w = this._widgetOf(ci, ref);
             this.log.warn('refused ' + op + ' on ' + ref + tag + (w ? ' (' + w + ')' : '') + ': ' + reason);
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
@@ -1857,15 +1901,44 @@ class HudApp {
         if (this.claimBy) return 'off';
         if (this.wocHeld) return 'off';                 // 0.34 smart HUD: Maps on cluster's map has the HUD for a route (_wocCheck)
         if (this.vstate.hold()) return 'off';           // the switch-off guard (_vehKeep keeps what is up at 8)
-        return this._chosenName();
+        const name = this._chosenName();
+        if (CAL_LAYOUTS[name] && this._calHeld()) return 'off';   // 0.36.0: a calibration picture only when parked
+        return name;
     }
-    /** The layout the driver picked for now, before anything that makes us step aside; for own = { mode, phev }: for
-     *  that drive mode instead of the one now (the car's own while the drive demo plays). */
+    /** 0.36.0: a calibration layout may not show now: dropped on the move (until picked again), or the car's own speed is
+     *  CAL_DROP_KMH or more (car.js moving: the car's samples, never the demo's). */
+    _calHeld() { return this.calDropped === true || this._calMoving(); }
+    _calMoving() { return !!this.car && typeof this.car.moving === 'function' && this.car.moving(CAL_DROP_KMH) === true; }
+    /** 0.36.0, every tick: a calibration layout picked while the car moves is dropped (logged once), the layout made again. */
+    _calCheck() {
+        if (this.calDropped || !this._calMoving()) return false;
+        const name = this._chosenName();
+        if (!CAL_LAYOUTS[name]) return false;
+        this.calDropped = true;
+        this.log.info('calibration ' + name + ' dropped: the car moves; it shows again when picked while parked');
+        if (this.activeName !== this._layoutName()) { this._rebuild(); return true; }
+        this._status();
+        return false;
+    }
+    /** 0.36.0: c_inSportInd, "same" or one of SPORT's themes. Its own app.json options are only "same" (each option is a
+     *  string in every one of the 33 RHMI locale files, and the package's gzip is at its limit there), so it is checked
+     *  against c_inSport's (setting() asks here); anything else is "same". */
+    _sportIndTheme() {
+        const v = this.ctx.settings.get(SPORT_IND_KEY), sport = this.ctx.settings.item('inSport');
+        return v && v !== 'same' && sport && (sport.options || []).some((o) => o[0] === v) ? v : 'same';
+    }
+    /** The layout the driver picked for now, before anything that makes us step aside; for own = { mode, variant, phev }:
+     *  for that drive mode instead of the one now (the car's own while the drive demo plays). */
     _chosenName(own) {
         if (this.setting('on') === false) return 'off';     // the page's on / off switch (c_on / h_on), the choice kept
-        const mode = own ? own.mode : this.driveMode, phev = own ? own.phev : this.drivePhev;
+        const mode = own ? own.mode : this.driveMode, phev = own ? own.phev : this.drivePhev, variant = own ? own.variant : this.driveVariant;
         if (this.setting('byMode') === true && phev) {
             const v = this.setting(PHEV_KEY[phev]);
+            if (v && v !== 'same') return v;
+        }
+        // 0.36.0: SPORT INDIVIDUAL's own theme ("same": SPORT's below); the HUD engine has no such setting
+        if (this.setting('byMode') === true && mode === 'sport' && variant === 'individual') {
+            const v = this.setting(SPORT_IND_KEY);
             if (v && v !== 'same') return v;
         }
         if (this.setting('byMode') === true && mode && MODE_KEY[mode]) {
@@ -1976,7 +2049,7 @@ class HudApp {
     _layoutLabel(name) {
         const lay = this.ctx.settings.item('hudLayout');
         const o = lay && (lay.options || []).find((x) => x[0] === name);
-        return o ? o[1] : name;
+        return o ? o[1] : CAL_NAMES[name] || name;
     }
 
     /** The first widget on that layer, for the logs; a sheet is named by its first member plus how many more it holds. */
@@ -2060,6 +2133,7 @@ class HudApp {
         if (this.activeName === 'off' && this.vehHeld) return this.label + ' paused: the car is off or switching on / off (vehicle state ' + this.vstate.text() + '); it comes back when the car is on';
         if (this.activeName === 'off' && this.claimBy) return this.label + ' off: ' + this.claimBy.charAt(0).toUpperCase() + this.claimBy.slice(1) + ' has the HUD; it comes back when that app lets go';
         if (this.activeName === 'off' && this.screen.yielded) return this.label + ' off: ' + this.screen.otherName + ' has the screen, pick one here to take it back';
+        if (this.activeName === 'off' && CAL_LAYOUTS[this._chosenName()] && this._calHeld()) return this.label + ' off: a calibration picture shows only while parked; pick it again at a stop' + "; BMW's own " + what + ' shows';
         if (this.activeName === 'off') return this.label + ' off' + mode + ": BMW's own " + what + ' shows';
         // at another size than the design one: the size, and whether the layout is the design one fitted
         const r = this.resolved;
@@ -2094,12 +2168,29 @@ class HudApp {
     /** A drive mode from the car (FES, or M Drive on M cars): the layout for it, or the status line. */
     _driveMode(m, variant, raw, phev) {
         if (m) this.driveModeSeen = true;      // 0.34.0: the car's own (FES or M Drive), also while the demo keeps it aside
+        if (m) this._modeSeen(m, variant, raw);
         phev = phev || null;
         if (this.demoKeep) { this.demoKeep.mode = m; this.demoKeep.variant = variant; this.demoKeep.phev = phev; return; }   // the demo show has the mode; kept for after
         if (m === this.driveMode && variant === this.driveVariant && phev === this.drivePhev) return;
         this.log.info('drive mode ' + MODE_NAME[m] + (variant ? ' ' + variant : '') + (phev ? ' (' + phev + ')' : '') + ' (' + raw + ')');
         this.driveMode = m; this.driveVariant = variant; this.drivePhev = phev;
         if (this._layoutName() !== this.activeName) this._rebuild(); else this._status();
+    }
+
+    /** 0.36.0: a mode the car said: modesSeen (12 at most), sportIndSeen; a new one logged by the cluster's engine (both
+     *  hear it) as "sig modes seen <raw>=<name> (<n> distinct)", whatever byMode says and past _diag's 20. */
+    _modeSeen(m, variant, raw) {
+        if (m === 'sport' && variant === 'individual') {
+            this.sportIndSeen = true;
+            if (this.modesFile && !this.sportIndKept) {
+                this.sportIndKept = true;        // once: written or not, not tried again in this run
+                try { fs.writeFileSync(this.modesFile, JSON.stringify({ ind: true })); } catch (e) { this.log.warn('cannot save ' + this.modesFile + ' (' + e.message + ')'); }
+            }
+        }
+        const name = modeText(m, variant);
+        if (!name || this.modesSeen.indexOf(name) >= 0 || this.modesSeen.length >= 12) return;
+        this.modesSeen.push(name);
+        if (this.target === 'panel') this.log.info('sig modes seen ' + String(raw).slice(0, 40) + '=' + name + ' (' + this.modesSeen.length + ' distinct)');
     }
 
     _diag(name, v, drop) {
@@ -2380,7 +2471,7 @@ class HudApp {
     _alertsDemoWhy() {
         // while the drive demo plays (it stops first) its drive mode stands in for the car's: judge by the car's own
         const keep = this.demo && this.demo.playing() && this.demoKeep;
-        if (this._chosenName(keep ? { mode: keep.mode, phev: keep.phev || null } : null) === 'off') return 'off';
+        if (this._chosenName(keep ? { mode: keep.mode, variant: keep.variant || null, phev: keep.phev || null } : null) === 'off') return 'off';
         const ts = this.targetState, away = !!ts && ts.state !== 'shown' && ts.state !== 'lingering';
         if ((this.screen && this.screen.yielded) || this.claimBy || (away && ts.holder)) return 'held';
         if (!this.client.ready || this.vstate.hold() || away || !this.activeName || this.activeName === 'off') return 'notready';
@@ -2854,14 +2945,20 @@ class HudApp {
     _gBallOn() {
         const s = this.setting('gBall');
         if (this.gBallHeld) { if (this.widgets.has('gball')) this.gBallHeld = false; else return false; }   // built without the ball: the box as before until the rebuild
-        return s === 'always' || (s === 'sport' && this.driveMode === 'sport');
+        // 0.36.0 "sportplus" (the default): SPORT and SPORT+, not SPORT INDIVIDUAL (whatever wire value SPORT+ comes as)
+        return s === 'always' || (this.driveMode === 'sport' && (s === 'sport' || (s === 'sportplus' && this.driveVariant !== 'individual')));
     }
-    /** The page's G-ball line (page_views.js gmeter): the setting, whether the car said a mode, the mode, the theme now and in SPORT. */
+    /** The page's G-ball line (page_views.js gmeter): the setting, whether the car said a mode, the mode, the theme now and in SPORT;
+     *  0.36.0: modeTheme, the theme picked for the car's mode now (not the demo's): SPORT INDIVIDUAL's own, a plug-in hybrid's. */
     gBallState() {
         const keep = this.demoKeep, by = this.setting('byMode') === true;
         return { set: this.setting('gBall'), seen: this.driveModeSeen === true, mode: keep ? keep.mode : this.driveMode,
+            variant: (keep ? keep.variant : this.driveVariant) || null,      // 0.36.0: the car's (not the demo's), and its name
+            name: keep ? modeText(keep.mode, keep.variant) : modeText(this.driveMode, this.driveVariant),
+            ind: this.sportIndSeen === true, modes: this.modesSeen.slice(),
             raw: this.driveRaw || null, on: this._gBallOn(), theme: this.activeName,
-            sportTheme: by && this.setting('inSport') ? this.setting('inSport') : this.setting('hudLayout') };
+            sportTheme: by && this.setting('inSport') ? this.setting('inSport') : this.setting('hudLayout'),
+            modeTheme: this._chosenName(keep ? { mode: keep.mode, variant: keep.variant || null, phev: keep.phev || null } : null) };
     }
     /** The ball came or went since the last tick: its texts and the music / trip texts repaint at this tick (as _alertsTogether). */
     _gBallTogether() {
@@ -2872,7 +2969,8 @@ class HudApp {
         this.widgets.forEach((x) => { if (/gBall/.test(String(x.w.showWhen || ''))) { x.lastPaint = 0; x.nextCheck = 0; } });
         if (!first && this.gBallLogged < 20 && this.widgets.has('gball')) {
             this.gBallLogged++;
-            this.log.info('G-ball ' + (on ? 'shown' : 'hidden') + ' (setting ' + this.setting('gBall') + ', drive mode ' + (this.driveMode || 'none') + (this.demoKeep ? ', demo' : '') + ')');
+            this.log.info('G-ball ' + (on ? 'shown' : 'hidden') + ' (setting ' + this.setting('gBall') + ', drive mode ' + (this.driveMode || 'none') +
+                (this.driveVariant ? ' ' + this.driveVariant : '') + (this.demoKeep ? ', demo' : '') + ')');
         }
     }
     /** c_gBall changed (0.34.0): sport <-> always is read live (_gBallOn, _gBallTogether at the next tick); only a change
@@ -2969,6 +3067,9 @@ class HudApp {
         const us = this.setting('units') === 'us';
         return Math.round(scaleFrac(us ? v * 0.621371 : v, SPEED_SCALE[us ? 'us' : 'metric']) * 8);
     }
+
+    /** 0.36.0: the drive mode's name ({{mode}}, short: {{modeS}}): modeText. */
+    _modeText(mode, variant, short) { return modeText(mode, variant, short); }
 
     /** The setup rows for the drive mode now, or null before the car has said. */
     _setup() {
@@ -3118,12 +3219,8 @@ class HudApp {
                 const d = this.car.data();
                 return (d.stage === 'D' || (!d.stage && isNum(d.gear))) && isNum(d.gear) && d.gear > 0 ? String(d.gear) : '';
             }
-            case 'mode': {
-                if (!this.driveMode) return '';
-                if (this.driveVariant === 'adaptive') return 'ADAPTIVE';
-                const base = this.driveMode === 'sport' ? 'SPORT' : this.driveMode === 'eco' ? 'ECO PRO' : 'COMFORT';
-                return base + (this.driveVariant === 'plus' ? ' PLUS' : this.driveVariant === 'individual' ? ' INDIVIDUAL' : '');
-            }
+            case 'mode': return this._modeText(this.driveMode, this.driveVariant, false);
+            case 'modeS': return this._modeText(this.driveMode, this.driveVariant, true);     // 0.36.0: a narrow slot's
             case 'gear': {
                 const d = this.car.data();
                 if (d.stage === 'P' || d.stage === 'R' || d.stage === 'N') return d.stage;
@@ -4096,6 +4193,7 @@ class HudApp {
         if (now - (this.tyreAt || 0) >= 1000 || now < (this.tyreAt || 0)) { this.tyreAt = now; this._tyreTick(now); }   // 0.30.0: tyres.js
         this._trip(now);
         if (this.rebuildAtStop && !this._moving()) { this.rebuildAtStop = false; this._rebuild(); return; }
+        if (this._calCheck()) return;      // 0.36.0: a calibration picture dropped on the move (the layout made again)
         this._gTick(now);
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
@@ -4773,6 +4871,9 @@ HudApp.IMAGE_TYPES = IMAGE_TYPES;
 HudApp.TARGET_SIZES = TARGET_SIZES;
 HudApp.speedLead = speedLead;
 HudApp.dropTail = dropTail;
+HudApp.modeText = modeText;              // 0.36.0: the page's and the signal probe's mode names
+HudApp.driveModeLabel = driveModeLabel;
+HudApp.CAL_DROP_KMH = CAL_DROP_KMH;
 HudApp.SPEED = { SPEED_TEXT_MS, SPEED_SLOW_MS, BUDGET_LOW_KB, SPEED_BIG_BYTES, SPEED_REVERSE_KMH, SPEED_REVERSE_MS, SPEED_LEAD_MS,
     SPEED_LEAD_MIN_A, SPEED_LEAD_MAX_A, SPEED_LEAD_MIN_KMH, SPEED_LEAD_MAX_KMH, SPEED_LEAD_SLOW_GAP_MS, SPEED_LEAD_MAX_AGE_MS };
 

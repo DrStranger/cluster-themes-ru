@@ -13,7 +13,7 @@
       "default": "oil"
     }
   ],
-  "_about": "M view HUD, to go with the M view cluster theme: the rev band and its scale across the top (scale and colour zones follow the Redline setting), the drive mode in the top pocket, the gear big on the right with the speed in the other unit (km/h when the car shows mph, and the other way round) beside it and one readout slot (shown when not normal) under that. The directions take the speed and the slot while a turn shows, and only near one (under 1 km, or lanes: \"nearOnly\"; 150x57, the gear has the place a full-size one needs); the holiday greeting has no room here. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from mview.json. The visible window (x 22..446, y 54..199 of the 480x240 scene) and BMW's own gear letter, speed-limit sign, the bar under it and the speed (drawn over ours, in the column left of x 228 from y 134 down and left of x 102 above) are approximate (about ±15 px) until a calibration photo (wincal@480x240); everything here keeps 6 px inside that window and 6 px off BMW's items: the top band x 102..440, y 60..129 (to y 134 right of x 116) and the right block x 228..440, y 60..193. To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
+  "_about": "M view HUD, to go with the M view cluster theme: the rev band and its scale across the top (scale and colour zones follow the Redline setting), the drive mode (its short name: SPORT IND) in the top pocket, the gear big on the right with the speed in the other unit (km/h when the car shows mph, and the other way round) beside it and one readout slot (shown when not normal) under that. The directions take the speed and the slot while a turn shows, and only near one (under 1 km, or lanes: \"nearOnly\"; 150x57, the gear has the place a full-size one needs); the holiday greeting has no room here. Hand-made for the F-series HUD (480x240, F40 HUD Mid 1.5) from mview.json. The visible window (x 22..446, y 54..199 of the 480x240 scene) and BMW's own gear letter, speed-limit sign, the bar under it and the speed (drawn over ours, in the column left of x 228 from y 134 down and left of x 102 above) are approximate (about ±15 px) until a calibration photo (wincal@480x240); everything here keeps 6 px inside that window and 6 px off BMW's items: the top band x 102..440, y 60..129 (to y 134 right of x 116) and the right block x 228..440, y 60..193. To change it, copy this file into the app data folder layouts/ under the same name; the app reloads it by itself. Widget types and tokens: see the header of hud.js.",
   "widgets": [
     {
       "id": "revbar",
@@ -67,7 +67,7 @@
       "y": 114,
       "w": 108,
       "h": 20,
-      "text": "{{mode}}",
+      "text": "{{modeS}}",
       "font": "label@15",
       "color": "dim",
       "align": "center",

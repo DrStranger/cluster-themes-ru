@@ -224,7 +224,9 @@ class Waze {
      * hud_keep_shown, hud_turn_card, hide_bmw_guidance (0 | 1), hud_why, hud_card, hud_others (strings); hud_cam (0.33.0,
      * woc 0.18's word on the speed camera under its HUD arrow: on, none, stale, absent, bad, no_map, no_room; null when the
      * line has no such field: an older Maps on cluster, shared/cams_show.js); hud_map_when (0.34.0, Maps on cluster 0.19's HUD map
-     * "always" or only with a "route": the «Карта на HUD» row and the HUD engine's smart mode; '' without it); mirror: only when
+     * "always" or only with a "route": the «Карта на HUD» row and the HUD engine's smart mode; '' without it); turn_card,
+     * turn_card_blocked (0.36: the turn card on BMW's own cluster view, off | bottom | top, and why the car gives it no
+     * turns; '' without them: «Карта» › «Карточка поворота»); mirror: only when
      * the line has "mirror" (a render that can copy CarPlay's screen): { mode, state, why, screen, crop, crop_now, zoom,
      * dx, dy, fps, rate, source }, else null.
      */
@@ -237,6 +239,9 @@ class Waze {
             hud_width_asked: num(j.hud_width_asked), hud_x_asked: num(j.hud_x_asked), hud_y_asked: num(j.hud_y_asked), hud_keep_shown: bit(j.hud_keep_shown),
             hud_turn_card: bit(j.hud_turn_card), hide_bmw_guidance: bit(j.hide_bmw_guidance), hud_why: str(j.hud_why, 24), hud_card: str(j.hud_card, 16),
             hud_others: str(j.hud_others, 80), hud_cam: typeof j.hud_cam === 'string' ? j.hud_cam.slice(0, 16) : null, hud_map_when: str(j.hud_map_when, 8), mirror: null,
+            // 0.36: where the turn card sits on BMW's own cluster view (off, bottom, top; '' without the field) and why
+            // the car gives it no turns ('' none)
+            turn_card: str(j.turn_card, 8), turn_card_blocked: str(j.turn_card_blocked, 24),
         };
         if (typeof j.mirror === 'string') {
             m.mirror = { mode: str(j.mirror, 12), state: str(j.mirror_state, 12), why: str(j.mirror_why, 16), screen: str(j.mirror_screen, 12), crop: str(j.mirror_crop, 24),
@@ -252,11 +257,19 @@ class Waze {
      * (an older Maps on cluster without them, no file). nav.js fromWoc() makes the nav widget's turn of it, fresh only.
      */
     turnNow() { return this.turn || null; }
+    /**
+     * Since Maps on cluster 0.20 (turn format 2) also turn_v, turn_kind, turn_m, turn_m_exact, turn_m_age_ms,
+     * turn_angle, turn_side, route_state, turn2, turn2_gap_m (nav.js routeOf reads them; NaN, null or '' without).
+     */
     static _turnOf(j, at) {
         if (!j || typeof j.turn !== 'string') return null;
         const num = (v) => (typeof v === 'number' ? v : NaN);
+        const s = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
         return { turn: j.turn.slice(0, 32), turn_exit_deg: num(j.turn_exit_deg), turn_dist: typeof j.turn_dist === 'string' ? j.turn_dist.slice(0, 24) : '',
-            turn_src: typeof j.turn_src === 'string' ? j.turn_src.slice(0, 12) : '', turn_age_ms: num(j.turn_age_ms), at: at };
+            turn_src: typeof j.turn_src === 'string' ? j.turn_src.slice(0, 12) : '', turn_age_ms: num(j.turn_age_ms), at: at,
+            turn_v: num(j.turn_v), turn_kind: s(j.turn_kind, 32), turn_m: num(j.turn_m), turn_m_exact: num(j.turn_m_exact), turn_m_age_ms: num(j.turn_m_age_ms),
+            turn_angle: typeof j.turn_angle === 'number' && isFinite(j.turn_angle) ? j.turn_angle : null, turn_side: s(j.turn_side, 16),
+            route_state: s(j.route_state, 16), turn2: s(j.turn2, 16), turn2_gap_m: num(j.turn2_gap_m) };
     }
 
     _update(s) {

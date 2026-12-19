@@ -33,8 +33,9 @@ process, and one simple page on the center screen shows both displays (in Russia
   Russian page of trips, charts, the track, CSV and GPX ([below](#trip-recorder-самописец)). Not yet checked on a car;
 - «Камеры», speed cameras (since 0.33.0, on by default): fixed and red-light cameras, average-speed sections, zones and
   places where mobile cameras are often set up, from a database of places only (no radar, no police reports, no
-  sound), in the cluster theme's warnings box, in Track's map head and on the HUD; a built-in base of Serbia and its
-  neighbours, all of Europe from your own server ([below](#speed-cameras-камеры)). Not yet checked on a car;
+  sound), in the cluster theme's warnings box, in Track's map head and on the HUD; since 0.36.0 only from your own
+  server, once it has accepted the car (no server, no cameras), and with a route not on the road you turn off
+  ([below](#speed-cameras-камеры)). Not yet checked on a car;
 - song titles keep Russian, Ukrainian and Belarusian letters, and since 0.30.0 Serbian ones (Đ Š Č Ć Ž, Ђ Ј Љ Њ Ћ Џ)
   and the rest of the region's Latin letters (`shared/hud.js` `mediaText`, fonts `ru_title` / `ru_artist` baked from
   Roboto Condensed, SIL OFL 1.1, `tools/bake_fonts.py`); a letter a font lacks shows as its base letter, never as
@@ -46,9 +47,9 @@ process, and one simple page on the center screen shows both displays (in Russia
 
 Add `DrStranger/idrive7-apps` as a source in the Store (channel: branch), and `DrStranger/idrive7-cluster` (channel:
 releases) for cluster-render: our fork of robertnisipeanu/idrive-apps, the same ids. Cat Clusters installs as an app of its own, with **Cat Clusters CarPlay mirror** (`tools/carplay-mirror`,
-id `cat-clusters-mirror`), which it requires: the Store installs that first, from the same source. It is a root helper
-for the coming CarPlay map mirror (probe build: it checks the centre-screen grabber and CarPlay's screen state and shows
-the results on the page, «Ещё» › «Проверки»; it mirrors nothing yet) and starts after the next head unit restart.
+id `cat-clusters-mirror`), which it requires: the Store installs that first, from the same source. It was a root helper
+for checks on the head unit; since its 0.4.0 it is dormant (it runs nothing, only tidies what its earlier builds left),
+and Cat Clusters 0.37 will no longer require it.
 
 Before installing, remove in the Store: **Cluster Themes RU** (`cluster_themes_ru`), **HUD Widgets RU**
 (`hud_widgets_ru`), the old mirror probe `cluster-themes-ru-mirror`, and bimmer-lab's Cluster Themes and HUD Widgets
@@ -93,7 +94,7 @@ smaller picture and cut off; `docs/F_SERIES_HUD.md` is the technical side).
   would now push the layout off the glass); `data/hud/hud_size.json` remembers that it did.
 - **The numbers are approximate** (about ±15 px): the visible part of the 480x240 picture (x 22..446, y 54..199), BMW's
   items and the smallest readable text (11 px digits) come from one owner's report and a photo, not from a measurement.
-  To measure your car, pick **«Окно HUD»** (HUD window) in «Ещё» › «Проверки» › «Калибровка» (its 480x240 version): a 10 px grid with
+  To measure your car, pick **«Окно HUD»** (HUD window) in «Ещё» › «О приложении» › «Разработчик» › «Калибровка» (the developer mode: five presses of the version row; parked; its 480x240 version): a 10 px grid with
   labels, a cyan frame where the layouts think the visible window is, amber frames where they think BMW's items are,
   and a ladder of text sizes. In P with the ignition on, Position at 0 / 0 / 100 %, HUD brightness up, against a plain
   background, take photos from the driver's eye height: one with iDrive's HUD height adjustment open (BMW's frame shows
@@ -120,9 +121,9 @@ The original README follows, its app sections changed to this fork's one app.
 
 **Runs:** every drive's 0-100 and 80-120 km/h are timed by themselves, on the car's own speed signal; a quick one shows its time for 6 s in the cluster theme's warnings box (with BMW's warnings in the theme on) and on the HUD's Daily (480x240), with your best in that drive mode.
 
-**Speed cameras:** the card «Камеры» warns of fixed and red-light cameras, average-speed sections and enforcement zones ahead, in the cluster theme's warnings box and on the HUD, coloured by how far over the limit you are; Serbia and its neighbours built in, all of Europe from your own server, only where the law allows it. [More](#speed-cameras-камеры)
+**Speed cameras:** the card «Камеры» warns of fixed and red-light cameras, average-speed sections and enforcement zones ahead, in the cluster theme's warnings box and on the HUD, coloured by how far over the limit you are; since 0.36.0 only from your own server once it has accepted the car (all of Europe), only where the law allows it, and with a route not on the road you are leaving. [More](#speed-cameras-камеры)
 
-**Map:** the card «Карта» says how Maps on cluster's map is, and its view sets where it shows, the HUD map and the copy of CarPlay, turns the CarPlay map patch on or off, and brings back a phone's map the HUD lost by restarting CarPlay alone (Maps on cluster 0.17, parked, after a question). [More](apps/cat_clusters/README.md#map-карта)
+**Map:** the card «Карта» says how Maps on cluster's map is, and its view sets where it shows, the HUD map, the copy of CarPlay and the turn card on BMW's own view, turns the CarPlay map patch on or off, brings back a phone's map the HUD lost by restarting CarPlay alone (Maps on cluster 0.17, parked, after a question), and since 0.36.0 updates Maps on cluster through the Store and saves its logs (parked, after a question). [More](apps/cat_clusters/README.md#map-карта)
 
 Pick a theme and a layout on the center screen, or let each follow the SPORT / COMFORT / ECO PRO buttons. [Read more](apps/cat_clusters/README.md)
 
@@ -148,11 +149,11 @@ Pick a theme and a layout on the center screen, or let each follow the SPORT / C
 
 ## Setting up
 
-The app has one page on the center screen, opened from the apps menu. Its main screen shows both displays: a card for the cluster and one for the HUD, each with its theme's picture, arrows that change the theme at once, the picture opening a gallery of all of them, and an On / Off switch; under them the card «Карта» (Maps on cluster's map: how it is, and its view), the card «Камеры» (speed cameras, since 0.33.0), and **More** («Ещё») for everything else: themes per drive mode, what every readout shows, how the cluster and the HUD look, where the HUD sits, warnings and shift lights, the G-meter, the car and units (set once for both), the demo, one-off checks, and the whole settings list. A line at the top says how things are, and turns amber with a task while something waits for you. The page speaks Russian when iDrive does, English otherwise (More › Car and units › Page language fixes either). [The page in detail](apps/cat_clusters/README.md#the-page)
+The app has one page on the center screen, opened from the apps menu. Its main screen shows both displays: a card for the cluster and one for the HUD, each with its theme's picture, arrows that change the theme at once, the picture opening a gallery of all of them, and an On / Off switch; under them the card «Карта» (Maps on cluster's map: how it is, and its view), the card «Камеры» (speed cameras, since 0.33.0), and **More** («Ещё») for everything else: themes per drive mode, what every readout shows, how the cluster and the HUD look, where the HUD sits, warnings and shift lights, the G-meter, the car and units (set once for both), the demo, the trip recorder, your server («Сервер») and «О приложении» (versions, faults in plain words, where the log goes, the whole settings list). A line at the top says how things are, and turns amber with a task while something waits for you. The page speaks Russian when iDrive does, English otherwise (More › Car and units › Page language fixes either). [The page in detail](apps/cat_clusters/README.md#the-page)
 
 <p align="center"><img src="docs/images/page-main.png" width="900" alt="The page's main screen"></p>
 <p align="center"><img src="docs/images/page-main-ru.png" width="900" alt="The main screen on a Russian iDrive"></p>
-<p align="center"><img src="docs/images/page-more.png" width="900" alt="More: everything else, each setting once (0.28.0)"><br><sub>Taken with 0.28.0: since 0.29.0 «Самописец» is the 10th tile, after «Демо».</sub></p>
+<p align="center"><img src="docs/images/page-more.png" width="900" alt="More: everything else, each setting once (0.36.0)"></p>
 
 ## Trip recorder («Самописец»)
 
@@ -167,7 +168,7 @@ off); the position and the server's key never go into the app's log. [More in th
 
 ## Speed cameras («Камеры»)
 
-On by default since 0.33.0 (**«Камеры»** on the main screen, «Камеры: предупреждать» to turn it off). Ahead of a fixed
+On by default since 0.33.0 (**«Камеры»** on the main screen, «Камеры: предупреждать» to turn it off); since 0.36.0 only on a car paired with your own server (**«Ещё» › «Сервер»** reads «привязан»): without a server there are no cameras, and a server that refuses the car's key has its base deleted from the car. Ahead of a fixed
 or red-light camera, an average-speed section, an enforcement zone or a place where mobile cameras are often set up,
 the cluster theme's warnings box shows what it is, the limit's sign and the distance, coloured by the car's true speed:
 a grey frame and header within the limit (in every theme), amber over it, red over it by more than «Красный при
@@ -175,11 +176,14 @@ a grey frame and header within the limit (in every theme), amber over it, red ov
 otherwise in the directions window of the app's own HUD layout. Only from a database of camera places: never a radar
 detector, never reports of mobile police, never a sound. Not yet checked on a car.
 
-- **Where the places come from.** Built in: OpenStreetMap of 16.12.2026 for Serbia, Croatia, Slovenia, Hungary,
-  Romania, Bulgaria, Greece, Albania and Montenegro, 3 372 cameras (in Serbia OSM has about one in four of the
-  police's list). With your own server paired (the trip recorder's, `server/`, Receiver 0.31.0 or newer) the car takes
-  its `europe` pack once a day: today about 43 000 cameras in 38 countries, from OpenStreetMap and the countries' open
+- **Where the places come from.** Your own server, paired (the trip recorder's, `server/`, Receiver 0.31.0 or newer):
+  the car takes its `europe` pack once a day: today about 43 000 cameras in 38 countries, from OpenStreetMap and the countries' open
   data, built on the server ([server/README.md](server/README.md), «Камеры»). You do not need to record trips for it.
+  Until the server's first set arrives a paired car uses the built-in base: OpenStreetMap of 16.12.2026 for Serbia,
+  Croatia, Slovenia, Hungary, Romania, Bulgaria, Greece, Albania and Montenegro, 3 372 cameras.
+- **With a route** (Google or Apple Maps over CarPlay, or BMW's navigation, with Maps on cluster passing the turn on):
+  at a left, right or sharp turn, or a roundabout exit well off straight on, a camera more than 60 m past the turn on
+  the road straight on is not shown; slight turns, exits, forks and no route change nothing.
 - **Where it warns and where it never does.** Warns in 40 countries: 23 of the EU, the Balkans, the United Kingdom,
   Norway (fixed cameras only: warning of mobile ones is banned there) and the rest of the server's list. France and
   Monaco: zones only, never the exact place (the law). Off: Germany (the driver may not use it: 75 euros and a
@@ -199,7 +203,7 @@ detector, never reports of mobile police, never a sound. Not yet checked on a ca
 ## Install
 
 1. In the Store, add the `DrStranger/idrive7-cluster` source (channel: releases; our fork of `robertnisipeanu/idrive-apps`, same ids): the app draws through its **cluster-render** (0.8.2 or newer), and the Store installs it with the app if it is missing.
-2. In the Store, go to **Settings, Add source**, enter **`DrStranger/idrive7-apps`**, and install **Cat Clusters**. It brings its CarPlay mirror probe with it.
+2. In the Store, go to **Settings, Add source**, enter **`DrStranger/idrive7-apps`**, and install **Cat Clusters**. It brings its CarPlay mirror helper with it (dormant since 0.4.0).
 3. Open the app from the apps menu on the center screen to pick a theme and a layout. After that, it starts with the car by itself; you only open it again to change something. To have it wait until you open it, turn off **Start with the car** in More › Car and units.
 4. Nothing to set for the time: the head unit's own clock runs on UTC, so since 0.30.0 the clocks follow the time the car's instrument cluster shows (iDrive's time zone and summer time). Until the car has said it, they show `--:--`. A zone set by hand in an older version is kept until the car's time agrees with it; while they differ, **More › Car and units** offers the car's time («Часы машины 13:57 · взять их»).
 

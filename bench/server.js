@@ -43,15 +43,6 @@
  *   status file, so bench/fake-waze.js says "hosted": 1 like waze-on-cluster 0.14.5 does. The pages draw a stand-in
  *   phone map in the hosted rect while the fake shows its map (0.28.0: the scene's bmw.map, phoneMap).
  *
- * - BENCH_HUD_PROBE=1: the hello says hud_probe 1 and the HUD's probe range, and the bench takes hud_probe and
- *   hud_probe_end (PROTOCOL.md "Probing the HUD's slots", DrStranger/idrive7-cluster) as a parked car would answer them:
- *   moving at once, asking 300 ms later, shown 900 ms after the ask, ended (result shown) at its ms, back 400 ms later;
- *   one at a time; nothing moves on the page (the bench has no slots). POST /api/bench/probe {refuse: '<reason>'}
- *   refuses the next one with that reason (e.g. "scene 0x10004f8 is target panel's, which is in use", or "the last hud
- *   probe ended less than 10000 ms ago"), {gone: true} sends the running or the last probe's display_gone, {} forgets a
- *   refusal not used yet. Cat Clusters' Checks panel then runs on the bench: gear 0 and speed 0 in the signals is P,
- *   standing.
- *
  * - BENCH_FAKE_ALERT=<name>: one fixed BMW warning in the cluster theme, without the demo (layout screenshots):
  *   collision, prewarning, pedestrian, animal, cross, cross_right, wheel, evade, takeover, cc_amber, cc_red, or a step id
  *   of shared/alerts_demo.js. POST /api/bench/alert {alert: '<name>' | ''} changes it live (kept for app restarts).
@@ -88,6 +79,9 @@ if (OWN_WAZE) {
     // 0.32: the fake's patchd (fake-waze.js --patch) and its activation marker, for «Карта» (shared/woc_ctl.js)
     process.env.WOC_PATCH = path.join(WAZE_DIR, 'patch.sock');
     process.env.WOC_PENDING = path.join(WAZE_DIR, 'activation-pending');
+    // 0.36: the stand-ins for Maps on cluster's logs service and the Store's updater (benchStands, below)
+    process.env.WOC_LOGS = path.join(WAZE_DIR, 'logs.sock');
+    process.env.MGU_UPDATER_SOCK = path.join(WAZE_DIR, 'updater.sock');
 }
 if (process.env.BENCH_HOST_LAYERS === undefined) process.env.BENCH_HOST_LAYERS = '1';
 // What the driver sees of each target (hood curve, BMW's gear box and belt light, the HUD window):
@@ -119,8 +113,6 @@ const PIXEL_BYTES = (process.env.BENCH_PIXEL_MIB === undefined ? 16 : Math.max(0
 // the service's accounting: an image or asset costs its bytes twice (compositor.cpp: the pixels and a rectangle scratch)
 function pixelBytes() { let n = 0; layers.forEach((l) => { if (l.image) n += l.iw * l.ih * (l.bpp || 4) * 2; }); return n; }
 function layerCount() { let n = 0; layers.forEach((l) => { if (l.kind !== 'asset') n++; }); return n; }
-/** The connection has a layer on hud that is not hidden (a hud_probe needs one, PROTOCOL.md). */
-function layerOnHud(conn) { let on = false; layers.forEach((l) => { if (l.conn === conn && l.target === 'hud' && l.kind !== 'asset' && !l.hidden) on = true; }); return on; }
 const TOTAL_ASSETS = 32, ASSETS_PER_CLIENT = 16;   // CompositorLimits assets / assets_per_client
 const mib = (b) => (b / 1048576).toFixed(1) + ' MiB';
 const SOCK = path.join(os.tmpdir(), 'hud-bench-' + process.pid + '.sock');
@@ -230,51 +222,6 @@ function layerWarnings(l) {
 // picture (the stock backdrop) shows. BENCH_CUTOUT=0: a service without them (its hello says nothing, the op is unknown)
 const CUTOUTS = process.env.BENCH_CUTOUT !== '0';
 const cuts = new Map();      // "<conn> <target> <id>" -> { conn, app, target, id, x, y, w, h }
-// the HUD slot probe (BENCH_HUD_PROBE=1, the header): the running one, the last one ended, a refusal asked for
-const HUD_PROBE = process.env.BENCH_HUD_PROBE === '1';
-let probe = null, probeLast = null, probeRefuse = '';
-const probeRange = () => (hudKey() === '480x240' ? '0x350-0x37f' : '0x300-0x33f');
-const probeOwn = () => (hudKey() === '480x240' ? 0x373 : 0x323);
-function probeEv(p, state, extra) {
-    if (p.sock.destroyed) return;
-    const left = state === 'ended' || state === 'back' ? 0 : Math.max(0, p.m.ms - (Date.now() - p.at));
-    writeEv(p.sock, Object.assign({ ev: 'hud_probe', id: p.m.id || 0, slot: p.m.slot, scene: p.m.scene || 0x1000400, from: probeOwn(), state, left_ms: left,
-        rows: 'slot ' + '0x' + Number(p.m.slot).toString(16) + ' status 1: 0x0 class 0 map 0' }, extra || {}));
-}
-function probeStart(conn, sock, app, m) {
-    const p = probe = { conn, sock, app, m, at: Date.now(), shownAt: 0, timers: [] };
-    log('info', 'renderer: hud probe from ' + app + ': slot 0x' + Number(m.slot).toString(16) + (m.scene ? ' scene 0x' + Number(m.scene).toString(16) : '') + ' for ' + m.ms + ' ms (bench: nothing moves)');
-    probeEv(p, 'moving');
-    p.timers.push(setTimeout(() => probeEv(p, 'asking'), 300));
-    p.timers.push(setTimeout(() => { p.shownAt = Date.now(); probeEv(p, 'shown', { rendering: 1 }); }, 1200));
-    p.timers.push(setTimeout(() => probeEnd('shown', 'its ' + m.ms + ' ms are over'), m.ms));
-}
-function probeEnd(result, reason) {
-    const p = probe;
-    if (!p) return;
-    p.timers.forEach(clearTimeout);
-    probe = null;
-    probeLast = p;
-    const res = p.shownAt ? result : 'not_shown';
-    log('info', 'renderer: hud probe from ' + p.app + ' ended (' + res + '): ' + reason);
-    probeEv(p, 'ended', { result: res, reason, shown_ms: p.shownAt ? Date.now() - p.shownAt : 0 });
-    setTimeout(() => probeEv(p, 'back'), 400);
-}
-/** POST /api/bench/probe: [status, body]. */
-function probeControl(b) {
-    if (!HUD_PROBE) return [409, { error: 'off', message: 'BENCH_HUD_PROBE=1: the bench takes no hud_probe now' }];
-    const o = b && typeof b === 'object' && !Array.isArray(b) ? b : {};
-    if (o.gone) {
-        const p = probe || probeLast;
-        if (!p) return [409, { error: 'none', message: 'no probe ran yet' }];
-        if (probe) { probe.timers.forEach(clearTimeout); probe = null; probeLast = p; }
-        log('info', 'renderer: hud probe from ' + p.app + ': display_gone (POST /api/bench/probe)');
-        probeEv(p, 'ended', { result: 'display_gone', reason: 'the display service went away', shown_ms: 0 });
-        return [200, { ok: true, gone: true }];
-    }
-    probeRefuse = typeof o.refuse === 'string' ? o.refuse.slice(0, 200) : '';
-    return [200, { ok: true, refuse: probeRefuse }];
-}
 // what BMW itself shows under our layers on the bench, from the manual signals: a Check Control pop-up, a warning
 function bmwState() {
     const v = (state.signals && state.signals.mode === 'manual' && state.signals.values) || {};
@@ -401,7 +348,6 @@ const renderServer = net.createServer((sock) => {
         renderSt.delete(conn);
         cuts.forEach((c, k) => { if (c.conn === conn) cuts.delete(k); });   // a client's cut-outs go with its connection
         if (mapHost && mapHost.conn === conn) hostEnd('client gone');
-        if (probe && probe.conn === conn) { probe.timers.forEach(clearTimeout); probeLast = probe; probe = null; log('info', 'renderer: hud probe ended: the client is gone'); }
         sceneChanged();
     });
 
@@ -422,8 +368,7 @@ const renderServer = net.createServer((sock) => {
             if (m.proto !== 1) bad('hello proto ' + m.proto + ', service speaks 1');
             log('info', 'renderer: hello from ' + st.app + ' (proto ' + m.proto + ')');
             // the targets with their sizes, as cluster-render says them (server.cpp): the HUD's is BENCH_HUD's or the live switch's
-            writeEv(sock, Object.assign({ ev: 'hello', backend: 'bench', targets: targetsText() }, HOST_LAYERS ? { host_layers: 1 } : {}, CUTOUTS ? { cutout: 1 } : {},
-                HUD_PROBE ? { hud_probe: 1, hud_probe_range: probeRange() } : {}));
+            writeEv(sock, Object.assign({ ev: 'hello', backend: 'bench', targets: targetsText() }, HOST_LAYERS ? { host_layers: 1 } : {}, CUTOUTS ? { cutout: 1 } : {}));
             return;
         }
         if (!st.hello) return bad(m.op + ' before hello');
@@ -590,20 +535,6 @@ const renderServer = net.createServer((sock) => {
                 sceneChanged();
                 return;
             }
-            case 'hud_probe': {
-                if (!HUD_PROBE) return bad('unknown op hud_probe (BENCH_HUD_PROBE=1 takes it)');
-                const no = (reason) => { log('info', 'renderer: hud probe from ' + st.app + ' refused: ' + reason); writeEv(sock, { ev: 'error', op: 'hud_probe', ref: 0, reason }); };
-                if (m.parked !== 1) return no('parked must be 1');
-                if (!(Number.isInteger(m.ms) && m.ms >= 1000 && m.ms <= 15000)) return no('ms is a whole number from 1000 to 15000');
-                if (probe) return no('a probe of ' + probe.app + ' runs');
-                if (probeRefuse) { const r = probeRefuse; probeRefuse = ''; return no(r); }
-                if (!layerOnHud(conn)) return no('the client has no visible layer on hud');
-                probeStart(conn, sock, st.app, m);
-                return;
-            }
-            case 'hud_probe_end':
-                if (probe && probe.conn === conn && (m.id === undefined || m.id === probe.m.id)) probeEnd('cut_short', 'ended by the client');
-                return;
             case 'unhost':
                 if (!HOST_LAYERS) return bad('unhost to a service without host_layers');
                 if (mapHost && mapHost.conn === conn && m.target === 'map') hostEnd('unhost');
@@ -767,6 +698,71 @@ function restartApp(why) {
 let lastSettings = null;
 let lastStatus = null;
 
+/* ---------- 0.36: the Store's updater and Maps on cluster's logs service, stand-ins (docs/CONTROL.md §6b, §6c) ---------- */
+// Written from the protocol as Cat Clusters uses it (CONTROL.md), not from either program's code, for «Карта › Ещё»
+// on the bench: the updater lists Maps on cluster installed at 0.19.0 with 0.20.0 in its source, an install takes 4 s
+// (download, install) and leaves 0.20.0 with an iDrive restart pending; the logs service saves an archive in 2 s and
+// gives an address of the documentation's range for the phone. Only when this server runs its own fake Waze.
+const benchStands = OWN_WAZE ? (() => {
+    const servers = [];
+    const listen = (file, onConn) => {
+        try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch (e) { /* there */ }
+        try { fs.unlinkSync(file); } catch (e) { /* not there */ }
+        const srv = net.createServer(onConn);
+        srv.on('error', (e) => log('warn', 'bench stand-in ' + path.basename(file) + ': ' + e.message));
+        srv.listen(file);
+        servers.push([srv, file]);
+    };
+    const lines = (c, fn) => { let buf = ''; c.setEncoding('utf8'); c.on('error', () => {}); c.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); let m = null; try { m = JSON.parse(l); } catch (e) { m = null; } if (m) fn(m); } }); };
+    // the updater
+    const upd = { row: { id: 'waze-on-cluster', kind: 'tool', title: 'Maps on cluster', version: '0.20.0', installed: '0.19.0', status: 'update', blocked: null, queued: false, pendingReboot: false, problem: null, error: null },
+        busy: null, clients: new Set() };
+    const updState = (rid) => JSON.stringify(Object.assign({ type: 'state', busy: upd.busy, rebooting: false, components: [upd.row] }, rid !== undefined ? { rid } : {})) + '\n';
+    const updAll = () => upd.clients.forEach((c) => { try { c.write(updState()); } catch (e) { /* gone */ } });
+    const updStep = (ms, fn) => setTimeout(() => { fn(); updAll(); }, ms);
+    // the logs service
+    const lg = { st: { ev: 'state', url: 'http://192.0.2.1:8475/' + require('crypto').randomBytes(16).toString('hex') + '/', saving: false, error: null, saved: null, archives: [] }, clients: new Set() };
+    const lgAll = () => lg.clients.forEach((c) => { try { c.write(JSON.stringify(lg.st) + '\n'); } catch (e) { /* gone */ } });
+    return {
+        start() {
+            listen(process.env.MGU_UPDATER_SOCK, (c) => {
+                upd.clients.add(c);
+                c.on('close', () => upd.clients.delete(c));
+                let greeted = false;
+                const greet = () => { if (!greeted) { greeted = true; try { c.write(updState()); } catch (e) { /* gone */ } } };
+                const t = setTimeout(greet, 1000);
+                lines(c, (m) => {
+                    if (m.op === 'hello') { clearTimeout(t); greet(); return; }
+                    clearTimeout(t); greeted = true;
+                    if (m.op !== 'install' || m.id !== 'waze-on-cluster') { try { c.write(JSON.stringify({ type: 'error', op: m.op, error: 'not taken by the bench', rid: m.rid }) + '\n'); } catch (e) { /* gone */ } return; }
+                    if (upd.row.status !== 'update' || upd.busy || upd.row.queued) { try { c.write(JSON.stringify({ type: 'error', op: 'install', error: 'the bench has nothing to install', rid: m.rid }) + '\n'); } catch (e) { /* gone */ } return; }
+                    log('info', 'bench: the Store installs waze-on-cluster ' + upd.row.version);
+                    upd.row.queued = true;
+                    try { c.write(updState(m.rid)); } catch (e) { /* gone */ }
+                    updStep(1000, () => { upd.row.queued = false; upd.busy = { id: 'waze-on-cluster', phase: 'download', progress: 1200000, total: 4800000 }; });
+                    updStep(2000, () => { upd.busy.progress = 3600000; });
+                    updStep(3000, () => { upd.busy = { id: 'waze-on-cluster', phase: 'install', progress: 4800000, total: 4800000 }; });
+                    updStep(4000, () => { upd.busy = null; upd.row.installed = upd.row.version; upd.row.status = 'installed'; upd.row.pendingReboot = true; });
+                });
+            });
+            listen(process.env.WOC_LOGS, (c) => {
+                lg.clients.add(c);
+                c.on('close', () => lg.clients.delete(c));
+                try { c.write(JSON.stringify(lg.st) + '\n'); } catch (e) { /* gone */ }
+                lines(c, (m) => {
+                    if (m.cmd !== 'save' || lg.st.saving) return;
+                    Object.assign(lg.st, { saving: true, error: null }); lgAll();
+                    setTimeout(() => {
+                        const name = 'woc-logs-' + new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '') + '.tar.gz';
+                        Object.assign(lg.st, { saving: false, saved: name, archives: [{ name, size: 812000, mtime: Date.now() }].concat(lg.st.archives).slice(0, 5) }); lgAll();
+                    }, 2000);
+                });
+            });
+        },
+        stop() { servers.forEach((x) => { try { x[0].close(); } catch (e) { /* gone */ } try { fs.unlinkSync(x[1]); } catch (e) { /* gone */ } }); },
+    };
+})() : null;
+
 /* ---------- Cat Clusters Studio (bench/studio/) ---------- */
 
 const security = require('./studio/lib/security');
@@ -902,10 +898,6 @@ async function handleWeb(req, res) {
         const [status, out] = switchHud(body);
         return security.sendJson(res, status, out);
     }
-    if (req.method === 'POST' && url === '/api/bench/probe') {
-        const [status, out] = probeControl(body);
-        return security.sendJson(res, status, out);
-    }
     if (req.method === 'POST' && url === '/api/bench/alert') {
         const [status, out] = fakeAlertControl(body);
         return security.sendJson(res, status, out);
@@ -1037,6 +1029,7 @@ renderServer.listen(SOCK, () => {
         if (layerCap) log('info', 'layer cap ' + layerCap + ' (BENCH_LAYER_CAP): layers past it get state waiting and are not drawn');
         log('info', 'target hud: ' + hudKey() + (hudKey() === '800x480' ? ' (a G-series HUD; BENCH_HUD=480x240 for the F40\'s)' : ' (the F-series HUD of an F40, slot 0x373; its window and BMW\'s items are approximate)'));
         log('info', 'the service\'s limits: ' + LAYERS_PER_CLIENT + ' layers per connection, ' + TOTAL_LAYERS + ' across every connection, pixel memory ' + (PIXEL_BYTES ? mib(PIXEL_BYTES) : 'unlimited') + ' (every image counted twice)');
+        if (benchStands) benchStands.start();
         if (waze) waze.start();
         else log('info', 'waze: ' + (process.env.BENCH_NO_WAZE === '1' ? 'no fake Waze (BENCH_NO_WAZE=1)' : 'WAZE_STATUS / WAZE_CTL set from outside: start bench/fake-waze.js yourself'));
         if (studio) studio.init();
@@ -1050,6 +1043,7 @@ function shutdown() {
     if (child) child.kill('SIGTERM');
     if (dying) { try { dying.kill('SIGTERM'); } catch (e) { /* gone */ } }
     if (waze) waze.stop();
+    if (benchStands) benchStands.stop();
     try { fs.unlinkSync(SOCK); } catch (e) { /* gone */ }
     process.exit(0);
 }

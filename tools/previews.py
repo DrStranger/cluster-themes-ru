@@ -26,7 +26,8 @@ The hud target checks the bench's HUD is 800x480 the same way.
 The target picks the engine's settings (c_ for the cluster, h_ for the HUD: c_hudLayout, h_hudLayout, ...) and the
 bench page's view (?view=<target>). The bench's settings are put back afterwards. A layout that shows next to nothing
 with the common values gets its own (STATE): the HUD's Auto (0.34.0) shows its oil row at 45 C, else its card would be
-an empty picture. The raw shots are kept in
+an empty picture. Every picture is shot in km/h, °C and bar (0.36.0: UNITS, put back afterwards; till then they were in
+whatever the bench was set to, mostly mph and °F), and its file says so ("units": "metric"). The raw shots are kept in
 ../design/previews-src/cat_clusters/<target>/ (PREVIEWS_RAW=<folder> puts them elsewhere).
 """
 import base64
@@ -51,7 +52,9 @@ HUD_SIZE = {'hud': '800x480', 'hud@480x240': '480x240'}
 SUFFIX = {'hud@480x240': '@480x240'}
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 SKIP = {'off', 'grid', 'mapcal', 'wincal'}           # calibration layouts get no picture
-# the values every picture shows: 3rd gear at 4200 rpm, 61 mph, warm engine, a little boost, braking into a left turn
+# the units every picture shows (the app's shared settings, no engine prefix): km/h, °C and bar, as the car is set
+UNITS = {'units': 'metric', 'tempUnits': 'speed', 'pressureUnits': 'speed', 'powerUnits': 'speed'}
+# the values every picture shows: 3rd gear at 4200 rpm, 98 km/h, warm engine, a little boost, braking into a left turn
 SIGNALS = {'rpm': 4200, 'speed': 98, 'gear': 3, 'oil': 95, 'coolant': 90, 'boost': 1.1, 'torque': 290,
            'fuelL': 38, 'range': 310, 'ambient': 18, 'tyreP': 2.4, 'tyreT': 30, 'gLat': 0.42, 'gLong': -0.3,
            # a made-up song for the Vector layouts' music panel (the bench feeds it as the head unit's now playing)
@@ -152,6 +155,8 @@ def main():
     post(port, '/signals', {'mode': 'manual', 'values': SIGNALS})
     post(port, '/nav', {'scenario': 'off'})             # no fake route: the pictures show the themes without directions
     post(port, '/setting', {'key': p + 'byMode', 'value': False})
+    for k, v in UNITS.items():
+        post(port, '/setting', {'key': k, 'value': v})
     if 'c_nightDim' in defaults and target == 'panel':   # the pictures show the day colours, whatever the time
         post(port, '/setting', {'key': 'c_nightDim', 'value': 'off'})
     if 'h_hudTheme' in defaults and engine == 'hud':     # the HUD's day colours too (Auto shot after sunset came out Night)
@@ -166,14 +171,14 @@ def main():
             shot(port, sz['src'], engine, png)
             whole = Image.open(png).convert('RGB')
             img = whole.crop(sz['crop'])
-            out[name + suffix] = {'big': pack(img, sz['big']), 'small': pack(img, sz['small'])}
+            out[name + suffix] = {'units': UNITS['units'], 'big': pack(img, sz['big']), 'small': pack(img, sz['small'])}
             if 'full' in sz:         # the whole HUD, the layout unmoved (the page's Position tab)
                 out[name + suffix]['full'] = pack(whole, sz['full'])
-            print('  %s: %s' % (name + suffix, ', '.join('%s %d KB' % (k, len(v['z']) // 1024) for k, v in out[name + suffix].items())))
+            print('  %s: %s' % (name + suffix, ', '.join('%s %d KB' % (k, len(v['z']) // 1024) for k, v in out[name + suffix].items() if k != 'units')))
     finally:
         if was:
             hud_size(port, was)
-        for k in (p + 'hudLayout', p + 'byMode', 'c_nightDim' if target == 'panel' else 'h_hudTheme'):
+        for k in (p + 'hudLayout', p + 'byMode', 'c_nightDim' if target == 'panel' else 'h_hudTheme') + tuple(UNITS):
             if k not in defaults:
                 continue
             post(port, '/setting', {'key': k, 'value': saved.get(k, defaults.get(k))})

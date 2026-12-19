@@ -1,25 +1,25 @@
 # SPDX-License-Identifier: MIT
-# Cat Clusters: CarPlay mirror helper, probe build (Store tool cat-clusters-mirror), installed by mgu-deploy.
+# Cat Clusters: CarPlay mirror helper, dormant build 0.4.0 (Store tool cat-clusters-mirror), installed by mgu-deploy.
+# It runs no check (probe.js): it tidies what the probe builds left, writes its status and waits.
 [Unit]
-Description=Cat Clusters: CarPlay mirror probe
+Description=Cat Clusters: CarPlay mirror helper (dormant)
 RequiresMountsFor=/var/opt
 After=local-fs.target winston.service vsomeipd.service
 
 [Service]
-# root: BMW's centre-screen grabber (/run/wayland is root:mgu_wayland 0770), SOME/IP CarPlayManager, /proc of any process
+# root, as the probe builds it replaces ran (their files under /run and /var/opt are root's)
 User=root
 Environment=XDG_RUNTIME_DIR=/run/wayland WAYLAND_DISPLAY=wayland-0 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-# /run/cat-clusters-mirror: status.json (0644) and ctl.sock for the app; kept across restarts
+# /run/cat-clusters-mirror: status.json (0644); kept across restarts
 RuntimeDirectory=cat-clusters-mirror
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=restart
 ExecStart=/usr/bin/node /var/opt/cat-clusters-mirror/current/probe.js
-# Never exits by itself. mgu-deploy's drop-in adds LimitCORE=1 (the grabber child inherits it) and 20 starts per 10 min.
+# Never exits by itself. mgu-deploy's drop-in adds LimitCORE=1 and 20 starts per 10 min.
 Restart=always
 RestartSec=10
 TimeoutStopSec=10
 # In the head unit's slice for standard services, as the Store's own (mgu-updater, mgu-uplink): never ahead of the HMI.
-# No CPU quota in the probe: it would cap the grabber child too and skew what the probe measures.
 Slice=standard.slice
 Nice=10
 MemoryLimit=256M

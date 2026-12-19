@@ -5,11 +5,16 @@
  * (shared/cams_match.js) fed by the position service (shared/position.js) and Vehicle2, and what the displays and the
  * page read. One object for the process, made by main.js in the engines' pass.
  *
- *   const cams = new Cams({ hub, settings, dataDir, appDir, version, log, position, uplink, countries, setTimeout,
+ *   const cams = new Cams({ hub, settings, dataDir, appDir, version, log, position, uplink, countries, route, setTimeout,
  *       clearTimeout, now, mono, fs });     never throws (cams.broken); its Vehicle2 watch at once (it joins the engines'
  *                                           one subscription); no disk, no timer
- *   cams.start()                            after the engines: the store (flash or built-in), position.want(camsOn), the
- *                                           job only while camsOn
+ *   route() -> Maps on cluster's turn       (0.36, waze.js turnNow() of the cluster's engine, or null): before each fix the
+ *                                           matcher gets nav.js routeOf(route(), now()) (its route gate, cams_match.js);
+ *                                           a route() that throws gives null (one log line in 10 minutes); no route(),
+ *                                           no nav.js or a matcher without setRoute: no gate
+ *   cams.start()                            after the engines: the uploader's changes heard (up.onChange), then by the
+ *                                           pairing (0.36, below): the store (flash or built-in) and position.want(camsOn
+ *                                           and paired); the job only while camsOn
  *   cams.status() / cams.onStatus(fn)       the displays: at most 4 a second, the last change always delivered
  *   cams.view() / cams.onView(fn)           the page: at most once a second
  *   cams.checkNow() -> 'ok' | 'wait' | 'busy' | 'off'   «Обновить базу сейчас»: the job due now, at most once in 60 s
@@ -24,7 +29,19 @@
  * view(): { on, started, broken, pos: { state, src, hz, q, ageS, hdg, retried, joined, still }, data: { src, set,
  * serial, built, got, checked, ageDays, rows, countries, attr, lic, note, loadMB }, dl: { state, why, up, checked,
  * nextMs, canCheck }, countries: [{ cc, mode, dflt, mobile, legal, rows }] (all 56), counts }: never a coordinate, a
- * key k or the car's country.
+ * key k or the car's country. data.src: 'server' | 'base' | 'loading' | 'none' (paired, no base) | 'nokey' (no base
+ * because no accepted key, below); dl.state: 'off' | 'noserver' | 'pairing' | 'refused' | 'busy' | 'due' | 'wait' | 'ok'.
+ *
+ * Cameras only after pairing (0.36, the owner's decision): the uploader's view (host and paired) is the gate.
+ * - No key (no server set, or set and not paired yet): no base in memory, none read (neither the flash nor the
+ *   built-in), the position not wanted (pos.state 'off'), no status (no warning, no card): data.src 'nokey'.
+ * - Paired: the flash's server pack, else the built-in base until the server's first pack replaces it.
+ * - Unpaired again (403 pending, «Отключить», «Подключить заново»): the base leaves memory; the flash stays.
+ * - The server refuses the key (an index or pack answer 401 / 403 with the server's own error code, never 'pending':
+ *   bad_token, no_token, wrong_car, revoked...): the base leaves memory and the server's pack leaves the flash
+ *   (pack.json.gz, pack.json), and data/cams/refused ('refused <code>') keeps the cameras off over restarts, until the
+ *   server answers 200 again or a new pairing starts (host set, not paired). A network error, a 5xx, a 429, a 401 / 403
+ *   without the server's code drop nothing.
  *
  * The files (data/cams, 0700, made at the first write): pack.json.gz (the server's pack byte for byte, its SHA-256
  * checked, at most 2 MiB, written atomically 0600), pack.json ({ v: 1, set, etag, serial, sha256, bytes, count, built,
@@ -82,6 +99,8 @@ const ETAG_RE = /^"\d{1,9}-[0-9a-f]{8}"$/;
 const SET_RE = /^[a-z]{2}$|^(balkans|europe)$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
 const CC_RE = /^[A-Z]{2}$/;
+const CODE_RE = /^[a-z][a-z0-9_]{0,39}$/;          // the server's own error code (server/lib/http.js apiError)
+const REFUSED_FILE = 'refused';
 const TMP_RE = /^\..+\.(\d+)\.\d+\.tmp$/;
 const TLS_RE = /^(CERT_|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED|ERR_TLS_|ERR_SSL_|HOSTNAME_)|^(EPROTO|ALTNAME)$/;   // ALTNAME: the uploader's code for Node 8's name error
 const MODES = ['warn', 'zone', 'off'];
@@ -131,6 +150,8 @@ class Cams {
         this.RecStore = o.RecStore || load('./rec_store');
         this.RS = o.RecSignals && typeof o.RecSignals.decode === 'function' ? o.RecSignals : load('./rec_signals');
         this.packOpen = typeof o.packOpen === 'function' ? o.packOpen : null;
+        this.route = typeof o.route === 'function' ? o.route : null;
+        this.Nav = this.route ? (o.Nav && typeof o.Nav.routeOf === 'function' ? o.Nav : load('./nav')) : null;
         if (!this.Store || !this.Matcher || !this.C) throw new Error('cams_store.js, cams_match.js or cams_countries.js missing');
         this.st = this.RS && typeof this.RS.newState === 'function' ? this.RS.newState() : {};
         this.on = false;
@@ -160,6 +181,10 @@ class Cams {
         this.crashedSha = null;         // and the SHA-256 of its bytes: a download of the same bytes is not loaded either
         this.sticky = null;             // the flash pack not loaded at the start: 'crashed' | 'memory' (until another pack loads)
         this.loadMB = null;
+        this.keyed = null;              // 0.36: the gate (paired and not refused; null: not looked at yet)
+        this.wanted = null;             // position.want() last given
+        this.refused = false;           // the server refused the key (its pack deleted; data/cams/refused)
+        this.unUp = null;               // the uploader's onChange, undone at stop()
         this.jobRemove = null;
         this.modeArr = []; this.mobArr = []; this.lhtArr = [];
         this.matcher = new this.Matcher({
@@ -196,9 +221,18 @@ class Cams {
             }
         } catch (e) { this._err('settings', e); }
         try { this._cleanTmp(); } catch (e) { this._err('tmp', e); }
+        try { if (this._readRefused()) { this.refused = true; this.why = 'refused'; } } catch (e) { this._err('refused', e); }
         try {
             if (this.position && typeof this.position.onFix === 'function') this.unFix = this.position.onFix((f) => this._fix(f));
         } catch (e) { this._err('position', e); }
+        // the pairing comes and goes with the uploader's view (server.json read later than this, «Принять», 403 pending,
+        // «Отключить», «Подключить заново»): every change of it looks at the gate again
+        try {
+            if (this.up && typeof this.up.onChange === 'function') {
+                const u = this.up.onChange(() => { try { this._gate(); } catch (e) { this._err('gate', e); } });
+                this.unUp = typeof u === 'function' ? u : null;
+            }
+        } catch (e) { this._err('uploader', e); }
         this._apply(true);
     }
 
@@ -249,6 +283,7 @@ class Cams {
             if (this.statusTimer) { this.clearTimeout(this.statusTimer); this.statusTimer = null; }
             if (this.viewTimer) { this.clearTimeout(this.viewTimer); this.viewTimer = null; }
             if (this.unFix) { this.unFix(); this.unFix = null; }
+            if (this.unUp) { this.unUp(); this.unUp = null; }
             this.statusFns = []; this.viewFns = [];
         } catch (e) { this._err('stop', e); }
     }
@@ -270,12 +305,9 @@ class Cams {
             if (first || on !== this.on) {
                 this.on = on;
                 if (on) {
-                    if (this.position) this.position.want(true);
                     this._jobOn();
                     this._say('info', 'cams: on');
-                    this._ensureLoad();
                 } else {
-                    if (this.position) this.position.want(false);
                     this._jobOff();
                     this._stopTick();
                     this.matcher.setStore(this.store);
@@ -286,8 +318,107 @@ class Cams {
                 }
             }
         } catch (e) { this._err('apply', e); }
+        // the position and the base by camsOn and the pairing (the gate)
+        try { this._gate(); } catch (e) { this._err('gate', e); }
         this._emit();
         this._viewChanged();
+    }
+
+    /* ---------------- the pairing (0.36: cameras only with an accepted key) ---------------- */
+
+    /** The uploader's view says a server is set and this car paired with it. */
+    _paired(v) { return !!(v && v.host && v.paired); }
+
+    /**
+     * The gate looked at again (the start, camsOn, every change of the uploader's view): a new pairing starting (host
+     * set, not paired: «Подключить заново», another server) ends a refusal; paired and not refused: the position (with
+     * camsOn) and the base (flash, else built-in); else no base in memory and no position.
+     */
+    _gate() {
+        if (this.stopped || !this.started) return;
+        const v = this._upView();
+        if (this.refused && v && v.host && !v.paired) this._unrefuse('pairing');
+        const keyed = this._paired(v) && !this.refused;
+        if (keyed !== this.keyed) {
+            const was = this.keyed;
+            this.keyed = keyed;
+            if (!keyed) this._drop();
+            if (keyed) this._say('info', 'cams: paired: the base loads');
+            else if (was !== null || this.refused) this._say('info', 'cams: ' + (this.refused ? 'refused' : 'not paired') + ': no base, no warnings');
+        }
+        const want = !!(this.on && keyed);
+        if (want !== this.wanted) {
+            this.wanted = want;
+            if (this.position) { try { this.position.want(want); } catch (e) { this._err('position', e); } }
+        }
+        if (want) this._ensureLoad();
+        this._emit();
+        this._viewChanged();
+    }
+
+    /** No base in memory (no key, or refused): nothing shown, the next pairing loads again (the flash, else the built-in). */
+    _drop() {
+        this.store = null;
+        this.src = 'none';
+        this.pending = null;
+        this.lastFixT = null;
+        try {
+            this.matcher.setStore(null);
+            this.matcher.ticket = null;            // a toll ticket holds no row, but its average is a warning too
+            this._modes();
+        } catch (e) { this._err('drop', e); }
+        this.loadStarted = false;
+        this.baseTried = false;
+        this._stopTick();
+    }
+
+    /**
+     * The server refused the key (its own code: bad_token, no_token, wrong_car, revoked...): the base out of memory, the
+     * server's pack off the flash, the refusal kept on the flash (the next start loads nothing either).
+     */
+    _refusedBy(code) {
+        const first = !this.refused;
+        this.refused = true;
+        this.why = 'refused';
+        this.meta = null; this.checked = null; this.checkedMono = null;
+        this.live = null; this.pick = null; this.sticky = null;
+        this._drop();
+        this._wipeFlash();
+        if (first) {
+            this._markRefused(code);
+            this._say('warn', 'cams: the server refused the car (' + code + '): its base deleted, no warnings until paired again');
+        }
+        this._gate();
+    }
+
+    /** The refusal over (the server answered 200 again, or a new pairing started): its mark gone. */
+    _unrefuse(why) {
+        this.refused = false;
+        if (this.why === 'refused') this.why = null;
+        try { if (this._dirState() === 'ok') this.fs.unlinkSync(path.join(this.dir, REFUSED_FILE)); } catch (e) { if (!e || e.code !== 'ENOENT') this._err('refused', e); }
+        this._say('info', 'cams: refusal over (' + why + ')');
+    }
+
+    /** data/cams/refused there (a refusal of an earlier run). */
+    _readRefused() {
+        if (this._dirState() !== 'ok') return false;
+        try { return this.fs.lstatSync(path.join(this.dir, REFUSED_FILE)).isFile(); } catch (e) { return false; }
+    }
+
+    _markRefused(code) {
+        if (!this._ensureDir()) return;
+        const RS = this.RecStore;
+        if (!RS || typeof RS.writeFileAtomicSync !== 'function') return;
+        const err = RS.writeFileAtomicSync(path.join(this.dir, REFUSED_FILE), 'refused ' + code, { fs: this.fs, mode: 0o600, pid: this.pid });
+        if (err) this._err('refused', err);
+    }
+
+    /** The server's pack off the flash (pack.json.gz, pack.json); .loading stays (its SHA-256 only, no row). */
+    _wipeFlash() {
+        if (this._dirState() !== 'ok') return;
+        ['pack.json.gz', 'pack.json'].forEach((n) => {
+            try { this.fs.unlinkSync(path.join(this.dir, n)); } catch (e) { if (!e || e.code !== 'ENOENT') this._err('wipe', e); }
+        });
     }
 
     _jobOn() {
@@ -337,9 +468,17 @@ class Cams {
         if (this.stopped || !this.on || !this.started) return;
         try {
             this.lastFixT = isNum(f && f.t) ? f.t : this.mono();
+            if (this.route && this.Nav && typeof this.matcher.setRoute === 'function') this.matcher.setRoute(this._route());
             this.matcher.fix(f);
             this._after(this.mono());
         } catch (e) { this._err('fix', e); }
+    }
+
+    /** The route's next turn for the matcher's gate now (nav.js routeOf), or null. */
+    _route() {
+        let w = null;
+        try { w = this.route(); } catch (e) { this._err('route', e); return null; }
+        return w ? this.Nav.routeOf(w, this.now()) : null;
     }
 
     /** After the matcher moved: a waiting base swapped in when it is free, the status, the tick while busy. */
@@ -457,17 +596,20 @@ class Cams {
 
     _counts() {
         const c = this.matcher ? this.matcher.counts : null;
-        if (!c) return { warned: 0, kinds: { fixed: 0, red: 0, section: 0, zone: 0, mobile: 0 }, passed: 0, lost: 0, parallel: 0, sections: 0 };
-        return { warned: c.warned, kinds: Object.assign({}, c.kinds), passed: c.passed, lost: c.lost, parallel: c.parallel, sections: c.sections };
+        if (!c) return { warned: 0, kinds: { fixed: 0, red: 0, section: 0, zone: 0, mobile: 0 }, passed: 0, lost: 0, parallel: 0, sections: 0, routeDrop: 0 };
+        return { warned: c.warned, kinds: Object.assign({}, c.kinds), passed: c.passed, lost: c.lost, parallel: c.parallel, sections: c.sections, routeDrop: c.routeDrop || 0 };
     }
 
     _posView() {
         const t = this.mono();
         const sp = this._speedNow(t);
         const still = sp === null || sp < SPEED_HOLD_KMH;
+        const none = (state) => ({ state, src: null, hz: { nav: 0, gnss: 0 }, q: null, ageS: null, hdg: null, retried: false, joined: false, still });
+        // no accepted key (0.36): the position is not wanted, so never a fault of it (no card «КАМЕРЫ НЕ РАБОТАЮТ»)
+        if (!this.keyed) return none('off');
         let p = null;
         try { p = this.position ? this.position.view() : null; } catch (e) { p = null; }
-        if (!p) return { state: this.on ? 'error' : 'off', src: null, hz: { nav: 0, gnss: 0 }, q: null, ageS: null, hdg: null, retried: false, joined: false, still };
+        if (!p) return none(this.on ? 'error' : 'off');
         return { state: p.state, src: p.src, hz: { nav: p.hz ? p.hz.nav : 0, gnss: p.hz ? p.hz.gnss : 0 }, q: p.q, ageS: p.ageS, hdg: p.hdg, retried: !!p.retried, joined: !!p.joined, still };
     }
 
@@ -480,7 +622,7 @@ class Cams {
         const t = this.mono(), now = this.now();
         const s = this.store;
         const meta = s ? s.meta : null;
-        const src = this.loading && !s ? 'loading' : this.src;
+        const src = !this.keyed ? 'nokey' : this.loading && !s ? 'loading' : this.src;
         let ageDays = null;
         if (src === 'server' && this.checked !== null && now >= CLOCK_FLOOR && now >= this.checked) ageDays = Math.floor((now - this.checked) / DAY);
         if (src === 'base' && meta && meta.built) { const b = Date.parse(meta.built); if (isNum(b) && now >= CLOCK_FLOOR && now >= b) ageDays = Math.floor((now - b) / DAY); }
@@ -496,11 +638,12 @@ class Cams {
         if (!this.on) state = 'off';
         else if (!v || !v.host) state = 'noserver';
         else if (!v.paired) state = 'pairing';
+        else if (this.refused) state = 'refused';
         else if (this.reqBusy || this.serverLoading) state = 'busy';
         else if (due === 0) state = 'due';
         else if (this.why) state = 'wait';
         else state = 'ok';
-        const canCheck = state !== 'off' && state !== 'noserver' && state !== 'pairing' && state !== 'busy' && !this.loading && !!this.jobRemove &&
+        const canCheck = state !== 'off' && state !== 'noserver' && state !== 'pairing' && state !== 'refused' && state !== 'busy' && !this.loading && !!this.jobRemove &&
             (this.lastForce === null || t - this.lastForce >= CHECK_EVERY_MS || t < this.lastForce);
         const dl = { state, why: this.why, up: v ? v.state : null, checked: this.checked, nextMs: isNum(due) && due > 0 ? Math.round(due) : null, canCheck };
         const rows = s ? s.rowsByCc() : {};
@@ -553,13 +696,15 @@ class Cams {
     /* ---------------- the base: flash, built-in, swap ---------------- */
 
     _ensureLoad() {
-        if (this.loadStarted || this.stopped) return;
+        // (a load still running from before an unpairing: its own end offers the base, taken only while paired)
+        if (this.loadStarted || this.loading || this.stopped) return;
         this.loadStarted = true;
         this.loading = true;
         this._viewChanged();
         this._loadFlash(() => {
             try { if (!this.store && !this.pending) this._loadBase(); } catch (e) { this._err('base', e); }
             this.loading = false;
+            this.loadStarted = !!this.keyed;          // unpaired meanwhile: the next pairing loads again
             this._viewChanged();
             this._emit();
             this._nudge();
@@ -655,7 +800,9 @@ class Cams {
     _saveMeta() {
         if (!this.meta || this.diskBad || this._dirState() !== 'ok') return;
         this.saving++;
-        this._writeMeta(this.meta).then((err) => { this.saving--; if (err) this._err('pack.json', err); }, (e) => { this.saving--; this._err('pack.json', e); });
+        // a refusal meanwhile: the pack.json this write put back goes again
+        const after = () => { if (this.refused) this._wipeFlash(); };
+        this._writeMeta(this.meta).then((err) => { this.saving--; if (err) this._err('pack.json', err); after(); }, (e) => { this.saving--; this._err('pack.json', e); after(); });
     }
 
     _loadingFile() { return path.join(this.dir, '.loading'); }
@@ -809,7 +956,7 @@ class Cams {
 
     /** The built-in base (apps/cat_clusters/cams/base.json in cams.pack), once per process, only with no server base. */
     _loadBase() {
-        if (this.baseTried || !this.appDir) return;
+        if (this.baseTried || !this.appDir || !this.keyed) return;
         this.baseTried = true;
         let pk = null;
         try {
@@ -836,6 +983,7 @@ class Cams {
 
     /** A new base: now when the matcher is free, else once it is (10 minutes at most). */
     _offer(store, src) {
+        if (!this.keyed) return;                // unpaired or refused meanwhile: not taken (0.36)
         const t = this.mono();
         if (!this.store || !this.matcher.busy(t)) { this._swap(store, src, 0); return; }
         this.pending = { store, src, since: t };
@@ -958,6 +1106,8 @@ class Cams {
         if (s === 422) { this.pick = null; this._fail('format', WAIT.format); return; }
         if (s >= 400 && s < 500 && s !== 401 && s !== 403 && s !== 429) { this.pick = null; this._fail('bad_request', WAIT.bad_request); return; }
         this._netFail(r);
+        // 0.36: the server itself refused the key (its own code; 'pending' is the uploader's: pair again)
+        if ((s === 401 || s === 403) && !(r && r.err) && code !== null && code !== 'pending' && CODE_RE.test(code)) this._refusedBy(code);
     }
 
     _refuse(code) {
@@ -994,6 +1144,7 @@ class Cams {
         try { r = await get(INDEX_PATH); } finally { this.reqBusy = false; }
         this._logAnswer('index', r);
         if (!r || r.status !== 200) { this._answer(r); return; }
+        if (this.refused) { this._unrefuse('accepted'); this._gate(); }      // the server takes the key again
         const ix = this._index(r.json);
         if (!ix) { this._fail('bad_index', WAIT.bad_index); return; }
         this.live = Object.keys(ix.cc).length ? ix.cc : this.live;

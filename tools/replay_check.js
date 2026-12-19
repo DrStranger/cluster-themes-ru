@@ -23,9 +23,10 @@
  *   6. The turn samples (by, exact, steps, states) and by_turn at the acquire (a route 3 s old there: none|).
  *   7. c1: without setRoute / routeOf exit 2 'no_route_gate'; with a stand-in gate, setRoute before every fix with the
  *      recorded route aged to the fix, null without one; t_err from rtInfo's T against the track's half-turn point.
- *   8. Parity (once shared/cams_match.js has setRoute and shared/nav.js routeOf): live shared/cams.js on a virtual clock
- *      with a stand-in woc (its route hook) -> rec_signals.js turnTick's columns -> replayed c1: every acquire and end
- *      the same at the same time, a route-drop among them (a camera 60 m straight on past the corner); a route handed
+ *   8. Parity (once shared/cams_match.js has setRoute and shared/nav.js routeOf): live shared/cams.js on a virtual clock,
+ *      paired through a stand-in uploader (0.36 loads a base only then), with a stand-in woc (its route hook)
+ *      -> rec_signals.js turnTick's columns -> replayed c1: every acquire and end
+ *      the same at the same time, a route-drop among them (a camera 67 m straight on past the corner); a route handed
  *      2.5 s old (3 s at the fixes) gates nothing live and nothing in the replay.
  *   9. The command line: arguments and exit codes, the set it picks, --since / --until / --car, stdout one JSON line.
  *  10. Privacy: the output has only the keys of the schema, no number with 4 or more decimals, no id, time or
@@ -562,9 +563,12 @@ function vclock(mono, wall) {
     return c;
 }
 
-// the parity drive's cameras: the main drive's and one 60 m straight on past the corner, on the right edge (taken on the
-// way in, then dropped by the route's gate)
-const CAMS_PAR = CAMS.concat([{ id: 'c10', p: pt(1575, 3), bearing: 0, type: 'fixed' }]);
+// the parity drive's cameras: the main drive's and one 67 m straight on past the corner, on the right edge (taken on the
+// way in, then dropped by the route's gate). Not at the gate's 60 m floor, where a metre of the anchor decides: it has to
+// be inside the tolerance while the text's step is 50 m (86 m at 50 km/h) and past the floor once it is 10 m, whichever
+// metres the anchor comes from. The shown text puts the anchor up to 30 m early, woc's own metres (WOC_OWN_M) do not:
+// 61..72 m pass both ways, 60 m fails with woc's metres, 73 m and more with the text's (never taken).
+const CAMS_PAR = CAMS.concat([{ id: 'c10', p: pt(1582, 3), bearing: 0, type: 'fixed' }]);
 const PAR_EV = ['acquire', 'passed', 'lost', 'parallel', 'lost-nofix', 'route-drop', 'switch'];
 
 /**
@@ -596,7 +600,10 @@ function parityRun(store, parObj, ageMs) {
     const pos = { want() {}, onFix: (fn) => { fixFns.push(fn); return () => {}; }, retry: () => true,
         view: () => ({ state: 'ok', src: 'nav', hz: { nav: 1, gnss: 1 }, q: 'map', ageS: 0, hdg: 'nav', retried: false, joined: false }) };
     const log = { info() {}, warn: (x) => warns.push(String(x)), error: (x) => warns.push(String(x)) };
-    const cams = new Cams({ hub, settings: { get: () => undefined, onChange() {} }, dataDir: tmpDir(), appDir: '/the/app', version: '0.36.0', log, position: pos, countries: CCS,
+    // 0.36: Cams loads a base only once the car is paired (the uploader's view: a server set and paired), so the live
+    // side gets an uploader stand-in that is paired and idle; without it cams.store stays null and nothing is matched
+    const uplink = { addJob: () => () => {}, view: () => ({ host: 'h', paired: true, state: 'idle' }), onChange: () => () => {} };
+    const cams = new Cams({ hub, settings: { get: () => undefined, onChange() {} }, dataDir: tmpDir(), appDir: '/the/app', version: '0.36.0', log, position: pos, countries: CCS, uplink,
         setTimeout: c.setTimeout, clearTimeout: c.clearTimeout, now: c.now, mono: c.monoFn, route: () => w, Nav: NAV,
         memoryUsage: () => ({ rss: 64 * 1048576, heapUsed: 0, external: 0 }), packOpen: () => ({ has: () => true, json: () => JSON.parse(J(parObj)) }) });
     const live = [];
@@ -613,7 +620,7 @@ function parityRun(store, parObj, ageMs) {
     cams.start();
     const out = { wired: !cams.broken && typeof cams.route === 'function' && !!cams.store && cams.store.n === store.n && v2.length === 1 && fixFns.length === 1 && typeof ev0 === 'function',
         colOk: false, warns, live, got: null, rep: null, samples: 0, wocExact: 0 };
-    out.diag = J([cams.broken, typeof cams.route, cams.store && cams.store.n, v2.length, fixFns.length, warns]);
+    out.diag = J([cams.broken, typeof cams.route, cams.store && cams.store.n, v2.length, fixFns.length, warns, 'keyed ' + cams.keyed]);
     // the recorder's side: shared/rec_signals.js turnTick each tick (a sample when the status object is a new one)
     const sig = new RS({ mono: c.monoFn, now: c.now });
     const TK = RS.TURN_KEYS || [];
@@ -657,7 +664,7 @@ function checkParity() {
     const nAcq = live.filter((x) => x[0] === 'acquire').length, nDrop = live.filter((x) => x[0] === 'route-drop').length;
     const c10 = live.filter((x) => x[1] === rowOf(store, 'c10')).map((x) => x[0]);
     ok(nDrop >= 1 && J(c10) === J(['acquire', 'route-drop']) && nAcq >= 5,
-        '8 the live drive has a route-drop: the camera 60 m straight on past the corner, taken on the way in, dropped by the route', J(live));
+        '8 the live drive has a route-drop: the camera 67 m straight on past the corner, taken on the way in, dropped by the route', J(live));
     ok(J(A.got) === J(live), '8 parity: live Cams (routeOf before each fix) -> the recorder\'s turn columns -> replayed c1: every acquire and end the same, at the same time', J([live, A.got]));
     const V1 = A.rep.res.variants.c1, T1 = A.rep.res.turns;
     const btDrop = Object.keys(V1.by_turn).reduce((n, k) => n + V1.by_turn[k].route_drop, 0);

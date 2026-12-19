@@ -4,33 +4,38 @@
  * Views as in page_views.js ({ title, hint, draw, open, leave, shown }); page.js loads this file with care (a broken
  * file never stops the page: its tile then says "did not start").
  *
- *   tiles(p)       More's 10th tile, after Demo (before Checks and All settings): its value line is the first that applies of: no recorder, off,
- *                  cannot write, a server problem, recording, no server, all sent (when), waiting for the car
+ *   tiles(p)       More's 10th tile, after Demo: its value line is the first that applies of: no recorder, off,
+ *                  cannot write, recording, no server, all sent (when), waiting for the car (0.36: the recording's
+ *                  state only; the server's problems are «Сервер»'s tile, page_server.js)
  *   VIEWS.rec      the view: left RECORDING (the switch "Record trips", the state, what the flash holds, warnings),
- *                  right SENDING (the server row, the upload's state, the pairing code, "Send now"), "Erase all"
- *   devLine(p)     one line for Checks > Developer details (English; never the key, the host or a position), with
+ *                  right SENDING (the row «Сервер ›» with «Сервер»'s line: it opens «Сервер», the upload's state,
+ *                  "Send now"), "Erase all"
+ *   VIEWS.server   page_server.js's view «Сервер» (0.36: the address, the pairing code, «Подключить заново» and
+ *                  «Отключить» moved there), merged here so that page.js, which merges this file's views, opens it
+ *   devLine(p)     one line for the developer mode's «Общее» (English; never the key, the host or a position), with
  *                  the GPS watch breaker's state (view().watch: 'hung' now, or 'skipped' after a hang last run)
  *
  * What it reads: p.rec.view() (shared/recorder.js view(): { on, autoStart, rec, why, full, trip, gps, store, up }),
  * the kit store's "recOn" (p.kget / p.kset: it belongs to neither engine) and the engines' own speed (hud.js _moving(),
- * 3 km/h: the server's address is typed only parked). What it calls: rec.setHost(text) after the head unit's keyboard
- * (ctx.spell, kit/runtime/speller.js), forget(), sendNow(), reconnect() (a new key for the same server, no typing),
- * wipe(), pageOpen(bool) as the view opens and closes, or the screen hides and shows again with it on top. The view
- * never changes what view() returns (it may be frozen) and writes nothing to disk itself.
+ * 3 km/h). What it calls: sendNow(), wipe() (0.36: setHost, forget, reconnect and pageOpen are «Сервер»'s,
+ * page_server.js). The view never changes what view() returns (it may be frozen) and writes nothing to disk itself.
  * Every recorder call is guarded: a throw or a rejection is logged once and the page goes on.
  * Plain Node 8 (the car's 8.16.2).
  */
 const PT = require('./page_text');
+const S = require('./page_style');
+// «Сервер» (0.36), loaded with care: a broken file leaves «Самописец» as it is, with no row to open it
+let SV = null;
+try { SV = require('./page_server'); } catch (e) { SV = null; }
 
 const L = PT.L;
-const X = 292, X1 = 1584, BW = X1 - X;          // the body
+const X = S.X, X1 = S.X1, BW = S.BW;            // the body
 const CW = (BW - 24) / 2, XR = X + CW + 24;      // two columns, as "Car and units"
-const C = { text: '#eef2f8', dim: '#8a96a8', amber: '#f0a830', blueHi: '#5aa2ff', white: '#ffffff' };
+const C = S.C;
 const MB = 1048576;
-const BTN_Y = 484;                               // the buttons' row (as Checks)
-// up.state: the states in which "Send now" can't do anything; those in which the server is set but not reached
+const BTN_Y = 484;                               // the buttons' row (as the developer view's)
+// up.state: the states in which "Send now" can't do anything
 const NO_SEND = ['none', 'noserver', 'offline', 'hotspot', 'notrouted', 'clock', 'pairing', 'refused'];
-const NO_NET = ['offline', 'hotspot', 'notrouted'];
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /* ---------------- the recorder, guarded ---------------- */
@@ -65,7 +70,6 @@ const storeOf = (v) => (v && v.store && typeof v.store === 'object' ? v.store : 
 const upOf = (v) => (v && v.up && typeof v.up === 'object' ? v.up : {});
 const hostOf = (v) => { const h = upOf(v).host; return typeof h === 'string' && h ? h : ''; };
 const recOn = (p) => p.kget('recOn') === true;
-function pageOpen(p, on) { call(p, 'pageOpen', !!on); }
 
 /* ---------------- words ---------------- */
 function mb(bytes) { return PT.num(num(bytes) / MB, 1); }
@@ -105,7 +109,6 @@ function tileLine(p, v) {
     if (!recOn(p)) return { text: L('off'), warn: false };
     const st = storeOf(v), up = upOf(v), size = mb(st.bytes);
     if (v.rec === 'error') return { text: L('cannot write'), warn: true };
-    if (['refused', 'tls', 'full'].indexOf(up.state) >= 0) return { text: L('server · problem · {0} MB', size), warn: true };
     if (v.rec === 'rec') return { text: L('recording · {0} MB', size), warn: false };
     if (up.state === 'noserver') return { text: L('no server · {0} MB', size), warn: false };
     if (num(st.unsentSegs) === 0 && when(p, st.lastSentAt)) return { text: L('sent · {0}', when(p, st.lastSentAt)), warn: false };
@@ -147,75 +150,10 @@ function upLine(p, v) {
         default: return { text: L('Sending is not available'), warn: false };
     }
 }
-/** What the server row's note says after the keyboard (design 8.3): the setHost refusal or the keyboard's failure. */
-const MSG = {
-    keyboard: () => L('The iDrive keyboard did not open'),
-    latin: () => L('Type the address in Latin letters'),
-    format: () => L('This does not look like a site address'),
-    https: () => L('The address needs https'),
-    none: () => L('Sending is not available'),
-};
-const msgOf = (k) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(MSG, k) ? MSG[k]() : '');
-
-/** The car moves (either engine's own data, 3 km/h as kit/runtime/parked.js; the demo drive never counts). */
-function moving(p) {
-    return p.live.some((e) => { try { return !!(e.hud._moving && e.hud._moving()); } catch (x) { return false; } });
-}
-
-/* ---------------- the server's address ---------------- */
-/** The head unit's keyboard, then rec.setHost(text); v keeps the answer for the note (v.msg). Parked only. */
-function typeHost(p, v) {
-    if (!p.rec || moving(p)) { p.kick(); return; }
-    const seq = v.spellSeq = (v.spellSeq || 0) + 1;
-    v.msg = null;
-    let asked;
-    try {
-        asked = typeof p.ctx.spell === 'function' ? Promise.resolve(p.ctx.spell(L('Server address'))) : Promise.reject(new Error('no keyboard in this kit'));
-    } catch (e) { asked = Promise.reject(e); }
-    asked.then((text) => {
-        if (seq !== v.spellSeq) return undefined;
-        // left without typing (or only spaces): nothing happens
-        if (text == null || !String(text).trim()) return undefined;
-        return later(p, 'setHost', String(text)).then((r) => {
-            if (seq !== v.spellSeq) return;
-            v.msg = r && r.ok === true ? null : r && msgOf(r.why) ? r.why : r ? 'format' : 'none';
-        });
-    }, (e) => {
-        if (seq !== v.spellSeq) return;
-        oops(p, 'keyboard', e);
-        v.msg = 'keyboard';
-    }).then(() => p.kick(), () => p.kick());
-}
-/** The server row: the keyboard (no server yet), or Another address / Disconnect (asked first). */
-function serverRow(p, v) {
-    if (!p.rec || moving(p)) { p.kick(); return; }
-    const host = hostOf(viewOf(p));
-    if (!host) { typeHost(p, v); return; }
-    p.pick({
-        title: L('Server'), value: null,
-        options: [['other', L('Another address')], ['forget', L('Disconnect from the server')]],
-        set: (x) => {
-            if (x === 'other') { typeHost(p, v); return; }
-            if (x !== 'forget') return;
-            p.ask({
-                title: L('Disconnect from the server {0}?', host),
-                lines: [L('The trips stay on the flash. To send again, set the server and confirm the code.')],
-                yes: L('Disconnect'), no: L('Cancel'),
-                run: () => { v.msg = null; later(p, 'forget').then(() => p.kick()); },
-            });
-        },
-    });
-}
-
 /* ---------------- the view ---------------- */
 const rec = {
     title: () => L('Recorder'),
     hint: () => L('Records the sensors and GPS of every drive and sends them to your server when iDrive has internet.'),
-    open(p) { pageOpen(p, true); },
-    // (an address typed and confirmed still goes to the recorder: the keyboard covers the page, nothing leaves under it)
-    leave(p, v) { v.msg = null; pageOpen(p, false); },
-    /** page.js: the app's screen hid or showed again with this view on top. */
-    shown(p, v, on) { pageOpen(p, on); },
     draw(p, cv, v) {
         const view = viewOf(p), st = storeOf(view), up = upOf(view), on = recOn(p), there = !!(p.rec && view);
         // left: what is recorded and kept
@@ -231,46 +169,21 @@ const rec = {
             if (on && !auto) y = p.note(cv, X, y + 6, L('Records only while Cat Clusters is open: turn on "Start with the car"'), CW, { color: C.amber, lines: 2 });
             if (view.gps === 'none') p.note(cv, X, y + 6, L('No GPS from the car: recording without it'), CW, { lines: 2 });
         }
-        // right: where it goes
+        // right: where it goes; the server itself is «Сервер»'s (0.36): its line here, a press opens it
         p.label(cv, XR, 78, L('SENDING'), CW);
-        const host = hostOf(view), stopped = !moving(p);
-        // (no recorder: the row is no place to press, and says nothing of typing)
-        let ry = p.pickRow(cv, XR, 92, CW, L('Server'), host || L('not set'), there ? () => serverRow(p, v) : null, 'rec:server', null, { color: host ? C.blueHi : C.dim });
-        const msg = !stopped ? L('Parked only') : msgOf(v.msg);
-        if (there) ry = p.note(cv, XR, ry + 18, msg || L('Type it once in Latin letters: only the site name, no passwords.'), CW, { color: msg ? C.amber : C.dim, lines: 2 });
+        let ry = 92;
+        if (SV) {
+            let warn = false, line = '';
+            try { line = SV.tileValue(p); warn = SV.tileWarn(p); } catch (e) { line = ''; }
+            ry = p.pickRow(cv, XR, ry, CW, L('Server'), line, () => SV.open(p), 'rec:server', null, { color: warn ? C.amber : C.text });
+        }
         const ul = there ? upLine(p, view) : { text: L('Sending is not available'), warn: false };
         p.tx(cv, ul.text, XR, ry + 30, 24, ul.warn ? C.amber : C.text, { font: 'bold', maxW: CW });
-        ry += 46;
-        // pairing: the code to accept on the server's page (its address with a port or a path, when the uploader says it)
-        const page = typeof up.url === 'string' && up.url ? up.url : host;
-        if (there && up.state === 'pairing' && up.code) {
-            p.label(cv, XR, ry + 34, L('CODE FOR THE SERVER'), CW);
-            p.tx(cv, codeText(up.code), XR, ry + 90, 44, C.white, { font: 'bold', maxW: CW, spacing: 4 });
-            p.note(cv, XR, ry + 124, L('Open {0} on your phone and press "Accept" next to this code', page), CW, { lines: 2 });
-        } else if (there && up.state === 'pairing' && up.why === 'off') {
-            p.note(cv, XR, ry + 12, L('The server takes no new cars'), CW, { color: C.amber, lines: 2 });
-        } else if (there && up.state === 'pairing' && up.why === 'error') {
-            // /pair failed (404, 401, 5xx, no answer): most often an address with more than the site's name
-            p.note(cv, XR, ry + 12, L('Check the address: only the site name, e.g. rec.example.com'), CW, { lines: 2 });
-        } else if (there && up.state === 'pairing' && up.why === 'busy') {
-            // 429: junk pairings hold the server's places (the status line says it)
-            p.note(cv, XR, ry + 12, L('Reject the extra ones on the server\'s "Cars and pairing" page'), CW, { lines: 2 });
-        } else if (there && up.state === 'pairing') {
-            // no code yet: the pairing window closed on the server (why 'closed'), or not asked yet
-            p.note(cv, XR, ry + 12, L('Open {0} on your phone and press "Open pairing": the code shows here', page), CW, { lines: 2 });
-        } else if (there && host && up.paired === false && NO_NET.indexOf(up.state) >= 0) {
-            p.note(cv, XR, ry + 12, L('The code shows when iDrive has internet'), CW, { lines: 2 });
-        }
-        // the buttons: Send now (Connect again when the server refused the car's key), then Erase all
-        const bw = CW;
-        if (there && up.state === 'refused' && typeof p.rec.reconnect === 'function') {
-            p.button(cv, XR, BTN_Y, bw, 64, L('Connect again'), () => { v.msg = null; later(p, 'reconnect').then(() => p.kick()); }, 'rec:send', { primary: true });
-        } else {
-            const can = there && NO_SEND.indexOf(up.state || 'none') < 0 && (num(st.unsentSegs) > 0 || !!view.trip);
-            p.button(cv, XR, BTN_Y, bw, 64, L('Send now'), () => { call(p, 'sendNow'); p.kick(); }, 'rec:send', { primary: true, disabled: !can });
-        }
+        // the buttons: Send now, then Erase all
+        const can = there && NO_SEND.indexOf(up.state || 'none') < 0 && (num(st.unsentSegs) > 0 || !!view.trip);
+        p.button(cv, XR, BTN_Y, CW, 64, L('Send now'), () => { call(p, 'sendNow'); p.kick(); }, 'rec:send', { primary: true, disabled: !can });
         const segs = num(st.segs);
-        p.button(cv, X, BTN_Y, 300, 64, L('Erase all'), () => p.ask({
+        S.danger(p, cv, X, BTN_Y, 300, 64, L('Erase all'), () => p.ask({
             title: L('Erase all trips on the flash?'),
             lines: [L('{0} MB, {1}. What is already on the server stays there.', mb(st.bytes), trips(st.trips))],
             yes: L('Erase'), no: L('Cancel'),
@@ -284,7 +197,7 @@ function tiles(p) {
     const t = tileLine(p, viewOf(p));
     return [{ id: 'rec', icon: 'rec', title: L('Recorder'), value: t.text, warn: t.warn, run: () => p.open({ v: 'rec' }) }];
 }
-/** Checks > Developer details: car id, the states, the queue, the cap, the last HTTP status, GPS. Picked field by field. */
+/** The developer mode's «Общее»: car id, the states, the queue, the cap, the last HTTP status, GPS. Picked field by field. */
 function devLine(p) {
     if (!p.rec) return 'Recorder: did not start (see the log)';
     const v = viewOf(p);
@@ -301,4 +214,5 @@ function devLine(p) {
 }
 
 const VIEWS = { rec };
+if (SV && SV.VIEWS && SV.VIEWS.server) VIEWS.server = SV.VIEWS.server;
 module.exports = { VIEWS, tiles, devLine, tileLine, recLine, upLine, when, codeText, clockOf };

@@ -416,8 +416,10 @@ function checkSummary() {
     const MONO = 5000000, OFF = T0 - MONO;
     const seg = segment({ car: 'car-abc123', trip: tripName(1), seq: 0, tripMono0: MONO, mono0: MONO, off: OFF });
     const p = F.parseSegment(seg.text);
-    ok(p.ok && p.rows.length === 600 && p.cols.length === 65 && p.cols.join(',') === F.LEAD_COLS.concat(F.KEYS).join(',') && !p.warnings.length,
-        '2 the car\'s segment parses with the real rec_format (600 rows, 65 columns, no warnings)', p.error);
+    // the width comes from the format itself: it grows with every column a car version adds (65 to 0.35, 83 from 0.36)
+    const nCols = F.LEAD_COLS.length + F.KEYS.length;
+    ok(p.ok && p.rows.length === 600 && p.cols.length === nCols && p.cols.join(',') === F.LEAD_COLS.concat(F.KEYS).join(',') && !p.warnings.length,
+        '2 the car\'s segment parses with the real rec_format (600 rows, ' + nCols + ' columns, no warnings)', p.error || p.cols.length);
     const sum = T.segSummary(p, { seq: 0, variant: null, sha: seg.sha, bytes: seg.gz.length, received: T0 });
     let dist = 0;
     for (let i = 1; i < p.rows.length; i++) {
@@ -1145,6 +1147,8 @@ async function checkDownloads(prev) {
     ok(lines.length === 1 + 4 * 600, '11 CSV: every row of every segment, in seq order', lines.length);
     const clk = T.tzClock('UTC');
     let same = 0, utcOk = 0, timeOk = 0, freshOk = 0;
+    // the merged mask covers every format-1 column plus the later one (zz_new): ceil(n / 4) hex digits, as trips.js writes it
+    const mergedFreshLen = Math.ceil((F.KEYS.length + 1) / 4);
     segs.forEach((sg, k) => {
         sg.lines.forEach((ln, i) => {
             const orig = ln.split(',');
@@ -1155,7 +1159,7 @@ async function checkDownloads(prev) {
             if (Number(got[0]) === utc) utcOk++;
             if (got[1] === clk.stamp(utc)) timeOk++;
             const bitsW = F.freshBits(orig[2], sg.cols.length), bitsG = F.freshBits(got[3], F.KEYS.length + 1);
-            if (bitsW.every((b, j) => b === bitsG[j]) && got[3].length === 16) freshOk++;
+            if (bitsW.every((b, j) => b === bitsG[j]) && got[3].length === mergedFreshLen) freshOk++;
         });
     });
     ok(same === 2400, '11 CSV: every cell as the car wrote it (a later column empty where a segment lacks it)', same);
@@ -1174,7 +1178,8 @@ async function checkDownloads(prev) {
     // DATA5: Excel reads a bare mask like 00000000000000e5 as 0E+5 (and an all-digit one as a number): 0x<hex> there
     const exFresh = exl.slice(1, -1).map((l) => l.split(';')[3]);
     const plFresh = lines.slice(1).map((l) => l.split(',')[3]);
-    ok(exFresh.length === 2400 && exFresh.every((f, i) => /^0x[0-9a-f]{16,}$/.test(f) && f.slice(2) === plFresh[i]) && plFresh.every((f) => /^[0-9a-f]{16}$/.test(f)),
+    const plainMask = new RegExp('^[0-9a-f]{' + Math.ceil((F.KEYS.length + 1) / 4) + '}$');
+    ok(exFresh.length === 2400 && exFresh.every((f, i) => /^0x[0-9a-f]+$/.test(f) && f.slice(2) === plFresh[i]) && plFresh.every((f) => plainMask.test(f)),
         '11 CSV for Excel: fresh as 0x<hex> (text to Excel: no 0E+5), the plain CSV keeps the bare mask (DATA5)', exFresh.slice(0, 2).join(' ') + ' | ' + plFresh[0]);
     r = await get(srv, '/t/' + CAR + '/' + trip + '.gpx');
     const g = r.text;

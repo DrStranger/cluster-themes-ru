@@ -10,7 +10,9 @@
  *                   never throws (pos.broken); reads the two breakers once, here (the snapshot); writes nothing, watches nothing
  *   pos.want(on)    true: once per process, by the snapshot: 'skipped' (and a join, below), or the lazy watch (15 s, every
  *                   watch the hub began settled, the breaker, the watch); false: values ignored from now on (the hub's
- *                   one subscription stays: the recorder may share it)
+ *                   one subscription stays: the recorder may share it). 0.36.0: a first true more than 60 s after the
+ *                   service was made (a pairing accepted later, camsOn turned on) has its native step wait for the
+ *                   car parked, as a retry's (opts.parked)
  *   pos.fix()       the last chosen fix or null: { t (mono ms), lat, lon, hdg (deg | null), hdgSrc: 'nav' | 'course' | null,
  *                   src: 'nav' | 'gnss', q: 'map' | '3d' | '2d' | 'dr' } (frozen; never logged)
  *   pos.onFix(fn)   fn(fix) on each new chosen fix; -> unsubscribe
@@ -75,6 +77,8 @@ const BREAKER = '.cams-poswatch';
 const REC_BREAKER = path.join('rec', '.newwatch');
 const POS_OK = '.cams-posok';       // a retry went through over the recorder's breaker of this text and mtime
 const GATE_MS = 1000;               // a retry's native step waits for the car parked: looked at this often
+const LATE_MS = 60000;              // 0.36.0: a first want(true) this long after the service was made (not the app's start:
+                                    // a pairing accepted later, camsOn turned on) waits for the car parked too, as a retry
 const MIN_DELAY_MS = 15000;
 const WATCHDOG_MS = 30000;
 const R_EARTH = 6371008.8;
@@ -122,6 +126,7 @@ class Position {
         this.fs = o.fs || require('fs');
         this.LazyWatch = typeof o.LazyWatch === 'function' ? o.LazyWatch : load('./lazy_watch');
         this.parkedFn = typeof o.parked === 'function' ? o.parked : null;
+        this.bornT = this.mono();         // 0.36.0: when made (a first want(true) past LATE_MS from here is gated)
         this.gateTimer = null;
         this.okWritten = false;
         this.RS = o.RecSignals && typeof o.RecSignals.decode === 'function' ? o.RecSignals : load('./rec_signals');
@@ -175,7 +180,9 @@ class Position {
             if (this.broken || this.stopped) return;
             this.wanted = !!on;
             if (!this.wanted) { this._joinStop(); return; }
-            if (!this.asked) { this.asked = true; this._begin(); } else this._joinArm();
+            // 0.36.0: the first want(true) at the app's start watches at once (as 0.35); one that comes later (the server
+            // accepted the car mid-drive, camsOn turned on) has its native step wait for the car parked, as a retry's
+            if (!this.asked) { this.asked = true; this._begin(!!this.parkedFn && this.mono() - this.bornT > LATE_MS); } else this._joinArm();
         } catch (e) { this._err('want', e); }
     }
 
@@ -251,10 +258,14 @@ class Position {
 
     /* ---------------- the watch ---------------- */
 
-    /** The first want(true): by the snapshot, skipped (and the joins) or the lazy watch. */
-    _begin() {
+    /** The first want(true): by the snapshot, skipped (and the joins) or the lazy watch; gated: a late one (want). */
+    _begin(gated) {
         const s = this.snap;
-        if (s.cams === null && s.rec === null) { this._watch(); return; }
+        if (s.cams === null && s.rec === null) {
+            if (gated) this._say('info', 'cams pos: asked after the start: the watch waits for the car parked');
+            this._watch(!!gated);
+            return;
+        }
         this.mode = 'skipped';
         this._say('warn', 'cams pos: watch skipped: a hang was seen (' + (s.cams !== null ? 'cameras\' ' + verText(s.cams) : 'recorder\'s ' + verText(s.rec)) + ')');
         // joins only: the recorder's watch of these, should it run in this process; no list, no breaker

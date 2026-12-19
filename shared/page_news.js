@@ -3,7 +3,7 @@
  * page_news.js - «Что нового» (What's new, 0.34): after an update the page says in plain words what changed, where it
  * is, and what to do. page.js loads this file with care (a broken file never stops the page: then no line, no button).
  *
- *   NEWS                 the notes, newest first: { v: '0.35', head(), items() -> [[what, where]], todo() -> [line] };
+ *   NEWS                 the notes, newest first: { v: '0.36', head(), items() -> [[what, where]], todo() -> [line] };
  *                        every text through page_text.js L() (English keys, Russian in page_text.js RU), worked out when
  *                        drawn (the page language can change on the fly). where: a place, or a menu path(...) of the
  *                        page's own keys, so a name in the notes is the name on the screen. KEEP of them shown.
@@ -24,21 +24,18 @@
 const fs0 = require('fs');
 const path = require('path');
 const PT = require('./page_text');
+const S = require('./page_style');
 
 const L = PT.L;
-const X = 292, X1 = 1584, BW = X1 - X;
-const C = { text: '#eef2f8', dim: '#8a96a8', blueHi: '#5aa2ff', white: '#ffffff' };
+const X = S.X, X1 = S.X1, BW = S.BW;
+const C = S.C;
 const FILE = 'news.json';
 const MAX_SHOWN = 5;              // visits with the line before it goes by itself
 const GAP_MS = 600000;            // a visit counts only 10 min after the last one that counted (a pop-up over the app is none)
-const KEEP = 4;                   // versions in the view: this one and the 3 before it
+const KEEP = 3;                   // versions in the view: this one and the 2 before it
 const VER = /^\d{1,3}(\.\d{1,3}){1,2}$/;
 // versions the notes name (one place to change them)
 const WOC_ROUTE = '0.19';         // Maps on cluster with "the HUD map only while a route runs"
-const WOC_CAMS = '0.18';          // Maps on cluster with the speed camera under its HUD arrow
-const ICONS = '0.34.1';           // the release with the HUD icons
-const WOC_RESTORE = '0.17';       // Maps on cluster with carplay-restart
-const RED_KMH = 5;                // the cameras' red from (app.json camsTol's default)
 
 /** Menu names as the page writes them: «Ещё» › «Вид приборов» in Russian, More › Cluster look in English. */
 function menu() {
@@ -46,18 +43,30 @@ function menu() {
     return Array.prototype.map.call(arguments, (k) => q(L(k))).join(' › ');
 }
 
+// the notes are for the driver: no menu path into the developer's views (0.36: they sit behind a hidden mode)
 const NEWS = [
+    {
+        v: '0.36',
+        head: () => L('no G-ball in SPORT INDIVIDUAL, cameras after pairing'),
+        items: () => [
+            [L('Track: the G-ball only in SPORT and SPORT+; in SPORT INDIVIDUAL the music or the trip'), L('A theme of its own for SPORT INDIVIDUAL: {0} (the cell shows once the car has reported that mode)', menu('More', 'Themes by mode'))],
+            [L('Speed cameras only from your own server, once it has accepted the car'), L('In {0} it should say paired; no server, no cameras', menu('More', 'Server'))],
+            [L('With a route, a camera on the road you are leaving at the next turn is not shown'), L('Google or Apple Maps over CarPlay, or BMW\'s navigation, with Maps on cluster')],
+            [L('Everything for the map in one place: update Maps on cluster, save its logs, the turn card'), L('{0}; the update and the logs: {1}', menu('Map'), menu('Map', 'More'))],
+            [L('Instead of Checks: About, with the versions, faults, the log and all settings'), menu('More', 'About')],
+        ],
+        todo: () => [
+            L('Check that {0} says paired: without it there are no cameras', menu('More', 'Server')),
+            L('Had picked always or never for the G-ball? Pick it again: {0}', menu('More', 'G-meter', 'G-ball')),
+        ],
+    },
     {
         v: '0.35',
         head: () => L('a Bluetooth check for a live RaceBox'),
         items: () => [
-            [L('A Bluetooth check: could a RaceBox be shown live on the cluster one day'), menu('More', 'Checks', 'Developer details', 'Bluetooth')],
-            [L('Read only: it pairs, searches and connects nothing, CarPlay is not touched'), L('By itself: 2.5 minutes after the start and when the tab opens')],
+            [L('A Bluetooth check: could a RaceBox be shown live on the cluster one day'), L('Answered: iDrive cannot; the check is gone in 0.36')],
         ],
-        todo: () => [
-            L('Parked, with CarPlay connected, take a photo of:'),
-            menu('More', 'Checks', 'Developer details', 'Bluetooth'),
-        ],
+        todo: () => [],
     },
     {
         v: '0.34',
@@ -69,40 +78,7 @@ const NEWS = [
             [L('The HUD map can show only while a route runs (by default {0}, as before)', menu('Always')), L('{0} · needs Maps on cluster {1}', menu('Map', 'Map on the HUD'), WOC_ROUTE)],
             [L('This page: what\'s new after every update'), menu('More', 'What\'s new')],
         ],
-        todo: () => [
-            L('For the HUD icons ({0}): on a drive turn on SPORT, COMFORT, ECO PRO, the indicators, Auto Hold, cruise; parked, take a photo of:', ICONS),
-            menu('More', 'Checks', 'Developer details', 'Signals'),
-        ],
-    },
-    {
-        v: '0.33',
-        head: () => L('speed cameras on the cluster and the HUD'),
-        items: () => [
-            [L('Speed cameras on the cluster and the HUD: the limit\'s sign and the metres to the camera'), L('On the main screen: the {0} card between {1} and {2}', menu('Cameras'), menu('Map'), menu('More'))],
-            [L('Colour: grey within the limit, amber faster, red much faster'), L('Red from ({0} km/h by default): {1}', RED_KMH, menu('Cameras', 'Red when over by'))],
-            [L('On the HUD: under Google\'s map arrow, else in the HUD layout\'s directions window'), L('Under the map: needs Maps on cluster {0}', WOC_CAMS)],
-            [L('A base of places only, no radar, no sound: Serbia and its neighbours, Europe with your server'), L('Bosnia and North Macedonia are off, the law unclear: {0}', menu('Cameras', 'Countries'))],
-            [L('Germany, Switzerland, Turkey: banned; Liechtenstein: taken as the same; off'), L('Going there: turn them off before the border: {0}', menu('Cameras', 'Warn of speed cameras'))],
-        ],
-        todo: () => [
-            L('Drive a minute, stop, open {0}: {1} means it works', menu('Cameras'), menu('Position from the car: yes')),
-            L('waiting: drive another minute; none: take a photo of {0}', menu('More', 'Checks', 'Developer details', 'General')),
-        ],
-    },
-    {
-        v: '0.32',
-        head: () => L('the {0} card, the HUD map brought back', menu('Map')),
-        items: () => [
-            [L('The {0} card: all of the Google map\'s settings in one place', menu('Map')), L('On the main screen')],
-            [L('Where the map shows: the cluster, the HUD or both; its size and place on the HUD'), menu('Map', 'Show on')],
-            [L('The {0} button when the map is gone from the HUD', menu('Restore the HUD map')), L('Parked, lever in P: {0}', menu('Map'))],
-            [L('CarPlay restarts on its own: dark for 15-20 seconds, iDrive does not restart'), menu('Map', 'More', 'Restart CarPlay')],
-            [L('The button needs Maps on cluster {0}', WOC_RESTORE), L('In the Store')],
-        ],
-        todo: () => [
-            L('The HUD map is gone: parked, in P, {0}', menu('Map', 'Restore the HUD map', 'Restart')),
-            L('Did not come back: switch the car off and on.'),
-        ],
+        todo: () => [],
     },
 ];
 
@@ -211,7 +187,7 @@ function opened(p) {
 }
 
 /* ---------------- drawing ---------------- */
-function chevron(cv, x, y, c) { cv.line(x - 4, y - 8, x + 4, y, 3, c); cv.line(x + 4, y, x - 4, y + 8, 3, c); }
+const chevron = S.chevronSmall;                    // the small › (page_style.js)
 /** More's header: «Что нового ›», right edge at x1; a blue dot while the main screen's line is armed. */
 function pill(p, cv, x1, y, h) {
     const t = L('What\'s new'), tw = cv.textWidth(t, 24, { font: 'bold', literal: true }), dot = showing(p);
@@ -251,4 +227,4 @@ const news = {
     },
 };
 
-module.exports = { NEWS, KEEP, MAX_SHOWN, GAP_MS, FILE, WOC_CAMS, RED_KMH, cmp, load, phrase, showing, seen, hidden, opened, pill, VIEWS: { news } };
+module.exports = { NEWS, KEEP, MAX_SHOWN, GAP_MS, FILE, cmp, load, phrase, showing, seen, hidden, opened, pill, VIEWS: { news } };
