@@ -52,7 +52,7 @@ const P = require('../../shared/cams_pack');
 const RST = require('./adapters/rs_toll');
 const FD = require('./files');
 
-const VERSION = '0.33.0';
+const VERSION = '0.33.1';
 const gzip = util.promisify(zlib.gzip);
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const ADAPTERS = {};
@@ -290,9 +290,10 @@ async function start(opts) {
         if (cut > 0 && cut < CUT_MAX) return tr + RETRY_CUT_MS;
         if (cut === 0 && first && cfg.now() - ok >= per && cfg.now() - tr >= RETRY_CUT_MS) return 0;
         // a job that failed runs again RETRY_FAIL_MS after its try, RETRY_FAILS times in a row, then at its term (not
-        // Serbia: its night window)
+        // Serbia: its night window). again: the failed runs in a row as this rule counts them, from 0.32.1 on (fails of
+        // an older status.json carry the failures of 0.31's 20-s connect time-out: review OPS-1 of 19.12.2026)
         const tier1 = job.source === 'osm' && S.BY_CC[job.cc].tier === 1;
-        if (cut === 0 && !tier1 && j && j.err && j.fails > 0 && j.fails <= RETRY_FAILS && RETRY_FAIL_MS < per) return tr + RETRY_FAIL_MS;
+        if (cut === 0 && !tier1 && j && j.err && j.again > 0 && j.again <= RETRY_FAILS && RETRY_FAIL_MS < per) return tr + RETRY_FAIL_MS;
         const last = Math.max(ok, tr);
         if (job.source === 'osm' && S.BY_CC[job.cc].tier === 1) {
             const w = windowAt(last);
@@ -381,8 +382,14 @@ async function start(opts) {
      * One country from Overpass, in tiles (osm.tilesOf: the tiles of its last run, its own split, or one query): a tile
      * that timed out or was too big is asked again as its four quarters (up to 64 tiles), and the tiles are kept in
      * jobs.<key>.tiles for the next run. A tile where the last good answer had cameras expects some (so does the whole of
-     * a large country): an answer without one is 'empty' (overpass.js). All tiles of a job share its 8 failed tries and
-     * one parse budget; their answers are joined into one (each element once) before the parse.
+     * a large country): an answer without one is 'empty' (overpass.js), and a second backend must say the same. Then a
+     * second look (review T1, OPS-2 of 19.12.2026: a never-fetched Sweden was taken with one tile of four when the mirror
+     * switched to one with Austria's broken answer; a never-fetched Italy failed with all its tiles from such a mirror):
+     * a tile whose answer had no camera, from a backend that gave none of the job's cameras, is asked once more of
+     * another backend (those that gave cameras first) when another tile had cameras, or, in a large country or one that
+     * had cameras, when no tile had one; that backend's answer stands (none either: it is so). All tiles of a job share
+     * its 8 failed tries and one parse budget (each request gets what the answers kept so far left of it, refused before
+     * its parse past that: review OPS-3); their answers are joined into one (each element once) before the parse.
      * -> { json, bytes, endpoint }; throws { code } (the cache stays as it was).
      */
     async function fetchOsm(job, j) {
@@ -392,44 +399,52 @@ async function start(opts) {
         const fail = (code) => Object.assign(new Error('overpass'), { code });
         const budget = cfg.parseBudget || NET.parseBudget();
         const J = OVP.job();
-        const queue = OSM.tilesOf(row, j.tiles), done = [], answers = [];
-        let bytes = 0, cost = 0, endpoint = null, empty = false;
+        const queue = OSM.tilesOf(row, j.tiles).map((t) => ({ t }));
+        const got = new Map();          // tile -> { json (slim unless the whole country), cost, group, cams, sure }
+        const trust = [];               // the backends (OVP.group) that gave the job's cameras
+        let bytes = 0, cost = 0, endpoint = null, looked = false;
         const ctx = {
             net, sleep: cfg.sleep, now: cfg.now, list: cfg.mirrors, state: ovpState, closing: () => closing, budget,
-            beforeTry: async (n) => { st.job.try = n; await between(!answers.length); },
+            beforeTry: async (n) => { st.job.try = n; await between(!got.size); },
             onTry: (ep, code, ms, b) => log.warn('fetch', { source: 'osm', cc: job.cc, status: 'retry', code, ms, bytes: b, endpoint: ep })
         };
-        while (queue.length) {
-            const t = queue.shift();
-            const box = OSM.tileBox(row, t);
-            const expect = pts.some((p) => OSM.inBox(box, p[0], p[1])) || (t === '' && OSM.large(row));
-            const r = await OVP.run(ctx, OSM.query(row, { tolls: job.cc === 'RS', tile: t ? box : null }), { job: J, expect, split: t.length < OSM.TILE_DEPTH });
-            if (!r.ok && r.split) {
-                queue.unshift(t + '0', t + '1', t + '2', t + '3');
-                j.tiles = done.concat(queue).sort();             // learnt even if the job fails later: no whole query next time
-                log.info('fetch', { source: 'osm', cc: job.cc, status: 'split', code: r.code, count: j.tiles.length });
-                continue;
+        for (;;) {
+            while (queue.length) {
+                const q = queue.shift(), t = q.t;
+                const box = OSM.tileBox(row, t);
+                const expect = !!q.seen || pts.some((p) => OSM.inBox(box, p[0], p[1])) || (t === '' && OSM.large(row));
+                const was = got.get(t);
+                const r = await OVP.run(ctx, OSM.query(row, { tolls: job.cc === 'RS', tile: t ? box : null }),
+                    { job: J, expect, seen: q.seen, prefer: q.seen ? trust : null, left: budget - cost, split: t.length < OSM.TILE_DEPTH });
+                if (!r.ok && r.split) {
+                    got.delete(t);
+                    queue.unshift({ t: t + '0' }, { t: t + '1' }, { t: t + '2' }, { t: t + '3' });
+                    j.tiles = Array.from(got.keys()).concat(queue.map((x) => x.t)).sort();     // learnt even if the job fails later: no whole query next time
+                    log.info('fetch', { source: 'osm', cc: job.cc, status: 'split', code: r.code, count: j.tiles.length });
+                    if (was) cost -= was.cost;
+                    continue;
+                }
+                if (!r.ok) throw fail(r.code);
+                cost += r.cost - (was ? was.cost : 0);           // all tiles together (review S-1): never past the budget
+                bytes += r.bytes;
+                const cams = OSM.hasCameras(r.json);
+                if (cams && trust.indexOf(r.group) < 0) trust.push(r.group);
+                got.set(t, { json: t ? OSM.slim(r.json) : r.json, cost: r.cost, group: r.group, cams, sure: r.empty || !!q.seen });
+                r.json = null;
+                endpoint = r.endpoint;
             }
-            if (!r.ok) throw fail(r.code);
-            cost += r.cost;
-            bytes += r.bytes;
-            if (cost > budget) throw fail('too_dense');          // all tiles together (review S-1)
-            answers.push(done.length || queue.length ? OSM.slim(r.json) : r.json);
-            r.json = null;
-            done.push(t);
-            endpoint = r.endpoint;
-            if (r.empty) empty = true;
+            if (looked) break;
+            looked = true;
+            // the second look: no camera, from a backend that gave none of the job's cameras (review T1, OPS-2)
+            got.forEach((x, t) => {
+                if (!x.cams && !x.sure && (trust.length ? trust.indexOf(x.group) < 0 : pts.length > 0 || OSM.large(row))) queue.push({ t, seen: [x.group] });
+            });
+            if (!queue.length) break;
+            log.info('fetch', { source: 'osm', cc: job.cc, status: 'again', count: queue.length });
         }
-        if (done.length > 1) j.tiles = done.slice().sort(); else delete j.tiles;
-        const json = OSM.join(answers);
-        // a large country (or one that had cameras) without a single camera in any tile: a mirror's broken answer unless
-        // a second mirror said the same for a tile; the next try starts at another mirror
-        if (done.length > 1 && !empty && !OSM.hasCameras(json) && (pts.length || OSM.large(row))) {
-            const i = cfg.mirrors.indexOf(ovpState.last);
-            if (i >= 0 && cfg.mirrors.length > 1) ovpState.last = cfg.mirrors[(i + 1) % cfg.mirrors.length];
-            throw fail('empty');
-        }
-        return { json, bytes, endpoint };
+        const tiles = Array.from(got.keys()).sort();
+        if (tiles.length > 1) j.tiles = tiles; else delete j.tiles;
+        return { json: OSM.join(tiles.map((t) => got.get(t).json)), bytes, endpoint };
     }
 
     async function runJob(job) {
@@ -482,6 +497,7 @@ async function start(opts) {
                 changed = (await take(job.source, job.cc, res, Date.now() - t0, bytes, NET.host(Object.values(urlsOf(job.source))[0] || ''))) === 'ok';
             }
             j.fails = 0;
+            j.again = 0;
             j.unfinished = 0;
         } catch (e) {
             const code = String(e && e.code || 'error').slice(0, 30);
@@ -490,6 +506,7 @@ async function start(opts) {
                 log.info('fetch', { source: job.source, cc: job.cc, status: 'cut', code, ms: Date.now() - t0 });
             } else {
                 j.fails = (j.fails || 0) + 1;
+                j.again = (Number.isInteger(j.again) ? j.again : 0) + 1;
                 j.err = code;
                 j.unfinished = 0;
                 log.warn('fetch', { source: job.source, cc: job.cc, status: 'error', code, ms: Date.now() - t0 });

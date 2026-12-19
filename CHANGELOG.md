@@ -4,6 +4,22 @@ Newest first. Dates are when the build was pushed.
 
 ## Dec 19 2026
 
+- **Receiver 0.33.1: a country in tiles taken whole or not at all, and the 12 h retry for the countries that never
+  came.** Fixes from the review of 0.32.0's Overpass changes; server side only (`server/`, `tools/`).
+  - A tile answered without a camera by a mirror that gave none of the job's cameras is asked once more of another
+    mirror (one that gave cameras first), and so is every tile of a large country (or one that had cameras) when no
+    tile had one. Before, a never-fetched Sweden could be taken with one tile of four when its job moved to a mirror
+    with Austria's broken answer (the area and nothing else), and a never-fetched Italy failed for 12 h when its saved
+    mirror was such a one.
+  - overpass.private.coffee and overpass.kumi.systems are one backend: one no longer confirms the other's empty answer.
+  - The 12 h retry counts its own failures (`again` in status.json): the countries whose `fails` came from 0.31's
+    20 s time-out get their two retries too, instead of waiting a week.
+  - The tiles of a job share one parse budget before the parse: an answer past what the earlier tiles left is refused
+    unparsed (two dense answers no longer sit on the heap together under the 384 MB heap).
+  - Checks for the mirror rules CAMS.md names (down for an hour, every mirror down, too big or too dense from two
+    mirrors, the «database down» page on any status, Serbia and South Tyrol outside the 12 h rule). README: a set
+    copied while Russia goes in tiles may wait an hour or two.
+
 - **Receiver 0.33.0: the site in a new look, «Приборка».** bmw.catinthe.space shows the new page on its usual
   addresses, on a phone, a tablet and a laptop: matte black, white figures, one blue, amber for warnings. Trips (each
   with its track's shape and a speed line, the month in figures, km per day), a trip (its figures, the track in tones
@@ -64,9 +80,10 @@ Newest first. Dates are when the build was pushed.
   unticked (was «в базе 0»). The europe pack's lines in «Внимание» (refused over the car's cap, near it) are right
   from a restart on. README «Купленная база (SCDB)» says how to install, update, switch off and remove the files;
   CAMS.md «File sources». Server side only (`server/`, `tools/`).
-  - **OpenStreetMap countries:** 14 countries never came since the start of the server, most with `connect_timeout`:
-    the 20 s connect time-out ran until Overpass's first byte, which it sends only when the query is done (a minute
-    and more). It now covers DNS, TCP and TLS only. Big countries go in bbox tiles (4 for DE FR IT GB ES PL UA SE, 16
+  - **OpenStreetMap countries:** 14 countries never came since the start of the server: the two mirrors that worked
+    timed out at 20 s, because the connect time-out ran until Overpass's first byte, which it sends only when the query
+    is done (a minute and more); the others answered with their «database down» page or a 504. The time-out now covers
+    DNS, TCP and TLS only. Big countries go in bbox tiles (4 for DE FR IT GB ES PL UA SE, 16
     for RU; a tile that times out is split again, at most 64), their answers joined before the parse. Overpass's HTML
     error pages and remarks are told apart (a mirror whose database is down is skipped for an hour). An answer with no
     camera where cameras are expected (a large country, a tile that had some) goes to the next mirror; OpenStreetMap's

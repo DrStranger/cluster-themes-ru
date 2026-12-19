@@ -26,7 +26,9 @@
  *      the gaps, the night window, tiers, feeds, refresh_n, in/ changes without the network, South Tyrol only when
  *      switched on, RECV_CAMS=off, https only, the User-Agent, X-Client; the server's tails of 18.12.2026: headers after
  *      the connect time-out, a mirror whose database is down, Austria's empty answer, the tiles split and kept, Germany
- *      in tiles, a job's tries shared by its tiles, a failed job again after 12 h.
+ *      in tiles, a job's tries shared by its tiles, a failed job again after 12 h; the review of 19.12.2026: a tile
+ *      without a camera from another backend asked again (T1, OPS-2, H2), one backend's two mirrors (T2), the 12 h
+ *      retry's own count (OPS-1), one parse budget for the tiles (H1, OPS-3), the mirror rules CAMS.md names (H3).
  *   8. Publishing: atomic, 5 kept, current.json, same content -> same serial and ETag, off countries, France's zones,
  *      Norway without mobile zones, expired mobile zones, the attribution; South Tyrol's checks of the day never as zones
  *      or once switched off, never merged.
@@ -1285,14 +1287,15 @@ async function checkOverpassTails() {
             writeIn(dir, 'settings.json', settingsFor(['AT']));
             const B = await builder(dir, { endpoints: srvs.map((s) => ep(s)) });
             await B.c.pass();
-            const r = { j: Object.assign({}, B.c.state.jobs['osm:AT']), hits: srvs.map((s) => s.hits.length), src: outGz(dir, 'src', 'osm', 'AT.json.gz'), held: fs.existsSync(path.join(dir, 'out', 'held', 'osm', 'AT.json.gz')) };
+            const r = { j: Object.assign({}, B.c.state.jobs['osm:AT']), hits: srvs.map((s) => s.hits.length), src: outGz(dir, 'src', 'osm', 'AT.json.gz'), held: fs.existsSync(path.join(dir, 'out', 'held', 'osm', 'AT.json.gz')),
+                codes: B.lines.filter((l) => /"status":"retry"/.test(l)).map((l) => JSON.parse(l).code).join() };
             await B.c.close();
             for (const s of srvs) await s.close();
             return r;
         };
         const two = await runAt([areaOnly, overpassHandler({ AT })]);
-        ok(two.j.count === 4 && two.hits.join() === '1,1' && two.src && two.src.count === 4, '7 Austria\'s empty answer (area, no camera: a large country) -> \'empty\', the next mirror\'s cameras taken',
-            JSON.stringify(two.j) + ' ' + two.hits.join());
+        ok(two.j.count === 4 && two.hits.join() === '1,1' && two.src && two.src.count === 4 && two.codes === 'empty', '7 Austria\'s empty answer (area, no camera: a large country) -> \'empty\', the next mirror\'s cameras taken',
+            JSON.stringify(two.j) + ' ' + two.hits.join() + ' ' + two.codes);
         const alone = await runAt([areaOnly]);
         ok(alone.j.err === 'empty' && !alone.j.last_ok && !alone.src && alone.hits.join() === '1', '7 ... with no other mirror: the job fails (empty), nothing taken', JSON.stringify(alone.j));
         const prev = { v: 1, source: 'osm', cc: 'AT', at: NOW0 - 86400000, records: OSM.parse({ elements: [AREA].concat(camNodes(3, 990000000, 47.5 - 44.8149354, 14 - 20.4502801)) }, { cc: 'AT', now: NOW0 }).records };
@@ -1310,8 +1313,9 @@ async function checkOverpassTails() {
             const B = await builder(dir, { endpoints: [ep(A), ep(Bm)] });
             await B.c.pass();
             const j = B.c.state.jobs['osm:ME'];
-            ok(!OSM.large(S.BY_CC.ME) && j.count === 4 && !j.held && A.hits.length === 1 && Bm.hits.length === 1,
-                '7 ... a small country (Montenegro) whose last good answer had cameras: an empty answer is \'empty\' as well, the next mirror\'s 4 taken', JSON.stringify(j));
+            const codes = B.lines.filter((l) => /"status":"retry"/.test(l)).map((l) => JSON.parse(l).code).join();
+            ok(!OSM.large(S.BY_CC.ME) && j.count === 4 && !j.held && A.hits.length === 1 && Bm.hits.length === 1 && codes === 'empty',
+                '7 ... a small country (Montenegro) whose last good answer had cameras: an empty answer is \'empty\' as well, the next mirror\'s 4 taken', JSON.stringify(j) + ' ' + codes);
             await B.c.close(); await A.close(); await Bm.close();
         }
         const both = await runAt([areaOnly, areaOnly]);
@@ -1397,6 +1401,261 @@ async function checkOverpassTails() {
         for (const dt of [11, 12.1, 24.2, 36.3, 48.4]) { B.clock.now = t1 + dt * 3600000; await B.c.pass(); n.push(ovp.hits.length); }
         ok(n.join() === '8,8,16,24,24,24' && B.c.state.jobs['osm:AT'].fails === 3, '7 a failed job: again 12 h after its try, two times, then at its term (8 tries each)', n.join() + ' ' + JSON.stringify(B.c.state.jobs['osm:AT']));
         await B.c.close(); await ovp.close();
+    }
+}
+
+/**
+ * §7, the review of 19.12.2026 (T1, T2, OPS-1..OPS-3, H1..H3 of tails/rev): a tile without a camera from a backend that
+ * gave none of the job's cameras is asked again of another; two mirrors of one backend never confirm each other's empty
+ * answer; the 12 h retry counts its own failures (not those of a status.json from before); a job's tiles share one
+ * parse budget, refused before the parse; and the rules of the mirrors that CAMS.md names (down for an hour, every
+ * mirror down, too big or too dense from two mirrors, db_down on any status, Serbia and South Tyrol outside the 12 h rule).
+ */
+async function checkOverpassReview() {
+    const ep = (s, p) => s.base + (p || '') + '/api/interpreter';
+    const SE = S.BY_CC.SE;
+    const areaOnly = () => ({ status: 200, body: { version: 0.6, elements: [AREA] } });
+    const idsOf = (dir, cc) => ((outGz(dir, 'src', 'osm', cc + '.json.gz') || { records: [] }).records).map((x) => x.id).sort().join();
+    const wantIds = (W, cc) => OSM.parse(W.answer(null), { cc, now: NOW0 }).records.map((x) => x.id).sort().join();
+    // ---- T1: Sweden in 4 tiles; mirror A good but its 2nd request a gateway time-out (maps.mail.ru on 18.12.2026),
+    // mirror B with Austria's broken answer (the area, nothing else): tiles 2-4 came from B as empty, Sweden was taken
+    // with 21 cameras of 80
+    for (const [name, pre] of [['never fetched', false], ['its cache with tile 0 only (as a 0.32.0 server may have kept it)', true]]) {
+        const dir = tmpDir();
+        const W = osmWorld(SE.bbox, 80);
+        let n = 0;
+        const A = await fakeServer((req, body) => (++n === 2 ? { status: 504, body: 'gateway' } : { status: 200, body: W.answer(tileOfQuery(body)) }));
+        const Bm = await fakeServer(areaOnly);
+        if (pre) {
+            // strictly inside tile 0 (none on the lines that halve the bbox): tiles 1-3 expect nothing from it
+            const recs = OSM.parse(W.answer(OSM.tileBox(SE, '0')), { cc: 'SE', now: NOW0 }).records.filter((x) => x.lat < W.ml && x.lon < W.mo);
+            fs.mkdirSync(path.join(dir, 'out', 'src', 'osm'), { recursive: true });
+            fs.writeFileSync(path.join(dir, 'out', 'src', 'osm', 'SE.json.gz'), zlib.gzipSync(JSON.stringify({ v: 1, source: 'osm', cc: 'SE', at: NOW0 - 8 * 86400000, records: recs })));
+        }
+        writeIn(dir, 'settings.json', settingsFor(['SE']));
+        const B = await builder(dir, { endpoints: [ep(A), ep(Bm)] });
+        await B.c.pass();
+        const j = B.c.state.jobs['osm:SE'];
+        const again = B.lines.filter((l) => /"status":"again"/.test(l)).map((l) => JSON.parse(l).count);
+        const want = OSM.parse(W.answer(null), { cc: 'SE', now: NOW0 }).records.length;
+        ok(j.err === null && want >= 80 && j.count === want && idsOf(dir, 'SE') === wantIds(W, 'SE') && Bm.hits.length === 3 && again.join() === '3' && !j.held,
+            '7 T1 Sweden in four tiles, ' + name + ': the mirror\'s 2nd answer a 504, then tiles 2-4 from a mirror with Austria\'s broken answer: asked again of the mirror that gave cameras; all taken, not one tile\'s',
+            JSON.stringify(j).slice(0, 200) + ' A ' + A.hits.length + ' B ' + Bm.hits.length + ' again ' + again.join());
+        await B.c.close(); await A.close(); await Bm.close();
+    }
+    // ---- a tile that had cameras, answered without one by the mirror that gives the other tiles' cameras: 'empty', the
+    // next mirror (the second look trusts that mirror: this rule alone keeps the tile)
+    {
+        const dir = tmpDir();
+        const W = osmWorld(SE.bbox, 80);
+        const t3 = OSM.tileBox(SE, '3').join(',');
+        const A = await fakeServer((req, body) => { const t = tileOfQuery(body); return t && t.join(',') === t3 ? areaOnly() : { status: 200, body: W.answer(t) }; });
+        const Bm = await fakeServer((req, body) => ({ status: 200, body: W.answer(tileOfQuery(body)) }));
+        fs.mkdirSync(path.join(dir, 'out', 'src', 'osm'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'out', 'src', 'osm', 'SE.json.gz'), zlib.gzipSync(JSON.stringify({ v: 1, source: 'osm', cc: 'SE', at: NOW0 - 8 * 86400000, records: OSM.parse(W.answer(null), { cc: 'SE', now: NOW0 }).records })));
+        writeIn(dir, 'settings.json', settingsFor(['SE']));
+        const B = await builder(dir, { endpoints: [ep(A), ep(Bm)] });
+        await B.c.pass();
+        const j = B.c.state.jobs['osm:SE'];
+        const codes = B.lines.filter((l) => /"status":"retry"/.test(l)).map((l) => JSON.parse(l).code).join();
+        ok(j.err === null && idsOf(dir, 'SE') === wantIds(W, 'SE') && codes === 'empty' && Bm.hits.length >= 1,
+            '7 T1 Sweden in tiles with its cameras cached: the mirror that gives tiles 1-3 gives tile 4 without a camera: \'empty\', the next mirror\'s answer for it; all taken', JSON.stringify(j).slice(0, 200) + ' ' + codes);
+        await B.c.close(); await A.close(); await Bm.close();
+    }
+    // ---- OPS-2: Italy in 4 tiles, never fetched (the server's osm:IT of 18.12.2026); the saved mirror gives the area and
+    // nothing else for every tile: the good mirror is asked in the same job, not 12 h (or, with the carried fails, 7 days) later
+    {
+        const dir = tmpDir();
+        const IT = S.BY_CC.IT;
+        const W = osmWorld(IT.bbox, 40);
+        const bad = await fakeServer(areaOnly), good = await fakeServer((req, body) => ({ status: 200, body: W.answer(tileOfQuery(body)) }));
+        fs.mkdirSync(path.join(dir, 'out'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'out', 'status.json'), JSON.stringify({ v: 1, endpoint: ep(bad), jobs: { 'osm:IT': { source: 'osm', cc: 'IT', last_try: NOW0 - 7 * 3600000, unfinished: 0, err: 'not_json', fails: 1 } } }));
+        writeIn(dir, 'settings.json', settingsFor(['IT']));
+        const B = await builder(dir, { endpoints: [ep(bad), ep(good)] });
+        await B.c.pass();
+        const j = B.c.state.jobs['osm:IT'];
+        const want = OSM.parse(W.answer(null), { cc: 'IT', now: NOW0 }).records.length;
+        ok(j.err === null && want >= 40 && j.count === want && idsOf(dir, 'IT') === wantIds(W, 'IT') && bad.hits.length === 4 && good.hits.length === 4,
+            '7 OPS-2 Italy in four tiles, never fetched, its saved mirror with the area only for every tile: the other mirror asked for them in the same job, all taken',
+            JSON.stringify(j).slice(0, 200) + ' bad ' + bad.hits.length + ' good ' + good.hits.length);
+        await B.c.close(); await bad.close(); await good.close();
+    }
+    // ---- H2: Sweden in 4 tiles, never fetched, the area only for every tile: one mirror -> 'empty', nothing taken; two
+    // mirrors (two backends) saying so for every tile -> so it is (taken with 0, as Austria's single query: §7 above)
+    {
+        const runSe = async (k) => {
+            const dir = tmpDir();
+            const srvs = [];
+            for (let i = 0; i < k; i++) srvs.push(await fakeServer(areaOnly));
+            writeIn(dir, 'settings.json', settingsFor(['SE']));
+            const B = await builder(dir, { endpoints: srvs.map((s) => ep(s)) });
+            await B.c.pass();
+            const r = { j: Object.assign({}, B.c.state.jobs['osm:SE']), hits: srvs.map((s) => s.hits.length).join(), src: outGz(dir, 'src', 'osm', 'SE.json.gz') };
+            await B.c.close();
+            for (const s of srvs) await s.close();
+            return r;
+        };
+        const one = await runSe(1), two = await runSe(2);
+        ok(one.j.err === 'empty' && !one.j.last_ok && !one.src && one.hits === '4' && two.j.err === null && two.j.count === 0 && two.j.last_ok && two.hits === '4,4',
+            '7 H2 Sweden in four tiles, never fetched, the area only for every tile: one mirror -> \'empty\', nothing taken; two backends saying so for every tile -> taken with 0 (each tile asked of both)',
+            JSON.stringify(one.j) + ' ' + one.hits + ' | ' + JSON.stringify(two.j) + ' ' + two.hits);
+    }
+    // ---- T2: the default mirrors through a fake network (no request leaves): overpass.private.coffee and
+    // overpass.kumi.systems are one backend (same error page and database path on 18.12.2026)
+    {
+        const [O, Pc, Mr, K, D] = OVP.MIRRORS;
+        ok(/private\.coffee/.test(Pc) && /kumi\.systems/.test(K) && OVP.group(Pc) === OVP.group(K) && new Set(OVP.MIRRORS.map(OVP.group)).size === 4 && OVP.group(O) === O,
+            '7 T2 overpass.private.coffee and overpass.kumi.systems are one backend (overpass.js group), the other three each its own');
+        const buf = (els) => Buffer.from(JSON.stringify({ version: 0.6, elements: [AREA].concat(els) }));
+        const fakeNet = (by) => {
+            const hits = [];
+            return { hits, request: async (u) => {
+                hits.push(u);
+                const b = by[u] || {};
+                if (b.code) throw Object.assign(new Error(b.code), { code: b.code });
+                return { status: b.status || 200, buf: typeof b.buf === 'function' ? b.buf() : Buffer.from(b.buf || buf([])) };
+            } };
+        };
+        const net = fakeNet({ [Pc]: { buf: () => buf([]) }, [Mr]: { code: 'ECONNREFUSED' }, [K]: { buf: () => buf([]) }, [D]: { buf: () => buf(camNodes(3)) } });
+        const st = { last: Pc };
+        const r = await OVP.run({ net, sleep: async () => {}, now: () => NOW0, list: OVP.MIRRORS, state: st }, 'q', { expect: true });
+        const short = (l) => l.map((u) => ({ [O]: 'api.de', [Pc]: 'coffee', [Mr]: 'mail', [K]: 'kumi', [D]: 'dresel' })[u] || '?').join();
+        ok(r.ok && !r.empty && OSM.hasCameras(r.json) && short(net.hits) === 'coffee,mail,dresel' && st.down[Mr] > NOW0,
+            '7 T2 Austria from the default mirrors: private.coffee empty, maps.mail.ru refused (down), kumi.systems not asked (one backend with private.coffee: no confirmation), dresel\'s cameras taken',
+            short(net.hits) + ' ' + JSON.stringify({ ok: r.ok, empty: r.empty }));
+        const net2 = fakeNet({ [K]: { buf: () => buf([]) }, [D]: { buf: () => buf(camNodes(3)) } });
+        const r2 = await OVP.run({ net: net2, sleep: async () => {}, now: () => NOW0, list: OVP.MIRRORS, state: { last: K } }, 'q', { expect: true, seen: [OVP.group(Pc)] });
+        ok(r2.ok && OSM.hasCameras(r2.json) && short(net2.hits) === 'dresel', '7 T2 ... the second look at a tile private.coffee gave without a camera: kumi.systems skipped, the next backend asked', short(net2.hits));
+        const net3 = fakeNet({ [O]: { buf: () => buf(camNodes(3)) }, [Mr]: { buf: () => buf(camNodes(3)) }, [D]: { buf: () => buf(camNodes(3)) } });
+        const r3 = await OVP.run({ net: net3, sleep: async () => {}, now: () => NOW0, list: OVP.MIRRORS, state: { last: Mr } }, 'q', { expect: true, seen: [OVP.group(Pc)], prefer: [OVP.group(O)] });
+        ok(r3.ok && short(net3.hits) === 'api.de', '7 T1 the second look asks a backend that gave the job\'s cameras first (prefer), not the next in the round', short(net3.hits));
+    }
+    // ---- H3: the mirror rules of CAMS.md on a fake network: list [X, Y], X failing as given, Y good; a second query starts at X
+    {
+        const X = 'https://x.invalid/api/interpreter', Y = 'https://y.invalid/api/interpreter';
+        const good = () => Buffer.from(JSON.stringify({ version: 0.6, elements: [AREA].concat(camNodes(2)) }));
+        const twice = async (fx) => {
+            const hits = [], codes = [];
+            const net = { request: async (u) => { hits.push(u); if (u === X) return fx(); return { status: 200, buf: good() }; } };
+            const st = { last: X };
+            const ctx = { net, sleep: async () => {}, now: () => NOW0, list: [X, Y], state: st, onTry: (h, c) => codes.push(c) };
+            const r1 = await OVP.run(ctx, 'q1');
+            st.last = X;
+            const r2 = await OVP.run(ctx, 'q2');
+            return { x: hits.filter((u) => u === X).length, ok: r1.ok && r2.ok, codes: codes.join(), down: st.down[X] === NOW0 + OVP.DOWN_MS };
+        };
+        const thrown = (code) => () => { throw Object.assign(new Error(code), { code }); };
+        const res = {};
+        for (const c of ['connect_timeout', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']) res[c] = await twice(thrown(c));
+        res.ECONNRESET = await twice(thrown('ECONNRESET'));
+        res.http_504 = await twice(() => ({ status: 504, buf: Buffer.from('gateway') }));
+        res.page_503 = await twice(() => ({ status: 503, buf: Buffer.from(OVP_DOWN_PAGE) }));
+        const net6 = ['connect_timeout', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH'];
+        ok(net6.every((c) => res[c].ok && res[c].x === 1 && res[c].down) && res.ECONNRESET.x === 2 && !res.ECONNRESET.down && res.http_504.x === 2 && !res.http_504.down,
+            '7 H3 a mirror that cannot be reached or refuses (' + net6.join(', ') + ') is skipped for an hour (the next query does not ask it); a cut connection or a 504 is not',
+            JSON.stringify(res));
+        ok(res.page_503.codes === 'db_down' && res.page_503.x === 1 && res.page_503.down, '7 H3 Overpass\'s page of a database that is down with HTTP 503 (not 200): db_down, the mirror skipped for an hour', JSON.stringify(res.page_503));
+        // every mirror down: tried anyway
+        {
+            const hits = [];
+            const st = { last: X, down: { [X]: NOW0 + 1000, [Y]: NOW0 + 1000 } };
+            const r = await OVP.run({ net: { request: async (u) => { hits.push(u); return { status: 200, buf: good() }; } }, sleep: async () => {}, now: () => NOW0, list: [X, Y], state: st }, 'q');
+            ok(r.ok && hits.length === 1, '7 H3 every mirror skipped as down: they are tried anyway (the job does not stop for an hour)', hits.length + ' ' + r.code);
+        }
+        // too big or too dense from two mirrors: split; from one: the other mirror first; past what the job's tiles left of
+        // the budget: refused before the parse, no split (review OPS-3)
+        {
+            const runX = async (fx, fy, opts, budget) => {
+                const hits = [];
+                const net = { request: async (u) => { hits.push(u); return (u === X ? fx : fy)(); } };
+                const r = await OVP.run({ net, sleep: async () => {}, now: () => NOW0, list: [X, Y], state: { last: X }, budget }, 'q', opts);
+                return { ok: r.ok, split: !!r.split, code: r.code, n: hits.length };
+            };
+            const big = thrown('too_big');
+            const ok200 = () => ({ status: 200, buf: good() });
+            const cost = NET.parseCost(good());
+            const a = await runX(big, big, { split: true });
+            const b = await runX(big, ok200, { split: true });
+            const c = await runX(ok200, ok200, { split: true }, cost - 1);
+            const d = await runX(ok200, ok200, { split: true, left: cost - 1 }, cost * 10);
+            const e = await runX(big, big, { split: false });
+            ok(a.split && a.n === 2 && b.ok && !b.split && b.n === 2 && c.split && c.code === 'too_dense' && c.n === 2 && !d.ok && !d.split && d.code === 'too_dense' && d.n === 2 && !e.ok && !e.split && e.n === 8,
+                '7 H3 too big from two mirrors: split (from one: the other\'s answer taken); too dense from two: split; dense past what the job\'s tiles left of the budget, from two: too_dense, no split; a tile that may not be split: 8 tries',
+                JSON.stringify([a, b, c, d, e]));
+        }
+    }
+    // ---- H1, OPS-3: Sweden in 4 tiles, each answer about 40 % of the parse budget: two parsed, the third refused before
+    // its parse (too_dense); nothing taken
+    {
+        const dir = tmpDir();
+        const body = (k) => JSON.stringify({ version: 0.6, elements: [AREA].concat(Array.from({ length: 200 }, (x, i) => ({ type: 'node', id: 900000000 + k * 1000 + i, lat: 60 + i / 1000, lon: 15 + k / 10, tags: { highway: 'speed_camera' } }))) });
+        const cost = NET.parseCost(Buffer.from(body(1)));
+        let k = 0;
+        const ovp = await fakeServer(() => ({ status: 200, body: body(++k) }));
+        writeIn(dir, 'settings.json', settingsFor(['SE']));
+        const B = await builder(dir, { endpoints: [ep(ovp)], over: { parseBudget: Math.round(cost * 2.5) } });
+        await B.c.pass();
+        const j = B.c.state.jobs['osm:SE'];
+        const codes = B.lines.filter((l) => /"status":"retry"/.test(l)).map((l) => JSON.parse(l).code);
+        ok(j.err === 'too_dense' && !j.last_ok && !outGz(dir, 'src', 'osm', 'SE.json.gz') && ovp.hits.length === 3 && codes.join() === 'too_dense',
+            '7 H1 the tiles of a job share one parse budget: Sweden\'s 3rd tile (each about 40 % of it) refused before its parse (too_dense), the job fails, nothing taken',
+            JSON.stringify(j) + ' hits ' + ovp.hits.length + ' ' + codes.join());
+        await B.c.close(); await ovp.close();
+    }
+    // ---- OPS-1: the server's osm:CZ of 18.12.2026 (fails 2 from 0.31's 20-s connect time-out, never ok): failing again
+    // after the update it runs 12 h later, twice, as a fresh one; after a good run the count starts again
+    {
+        const dir = tmpDir();
+        let mode = 'busy';
+        const W = { CZ: camNodes(3, 970000000, 50 - 44.8149354, 15 - 20.4502801) };
+        const ovp = await fakeServer((req, body) => (mode === 'busy' ? { status: 503, body: 'busy' } : overpassHandler(W)(req, body)));
+        fs.mkdirSync(path.join(dir, 'out'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'out', 'status.json'), JSON.stringify({ v: 1, jobs: { 'osm:CZ': { source: 'osm', cc: 'CZ', last_try: NOW0 - 7 * 3600000, unfinished: 0, err: 'not_json', fails: 2 } } }));
+        writeIn(dir, 'settings.json', settingsFor(['CZ']));
+        const B = await builder(dir, { endpoints: [ep(ovp)] });
+        const n = [];
+        await B.c.pass(); n.push(ovp.hits.length);
+        const t1 = B.c.state.jobs['osm:CZ'].last_try;
+        for (const dt of [12.1, 24.2, 36.3]) { B.clock.now = t1 + dt * 3600000; await B.c.pass(); n.push(ovp.hits.length); }
+        mode = 'ok';
+        const t2 = B.c.state.jobs['osm:CZ'].last_try;
+        B.clock.now = t2 + 7.1 * 86400000; await B.c.pass(); n.push(ovp.hits.length);
+        const okAgain = B.c.state.jobs['osm:CZ'].again;
+        mode = 'busy';
+        const t3 = B.c.state.jobs['osm:CZ'].last_try;
+        B.clock.now = t3 + 7.1 * 86400000; await B.c.pass(); n.push(ovp.hits.length);
+        const t4 = B.c.state.jobs['osm:CZ'].last_try;
+        B.clock.now = t4 + 12.1 * 3600000; await B.c.pass(); n.push(ovp.hits.length);
+        ok(n.join() === '8,16,24,24,25,33,41' && okAgain === 0, '7 OPS-1 a job with 2 failures carried from before the update (osm:CZ): 12 h after its next failure again, twice, then its term; after a good run the 12 h retry comes back',
+            n.join() + ' ' + JSON.stringify(B.c.state.jobs['osm:CZ']));
+        await B.c.close(); await ovp.close();
+    }
+    // ---- H3: Serbia keeps its night window after a failure (no 12 h retry); South Tyrol (every 6 h) keeps its 6 h
+    {
+        const dir = tmpDir();
+        const ovp = await fakeServer(() => ({ status: 503, body: 'busy' }));
+        writeIn(dir, 'settings.json', settingsFor(['RS'], { sources: { rs_toll: false } }));
+        const B = await builder(dir, { endpoints: [ep(ovp)] });
+        const n = [];
+        await B.c.pass(); n.push(ovp.hits.length);
+        const t1 = B.c.state.jobs['osm:RS'].last_try;
+        B.clock.now = t1 + 12.1 * 3600000; await B.c.pass(); n.push(ovp.hits.length);
+        B.clock.now = belgrade(t1 + 86400000, 5, 1); await B.c.pass(); n.push(ovp.hits.length);
+        ok(n.join() === '8,8,16', '7 H3 Serbia failed: not again 12 h later, at its night window (tier 1)', n.join());
+        await B.c.close(); await ovp.close();
+    }
+    {
+        const dir = tmpDir();
+        const feed = await fakeServer(() => ({ status: 503, body: 'busy' }));
+        writeIn(dir, 'settings.json', settingsFor(['IT'], { sources: { osm: false, it_bz: true } }));
+        const B = await builder(dir, { endpoints: [], urls: { it_bz: { wfs: feed.base + '/it' } } });
+        const n = [];
+        await B.c.pass(); n.push(feed.hits.length);
+        const t1 = B.c.state.jobs['it_bz:IT'].last_try;
+        B.clock.now = t1 + 6.1 * 3600000; await B.c.pass(); n.push(feed.hits.length);
+        ok(n.join() === '1,2' && B.c.state.jobs['it_bz:IT'].err === 'http_503', '7 H3 South Tyrol (every 6 h) failed: again at its 6 h, not 12 h later', n.join() + ' ' + JSON.stringify(B.c.state.jobs['it_bz:IT']));
+        await B.c.close(); await feed.close();
     }
 }
 
@@ -2046,6 +2305,26 @@ async function checkLife() {
         }
         await NV.close();
     }
+    // ---- a job's tiles under the container's heap (review OPS-3 of 19.12.2026): Sweden in 4 tiles, each a dense answer
+    // of 0.95 of the parse budget (one alone may be parsed, as above): the 2nd refused before its parse, never beside the 1st
+    {
+        const limit = Number(cp.execFileSync(process.execPath, ['--max-old-space-size=' + HEAP_MB, '-p', "require('v8').getHeapStatistics().heap_size_limit"]).toString().trim());
+        const dense = Buffer.from('{"elements":[{"type":"area","id":1},' + '{},'.repeat(Math.floor(0.95 * Math.floor(limit * 0.6) / 86)) + '{}]}');
+        const A = await fakeServer(() => ({ status: 200, body: dense }));
+        const dir = tmpDir();
+        writeIn(dir, 'settings.json', settingsFor(['SE']));
+        const c = spawnBuilder({ dir, endpoints: [A.base + '/api/interpreter'], now: NOW0, mem: true });
+        await c.done;
+        const res = c.result(), j = res && res.jobs['osm:SE'];
+        const codes = c.lines().filter((l) => /"status":"retry"/.test(l)).map((l) => JSON.parse(l).code);
+        const mb = (b) => (b / 1048576).toFixed(0);
+        info('14 Sweden in tiles of ' + mb(dense.length) + ' MiB dense answers (0.95 of the parse budget each) under --max-old-space-size=' + HEAP_MB + ': ' + codes.join(', ') + '; exit ' + c.code +
+            (res && res.mem ? '; peak heap ' + mb(res.mem.peak) + ' MB of ' + mb(res.mem.limit) : ''));
+        ok(c.code === 0 && j && j.err === 'too_dense' && !j.last_ok && A.hits.length === 2 && codes.join() === 'too_dense' && res.mem && res.mem.peak < 0.75 * res.mem.limit,
+            '14 OPS-3 a job\'s tiles under the container\'s heap (' + HEAP_MB + ' MB): two dense answers of 0.95 of the parse budget each: the 2nd refused before its parse (too_dense), the peak heap under 3/4 of the limit; the process lives',
+            'exit ' + c.code + ' ' + c.signal + ' ' + codes.join(',') + ' ' + JSON.stringify(j) + ' ' + JSON.stringify(res && res.mem) + ' ' + c.err.slice(-200));
+        await A.close();
+    }
     // ---- stopping during a request: cut within docker's 15 s, counted as cut short (review O-2)
     {
         const dir = tmpDir();
@@ -2531,11 +2810,11 @@ async function checkFiles() {
     const step = (n) => (rd.split('**Купленная база (SCDB).**')[1] || '').split('\n' + (n + 1) + '. ')[0].split('\n' + n + '. ')[1] || '';
     ok(/data\/cams\/in\/paid\/scdb/.test(step(6)) && /data\/cams\/out\/src\/scdb/.test(step(6)) && /data\/cams\/out\/held\/scdb/.test(step(6)) && /пакеты с SCDB сервер удалит сам после пяти новых\s+сборок/.test(step(6)),
         '15 D3 README step 6: «убрать совсем» names the caches out/src/scdb and out/held/scdb too, and when the old packs go (5 kept per set)', step(6).slice(0, 200));
-    ok(/^Обычно через минуту-две \(если сервер в это время ждёт ответа по большой стране — через несколько минут, а если\s+качает её частями — когда докачает, у России это бывает до часа\)/.test(step(4)) && !/после сбора|несколько часов/.test(step(4)) &&
+    ok(/^Обычно через минуту-две \(если сервер в это время ждёт ответа по большой стране — через несколько минут, а если\s+качает её частями — когда докачает, у России это бывает до часа-двух\)/.test(step(4)) && !/после сбора|несколько часов/.test(step(4)) &&
         /«SCDB: файлы найдены \(…\), сборщик прочитает их в\s+ближайшие минуты»;\s+перезапускать сборщик не нужно/.test(step(4)) && /с вашей стороны дороги/.test(step(4)) && lht.join() === 'CY,GB,GG,IE,IM,JE,MT' &&
         ['Великобритания', 'Ирландия', 'Мальта', 'Кипр', 'Мэн', 'Джерси', 'Гернси'].every((w) => step(4).indexOf(w) >= 0) && !/справа по ходу/.test(rd) &&
         md.indexOf('left in left-hand\n  traffic: GB IE MT CY IM JE GG') >= 0 && !/right side only/.test(md),
-        '15 D4 README step 4: «через минуту-две», a few minutes while a big country\'s answer is awaited, after a country in tiles (up to an hour for Russia) (never «после сбора»: tail F1), «файлы найдены» until then, no restart; SCDB-only cameras on the driver\'s side: left in the 7 left-hand countries (as the car: shared/cams_countries.js), in README and CAMS.md', step(4).slice(0, 300));
+        '15 D4 README step 4: «через минуту-две», a few minutes while a big country\'s answer is awaited, after a country in tiles (up to an hour or two for Russia: review H4) (never «после сбора»: tail F1), «файлы найдены» until then, no restart; SCDB-only cameras on the driver\'s side: left in the 7 left-hand countries (as the car: shared/cams_countries.js), in README and CAMS.md', step(4).slice(0, 300));
     ok(/open\s+sources below \(1, 3-9\), uses a seed in the repository \(2\), reads camera files the owner supplies under the owner's own\s+licence \(10\)/.test(nt),
         '15 D5 NOTICE: its intro says what is downloaded (1, 3-9), what is a seed (2) and what the owner supplies (10)', nt.slice(0, 400));
     ok(/between its\s+jobs, before each try of an Overpass job and every 30 s while a request waits/.test(md) && /the same as one at least 30 s older with no other between/.test(md) &&
@@ -3487,6 +3766,7 @@ async function main() {
         await checkShrink();
         await checkNetwork();
         await checkOverpassTails();
+        await checkOverpassReview();
         await checkPublish();
         await checkDayChecks();
         await checkApi();

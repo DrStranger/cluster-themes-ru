@@ -9,7 +9,12 @@
  *  - a mirror whose database is down ('db_down'), that refuses or cannot be reached is skipped for an hour (all of them
  *    down: tried anyway);
  *  - expect (the country had cameras there, or is large): an answer without a camera is 'empty', the next mirror; a
- *    second mirror with the same empty answer makes it real (returned with empty: true);
+ *    second mirror with the same empty answer makes it real (returned with empty: true), unless it is the same backend
+ *    as the first (group(): never asked for it); seen (backends that already gave this query no camera: the caller's
+ *    second look): those are not asked, and the first answer without a camera makes it real; prefer (backends that gave
+ *    the job's cameras): asked first;
+ *  - left (the parse budget the job's earlier tiles left): an answer dense past it, from two mirrors, ends the job
+ *    ('too_dense', no split: its quarters would not take less together);
  *  - split (a tile that may be halved): a query that Overpass says timed out or ran out of memory returns at once with
  *    split: true, for the caller to ask its four quarters instead; so does one that came back too big or too dense from
  *    two mirrors (from one: maybe that mirror's junk, the next mirror first).
@@ -31,6 +36,19 @@ const PAUSE_MAX_MS = 240000;
 const DOWN_MS = 3600000;
 const DOWN = ['db_down', 'connect_timeout', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH'];
 const SPLIT = ['timed_out', 'out_of_memory'];
+/**
+ * Mirrors that are one backend: on 18.12.2026 (g3 probe) both gave the same error page with the same database path,
+ * down at the same time. One never confirms the other's empty answer (review T2 of 19.12.2026).
+ */
+const SAME = [['overpass.private.coffee', 'overpass.kumi.systems']];
+
+/** The backend of a mirror: its SAME group, else the mirror itself. */
+function group(ep) {
+    let h = '';
+    try { h = new URL(ep).hostname; } catch (e) { return String(ep); }
+    const g = SAME.find((x) => x.indexOf(h) >= 0);
+    return g ? g[0] : ep;
+}
 
 /** RECV_CAMS_OVERPASS: 'https://a/api/interpreter,https://b/...' -> list, or throws { code: 'config' }. */
 function mirrors(env) {
@@ -52,11 +70,11 @@ function job() {
 }
 
 /**
- * run(ctx, query, opts) -> { ok, json, bytes, cost, endpoint, tries, code, empty, split }. ctx: { net, sleep, now, list
- * (mirrors), state ({ last, down }), onTry(endpoint, code, ms, bytes) after a failed try, beforeTry(n) (awaited before
- * each request, n the job's failed tries + 1: the builder's pulse and the owner's changes), closing(), budget (heap
- * bytes a parse may take; default net.parseBudget()) }. opts: { job (shared by a job's tiles; a new one by default),
- * expect, split }.
+ * run(ctx, query, opts) -> { ok, json, bytes, cost, endpoint, group, tries, code, empty, split }. ctx: { net, sleep, now,
+ * list (mirrors), state ({ last, down }), onTry(endpoint, code, ms, bytes) after a failed try, beforeTry(n) (awaited
+ * before each request, n the job's failed tries + 1: the builder's pulse and the owner's changes), closing(), budget
+ * (heap bytes a parse may take; default net.parseBudget()) }. opts: { job (shared by a job's tiles; a new one by
+ * default), expect, seen and prefer (groups), left (heap bytes left of the budget; the whole budget by default), split }.
  */
 async function run(ctx, query, opts) {
     const o = opts || {};
@@ -65,7 +83,7 @@ async function run(ctx, query, opts) {
     const n = list.length;
     const now = ctx.now || Date.now;
     const down = ctx.state.down || (ctx.state.down = {});
-    const empty = [];                       // mirrors whose answer to this query had no camera although one was expected
+    const empty = Array.isArray(o.seen) ? o.seen.slice() : [];    // backends (group()) whose answer to this query had no camera
     const heavy = [];                       // mirrors whose answer to it was too big or too dense
     // where the job's last try left off (after a failure: the next mirror, also for a tile split off), else the last good one
     let at = J.at !== null ? J.at : Math.max(0, list.indexOf(ctx.state.last));
@@ -84,11 +102,13 @@ async function run(ctx, query, opts) {
     const tooBig = (ep) => { if (heavy.indexOf(ep) < 0) heavy.push(ep); return heavy.length >= Math.min(2, n); };
     for (;;) {
         if (J.fails >= TRIES) return { ok: false, code: J.code, tries };
-        let avail = list.filter((ep) => empty.indexOf(ep) < 0 && !(down[ep] > now()));
-        if (!avail.length) avail = list.filter((ep) => empty.indexOf(ep) < 0);        // every mirror down: try them anyway
-        if (!avail.length) return { ok: false, code: J.code, tries };                 // every mirror answered 'empty'
+        let avail = list.filter((ep) => empty.indexOf(group(ep)) < 0 && !(down[ep] > now()));
+        if (!avail.length) avail = list.filter((ep) => empty.indexOf(group(ep)) < 0);        // every mirror down: try them anyway
+        if (!avail.length) return { ok: false, code: 'empty', tries };                       // every backend answered 'empty'
+        const pref = Array.isArray(o.prefer) ? avail.filter((x) => o.prefer.indexOf(group(x)) >= 0) : [];
+        const pool = pref.length ? pref : avail;
         let ep = null;
-        for (let s = 0; s < n && !ep; s++) if (avail.indexOf(list[(at + s) % n]) >= 0) ep = list[(at + s) % n];
+        for (let s = 0; s < n && !ep; s++) if (pool.indexOf(list[(at + s) % n]) >= 0) ep = list[(at + s) % n];
         if (J.after) {
             if (J.round >= avail.length) { await ctx.sleep(J.pause); J.pause = Math.min(PAUSE_MAX_MS, J.pause * 2); J.round = 0; } else await ctx.sleep(NEXT_MS);
         }
@@ -116,10 +136,15 @@ async function run(ctx, query, opts) {
             continue;
         }
         const cost = NET.parseCost(r.buf);
-        if (cost > (ctx.budget || NET.parseBudget())) {
+        const whole = ctx.budget || NET.parseBudget();
+        if (cost > (typeof o.left === 'number' ? Math.min(o.left, whole) : whole)) {
             r.buf = null;
             failed(ep, 'too_dense', Date.now() - t0, bytes);
-            if (o.split && tooBig(ep)) return { ok: false, code: 'too_dense', tries, split: true };
+            // past the whole budget: the tile's quarters may pass; past what the job's earlier tiles left of it (review
+            // OPS-3 of 19.12.2026: two such answers on the heap at once) the job ends, refused before the parse
+            if (cost > whole) {
+                if (o.split && tooBig(ep)) return { ok: false, code: 'too_dense', tries, split: true };
+            } else if (tooBig(ep)) return { ok: false, code: 'too_dense', tries };
             continue;
         }
         let json = null;
@@ -133,21 +158,22 @@ async function run(ctx, query, opts) {
             continue;
         }
         let isEmpty = false;
+        const g = group(ep);
         if (o.expect && !OSM.hasCameras(json)) {
             if (!empty.length) {
-                empty.push(ep);
+                empty.push(g);
                 failed(ep, 'empty', Date.now() - t0, bytes);
                 continue;
             }
-            isEmpty = true;                                 // a second mirror says the same: it is so
+            isEmpty = true;                                 // a second backend says the same: it is so
         }
         J.after = false;
         J.round = 0;
         J.pause = PAUSE0_MS;
         J.at = list.indexOf(ep);
         ctx.state.last = ep;
-        return { ok: true, json, bytes, cost, endpoint: NET.host(ep), tries, code: 'ok', empty: isEmpty };
+        return { ok: true, json, bytes, cost, endpoint: NET.host(ep), group: g, tries, code: 'ok', empty: isEmpty };
     }
 }
 
-module.exports = { run, job, mirrors, MIRRORS, TRIES, NEXT_MS, PAUSE0_MS, PAUSE_MAX_MS, DOWN_MS, SPLIT };
+module.exports = { run, job, mirrors, group, MIRRORS, SAME, TRIES, NEXT_MS, PAUSE0_MS, PAUSE_MAX_MS, DOWN_MS, DOWN, SPLIT };

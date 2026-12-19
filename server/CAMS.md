@@ -23,7 +23,7 @@ data/cams/
   in/paid/<source>/*    O  camera files the owner licensed (written by hand: scp), read by the builder only ("File sources")
   tmp-r/                R  the receiver's tmp
   out/status.json       C  pulse (at, every 5 min, during a job too), job (the one running: key, since, try), jobs per source x country (last_try, last_ok,
-                           count, fails, err, held, unfinished), country_held, warnings, seed (the night window's minute),
+                           count, fails, again, err, held, unfinished, tiles), country_held, warnings, seed (the night window's minute),
                            files (the file sources), big (europe near the car's cap), pack_over (the sets publish refused);
                            big and pack_over are read back at a start, until the next publish (tail F5 of 18.12.2026)
   out/summary.json      C  counts per country / type / source, freshness, the hidden cameras (for /cams)
@@ -109,7 +109,7 @@ reads them (the page shows what the builder reports).
   jobs, before each try of an Overpass job and every 30 s while a request waits (that one only lists: nothing is
   parsed or built during a request, nor between a feed's pages or the tiles of a country once its first tile is in:
   the answers so far wait on the heap, up to the parse budget, and a set read beside them could exhaust it; such a set
-  is read after that job, for Russia's 16 tiles up to an hour). A set is parsed
+  is read after that job, for Russia's 16 tiles up to an hour or two). A set is parsed
   when its listing (names, sizes, mtimes) is the same as one at least 30 s older with no other between (a copy in
   progress is never half-read) and new: files copied during a long pass are read within minutes, not after it (tail F1
   of 18.12.2026: before, only once a pass). Again, at the start of a pass only (once a pass, as before): once a day,
@@ -234,7 +234,9 @@ for RU), else one query. A tile that Overpass says timed out or ran out of memor
 dense from two mirrors, is asked again as its four quarters, and the new tiles are kept at once. The answers are joined
 before the parse as one query's: each element once by type and id (a camera or a relation on a tile's edge, a road in
 two tiles; a road with its geometry wins), in Overpass's order; the kept answers lose `user`, `uid`, `changeset`,
-`version` and `bounds` first. All tiles of a job share its 8 failed tries and one parse budget.
+`version` and `bounds` first. All tiles of a job share its 8 failed tries and one parse budget: each request gets what
+the answers kept so far left of it, and an answer past that, from two mirrors, ends the job (`too_dense`, refused before
+its parse, no split: its quarters would not take less together; review OPS-3 of 19.12.2026).
 
 Mirrors (or `RECV_CAMS_OVERPASS`, https only): overpass-api.de, overpass.private.coffee, maps.mail.ru,
 overpass.kumi.systems, ovp.dresel.systems; a job starts with the last one that answered, and after a failed try its next
@@ -243,16 +245,24 @@ error page is told apart: `db_down` its database is not running, `rate_limited`,
 a remark about an error, a time-out or memory (`timed_out`, `out_of_memory`, else `remark`: what Overpass printed
 before it is never a whole answer), no elements, no area, over 24 MiB, or more heap to parse than the process can spare
 (`too_dense`, below) -> the next mirror 30 s later; a mirror whose database is down, that refuses the connection or
-cannot be reached (`db_down`, `connect_timeout`, `ECONNREFUSED`, `ENOTFOUND`...) is skipped for an hour (all of them:
-tried anyway); a full round of the mirrors left without success -> a pause of 30 s doubling to 4 min; at most 8 failed
-tries per job, then the job fails (the cache stays).
+cannot be reached (`db_down`, also on a page with a status other than 200, `connect_timeout`, `ECONNREFUSED`,
+`ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH`) is skipped for an hour (all of them: tried anyway); a full round
+of the mirrors left without success -> a pause of 30 s doubling to 4 min; at most 8 failed tries per job, then the job
+fails (the cache stays). overpass.private.coffee and overpass.kumi.systems are one backend (on 18.12.2026 both gave the
+same error page with the same database path, down at the same time; `overpass.js` `SAME`): below, one never confirms
+the other's empty answer (review T2 of 19.12.2026).
 
 An answer without a camera (no `speed_camera` node, no enforcement relation) where cameras are expected is `empty`, the
 next mirror: a tile where the last good answer had cameras, or the whole of a large country (bbox of 10 square degrees
 or more). Austria on 18.12.2026: the server took a mirror's valid answer with the area and nothing else as Austria's 0,
-while overpass-api.de and ovp.dresel.systems had 1433 cameras and 1085 relations in it. A second mirror with the same
-empty answer makes it real; a job of several tiles whose joined answer is empty without that is `empty` too (its next
-try starts at another mirror). An empty answer where the cache had cameras is never taken by itself: held (below).
+while overpass-api.de and ovp.dresel.systems had 1433 cameras and 1085 relations in it. A second backend with the same
+empty answer makes it real. Then the job's second look (review T1, OPS-2 of 19.12.2026: a never-fetched Sweden was taken
+with one tile of four when its job moved to a mirror with Austria's broken answer; a never-fetched Italy failed for 12 h
+when its saved mirror was such a one): a tile whose answer had no camera, from a backend that gave none of the job's
+cameras, is asked once more of another backend (one that gave cameras first) when another tile had cameras, or, in a
+large country or one that had cameras, when no tile had one; that answer stands, none either makes it real, and with no
+other backend to ask the job fails (`empty`). An empty answer where the cache had cameras is never taken by itself: held
+(below).
 
 Normalisation (each rule is a check in tools/cams_check.js §3):
 - type: node -> fixed (`mobile=yes` or `speed_camera=mobile` -> mobile_zone; `enforcement=traffic_signals` on the node
@@ -347,7 +357,9 @@ A pass every 30 s. Serbia once a day at a random minute (stable per day, across 
 `status.json`, review O-5) between 03:00 and 05:00 `RECV_TZ`; tier 2 (HR BA ME MK AL XK SI BG RO GR HU) every 3 days;
 the rest every 7 days; the official feeds every 7 days, South Tyrol (`it_bz`, off by default) every 6 h once switched
 on. A job that failed runs again 12 h after its try, two times in a row (not Serbia: its night window; not a source
-fetched more often anyway), then waits for its next term. The first pass after a start takes what is older than its
+fetched more often anyway), then waits for its next term; `jobs.<key>.again` counts these failed runs from 0.32.1 on
+(`fails` of an older status.json carried 0.31's failures of the 20-s connect time-out, and the countries that never came
+would have waited a week: review OPS-1 of 19.12.2026). The first pass after a start takes what is older than its
 term or never fetched (unless tried within the hour); an OpenStreetMap job of a large country taken with 0 cameras counts
 as never fetched (Austria, 18.12.2026). When Serbia's window opens during a long pass, its job goes next. A change of
 `in/` rebuilds from the cache without the network, also between the tries (and pages) of a running job.
@@ -377,7 +389,7 @@ when the builder gave up at 20 s with `connect_timeout`; Overpass 330 s, others 
 `User-Agent: catrec-cams/<version>`, nothing about the owner; `abort()` on stop.
 
 Logs (one JSON line each, `server/lib/log.js`): builder `cams_start`, `fetch` (source, cc, status, ms, bytes, count,
-endpoint host, code; status `retry`, `ok`, `held`, `error`, `cut`, `split` with the count of tiles), `held` (source, cc, count, prev), `publish` (set,
+endpoint host, code; status `retry`, `ok`, `held`, `error`, `cut`, `split` with the count of tiles, `again` with the count of tiles asked once more), `held` (source, cc, count, prev), `publish` (set,
 serial, count, bytes), `pass`, `cams_cut` (at a start: the job the last run died in), `cams_write` (name, code
 `too_big`, bytes), `cams_dir` (EACCES: «на сервере: sudo chown -R 1000:1000 data», retried every minute); receiver `cams_pack` (car, set, status),
 `cams_marks` (car, n, result), `cams_action` (name, result); `files` (a file source's run: source, status, n, bytes,
